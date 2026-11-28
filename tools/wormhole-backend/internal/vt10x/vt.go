@@ -46,6 +46,10 @@ func (t *VT) init() {
 		t.br = bufio.NewReader(t.in)
 		t.dest.w = t.out
 	}
+	if t.dest.w == nil {
+		// A display-only parser still accepts terminal status queries.
+		t.dest.w = io.Discard
+	}
 	t.dest.numlock = true
 	t.dest.state = t.dest.parse
 	t.dest.cur.attr.fg = DefaultFG
