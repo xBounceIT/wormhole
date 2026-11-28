@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { VaultSharedSetupDialog } from '../electron/vault-shared-setup-dialog.ts';
@@ -825,8 +825,16 @@ const inspectedArchive = {
 };
 const archiveDigest = 'e'.repeat(64);
 
-test('restore receipt exposes only bounded display and deployment identity', () => {
-  const current = { ...inspectedArchive, sourceSchemaVersion: 103 };
+test('restore receipt exposes only bounded display and deployment identity', async () => {
+  const migrations = await readdir(
+    new URL('../tools/wormhole-backend/internal/sharedpg/deploy/migrations/', import.meta.url),
+  );
+  const latest = migrations
+    .filter((name) => /^\d{4}_.*\.sql$/.test(name))
+    .sort()
+    .at(-1);
+  assert.ok(latest, 'expected a versioned PostgreSQL migration');
+  const current = { ...inspectedArchive, sourceSchemaVersion: Number(latest.slice(0, 4)) };
   assert.deepEqual(parseSharedRecoveryInspection({ status: 'ready', summary: current }), {
     status: 'ready',
     summary: current,

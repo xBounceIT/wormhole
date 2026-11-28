@@ -17,7 +17,7 @@ managed source exclusively.
 
 Shared PostgreSQL schema 85 adds monthly audit partition maintenance for the
 DBA. The retention period defaults to 400 days. The desktop recovery window
-accepts backup summaries from the supported source schemas 49 through 87.
+accepts backup summaries from schema 49 through the current workspace schema.
 See [audit partition maintenance](vault-shared-postgresql-deployment.md#audit-partition-maintenance).
 
 Schema 86 adds a live list of registered devices with an unencrypted PostgreSQL
