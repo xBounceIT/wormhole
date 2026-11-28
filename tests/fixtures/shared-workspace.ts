@@ -367,18 +367,8 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
       record('local', path);
       ready(id, 'local', path, request);
     },
-    listSftpTree: async (id: string, pane: string, path: string, requestId: string) =>
-      queueMicrotask(() =>
-        emit({
-          type: 'sftp.tree',
-          sessionId: id,
-          pane,
-          path,
-          requestId,
-          entries: [],
-          truncated: false,
-        }),
-      ),
+    listSftpTree: async (id: string, pane: 'local' | 'remote', path: string, requestId: string) =>
+      ready(id, pane, path, requestId),
     readSftpEditorSettings: async () => ({
       editors: [],
       defaultEditor: 'auto',
@@ -1027,6 +1017,27 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
     'file transfer did not restore its directory after switching sessions',
   );
   const activeTab = filesTab!.closest<HTMLElement>('.shared-session-tab')!;
+  for (const pane of ['local', 'remote']) {
+    await until(
+      () =>
+        (card
+          .querySelector(`[aria-label="${pane} directory tree"]`)
+          ?.querySelectorAll('[data-sftp-tree-path]').length ?? 0) > 1,
+      pane + ' directory tree did not display the returned folders',
+    );
+  }
+  for (const button of card.querySelectorAll<HTMLButtonElement>('.shared-catalog-button')) {
+    const glyph = button.querySelector('use')!;
+    const id = glyph.getAttribute('href')!.slice(1);
+    const bounds = button.getBoundingClientRect();
+    check(
+      !!document.getElementById(id)?.querySelector('svg') &&
+        button.title === button.getAttribute('aria-label') &&
+        bounds.width >= 24 &&
+        bounds.height >= 24,
+      'a catalog action lost its icon, accessible name or pointer target',
+    );
+  }
   check(
     activeTab.classList.contains('selected-surface') &&
       parseFloat(getComputedStyle(activeTab).borderTopLeftRadius) >= activeTab.offsetHeight / 2 &&

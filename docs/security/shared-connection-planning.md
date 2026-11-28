@@ -78,6 +78,8 @@ nor opens account keys or ciphertext. Cancelling or retiring a pending read
 cannot create a protocol child; reconnect resolves inherited context again.
 The later native host plan and audited release independently reauthorize it.
 
+![Shared Connections in Wormhole with the Development server's SSH and file transfer tabs open. The file browser shows local and remote folders from a demo workspace.](shared-connections.png)
+
 This shared Connect flow supports pinned, direct SSH/SFTP with saved local
 credentials or [signed inline passwords](shared-inline-fields.md), plus direct VNC with a saved local password or no credential, and saved RDP
 through its native credential handoff. Existing xterm and file-browser surfaces retain output

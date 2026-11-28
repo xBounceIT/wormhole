@@ -53,7 +53,6 @@
   scrollbar-width: thin;
 }
 .shared-catalog-heading,
-.shared-catalog-label,
 .shared-account-actions {
   display: flex;
   align-items: center;
@@ -69,28 +68,58 @@
   font-weight: 600;
 }
 .shared-workspace-catalog > [role='status'],
-.shared-workspace-account > p,
-.shared-catalog-label small,
-.shared-workspace .shared-catalog-list li > span {
+.shared-workspace-account > p {
   color: var(--shared-secondary);
   font-size: 12px;
 }
 .shared-workspace .shared-catalog-list {
   max-height: none;
-  margin: 8px 0;
+  margin: 4px 0;
   overflow: visible;
 }
 .shared-workspace .shared-catalog-list li {
-  padding: 10px 4px;
-  border-bottom: 1px solid var(--sidebar-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  padding: 5px 4px;
+  border-radius: 7px;
+}
+.shared-workspace .shared-catalog-list li:is(:hover, :focus-within) {
+  background: var(--sidebar-accent);
+}
+.shared-workspace .shared-catalog-label {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+  flex: 1 1 118px;
+  min-width: 0;
+}
+.shared-workspace .shared-catalog-glyph {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+.shared-catalog-label .shared-catalog-glyph {
+  grid-row: 1 / 3;
+  justify-self: center;
+  color: var(--muted-foreground);
+}
+.shared-catalog-label strong,
+.shared-catalog-label span {
+  grid-column: 2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .shared-catalog-label strong {
-  font-size: 13px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
 }
-.shared-catalog-label small {
-  font-size: 10px;
-  letter-spacing: 0.03em;
+.shared-workspace .shared-catalog-label span {
+  color: var(--shared-secondary);
+  font-size: 11px;
 }
 .shared-workspace-sidebar .startup-button {
   width: auto;
@@ -106,6 +135,23 @@
 }
 .shared-workspace-sidebar .startup-button:hover:enabled {
   background: var(--sidebar-accent);
+}
+.shared-workspace .shared-catalog-button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--shared-secondary);
+}
+.shared-workspace .shared-catalog-button:is(:hover, :focus-visible):enabled {
+  color: var(--sidebar-accent-foreground);
+  background: color-mix(in srgb, var(--sidebar-foreground) 10%, var(--sidebar-accent));
+}
+.shared-workspace .shared-catalog-button span {
+  display: none;
 }
 .shared-workspace > .shared-transport-notice {
   flex-shrink: 0;
@@ -151,8 +197,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 5px;
+  gap: 1px;
+  margin-inline-start: auto;
 }
 .shared-catalog-access {
   font-size: 11px;

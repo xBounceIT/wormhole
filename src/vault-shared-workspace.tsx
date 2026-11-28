@@ -10,7 +10,20 @@ import {
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal } from 'react-dom';
-import { PanelLeft, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Cable,
+  ExternalLink,
+  Folder,
+  FolderOpen,
+  KeyRound,
+  NotebookText,
+  PanelLeft,
+  Pencil,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import type { SharedCatalogIcon } from './vault-shared-catalog-screen';
 import { ProtocolIcon } from './components/ProtocolIcon';
 import { sessionTabPresentation } from './session-tab-state';
 import { AppTitlebar } from './components/AppTitlebar';
@@ -496,6 +509,27 @@ const sessionProtocol = {
   web: 'https',
 } as const;
 
+// The catalog controller owns its buttons across async page loads. Its SVG uses
+// reference these same workspace icons without mounting a React root per row.
+const catalogIcons = {
+  SSH: <ProtocolIcon protocol="ssh" size={24} />,
+  RDP: <ProtocolIcon protocol="rdp" size={24} />,
+  VNC: <ProtocolIcon protocol="vnc" size={24} />,
+  HTTP: <ProtocolIcon protocol="http" size={24} />,
+  HTTPS: <ProtocolIcon protocol="https" size={24} />,
+  Serial: <ProtocolIcon protocol="serial" size={24} />,
+  SFTP: <ProtocolIcon protocol="sftp" size={24} />,
+  connection: <Cable />,
+  folder: <Folder />,
+  connect: <ArrowUpRight />,
+  files: <FolderOpen />,
+  web: <ExternalLink />,
+  credential: <KeyRound />,
+  edit: <Pencil />,
+  notes: <NotebookText />,
+  refresh: <RefreshCw />,
+} satisfies Record<SharedCatalogIcon, ReactNode>;
+
 function SharedTitlebar() {
   const [compact] = useState(() => window.matchMedia('(max-width: 780px)'));
   const [expanded, setExpanded] = useState(() => !compact.matches);
@@ -565,6 +599,15 @@ export function mountSharedWorkspace(
     >
       <ContextMenuOverlayProvider>
         <TooltipProvider>
+          <svg aria-hidden="true" width="0" height="0" className="absolute pointer-events-none">
+            <defs>
+              {Object.entries(catalogIcons).map(([name, icon]) => (
+                <g key={name} id={'shared-catalog-' + name}>
+                  {icon}
+                </g>
+              ))}
+            </defs>
+          </svg>
           {titlebar && createPortal(<SharedTitlebar />, titlebar)}
           <SharedSessionsView
             sessions={sessions}

@@ -590,6 +590,10 @@ input {
   overflow-wrap: anywhere;
 }
 
+.shared-catalog-glyph {
+  display: none;
+}
+
 .shared-transport-notice {
   border: 1px solid currentColor;
   border-radius: 6px;

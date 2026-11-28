@@ -65,7 +65,7 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
    const destination = process.env.WORMHOLE_TEST_SCREENSHOTS;
    if (!destination) return;
    const measure = ${JSON.stringify(`document.fonts.ready.then(() => {
-     const icon = document.querySelector('[aria-label="Remote files"] svg.lucide-folder-open');
+     const icon = document.querySelector('[aria-label="remote directory tree"] [aria-level="2"] svg.lucide-folder-open');
      const rect = icon.getBoundingClientRect();
      return {
        dark: document.documentElement.classList.contains('dark'), width: innerWidth, height: innerHeight,

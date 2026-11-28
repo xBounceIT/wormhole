@@ -14,6 +14,44 @@ export type SharedWorkspacePort = {
   dispose(): void;
 };
 
+type ProtocolNames = typeof sharedEditFields.protocol.options;
+type CatalogProtocol = ProtocolNames[keyof ProtocolNames];
+export type SharedCatalogIcon =
+  | CatalogProtocol
+  | 'connection'
+  | 'folder'
+  | 'connect'
+  | 'files'
+  | 'web'
+  | 'credential'
+  | 'edit'
+  | 'notes'
+  | 'refresh';
+
+function catalogIcon(name: SharedCatalogIcon) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'shared-catalog-glyph');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#shared-catalog-' + name);
+  svg.append(use);
+  return svg;
+}
+
+function catalogButton(icon: SharedCatalogIcon, text: string, label = text) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'startup-button startup-button-secondary shared-catalog-button';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  const caption = document.createElement('span');
+  caption.textContent = text;
+  button.append(catalogIcon(icon), caption);
+  return button;
+}
+
 // All authorization, signature checks and persistence stay in the native owner.
 // Keep only the current page in the DOM; page cursors carry no secret capability.
 export function mountSharedCatalogScreen(
@@ -27,15 +65,18 @@ export function mountSharedCatalogScreen(
   sessions?: SharedWorkspacePort,
   openCredential?: (nodeId: string) => Promise<void>,
 ) {
+  const catalogProtocols: Readonly<Record<number, CatalogProtocol | undefined>> =
+    sharedEditFields.protocol.options;
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
+  const setStatus = (text: string, announceOnly = false) => {
+    status.classList.toggle('sr-only', announceOnly);
+    status.textContent = text;
+  };
   const list = document.createElement('ul');
   list.className = 'shared-catalog-list';
   list.setAttribute('aria-label', 'Shared connections and folders');
-  const refresh = document.createElement('button');
-  refresh.type = 'button';
-  refresh.className = 'startup-button startup-button-secondary';
-  refresh.textContent = 'Refresh catalog';
+  const refresh = catalogButton('refresh', 'Refresh catalog');
   const header = document.createElement('header');
   header.className = 'shared-catalog-heading';
   const title = document.createElement('h2');
@@ -70,7 +111,7 @@ export function mountSharedCatalogScreen(
     busy = true;
     refresh.disabled = next.disabled = true;
     list.replaceChildren();
-    status.textContent = 'Loading shared catalog…';
+    setStatus('Loading shared catalog…');
     const request: SharedCatalogRequest = {
       ...(after ?? { after: '', epoch: '0', changeSeq: '0' }),
       limit: 32,
@@ -83,27 +124,26 @@ export function mountSharedCatalogScreen(
         const item = document.createElement('li');
         const name = document.createElement('strong');
         name.textContent = node.name;
+        name.title = node.name;
         const detail = document.createElement('span');
         // Do not render markup or turn server-controlled addresses into links.
+        const protocol =
+          node.protocol === null || node.kind !== 1 ? undefined : catalogProtocols[node.protocol];
         detail.textContent =
           node.kind === 0
             ? 'Folder'
-            : [node.host, node.port === null ? null : String(node.port), node.username]
-                .filter((value) => value !== null && value !== '')
+            : [protocol, node.host, node.port, node.username]
+                .filter((value) => value != null && value !== '')
                 .join(' · ');
+        detail.title = detail.textContent;
         const row = document.createElement('div');
         row.className = 'shared-catalog-label';
-        row.append(name);
-        const protocolNames: Readonly<Record<number, string | undefined>> =
-          sharedEditFields.protocol.options;
-        const protocol =
-          node.protocol === null || node.kind !== 1 ? undefined : protocolNames[node.protocol];
-        if (protocol) {
-          const type = document.createElement('small');
-          type.textContent = protocol;
-          row.append(type);
-        }
-        item.append(row, detail);
+        row.append(
+          catalogIcon(node.kind === 0 ? 'folder' : (protocol ?? 'connection')),
+          name,
+          detail,
+        );
+        item.append(row);
         const actions = document.createElement('div');
         actions.className = 'shared-catalog-actions';
         if (sessions && node.kind === 1) {
@@ -116,12 +156,9 @@ export function mountSharedCatalogScreen(
                 : [];
           if (options.length) {
             for (const mode of options) {
-              const connect = document.createElement('button');
-              connect.type = 'button';
-              connect.className = 'startup-button startup-button-secondary';
-              connect.textContent =
-                mode === 'web' ? 'Open browser' : mode === 'sftp' ? 'Files' : 'Connect';
-              connect.setAttribute('aria-label', `${connect.textContent} · ${node.name}`);
+              const icon = mode === 'web' ? 'web' : mode === 'sftp' ? 'files' : 'connect';
+              const text = { web: 'Open browser', files: 'Files', connect: 'Connect' }[icon];
+              const connect = catalogButton(icon, text, `${text} · ${node.name}`);
               connect.onclick = () => {
                 if (!disposed && item.isConnected)
                   sessions.connect(
@@ -144,19 +181,19 @@ export function mountSharedCatalogScreen(
           node.canUse &&
           (node.protocol === null || [0, 1, 6, 7].includes(node.protocol))
         ) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'startup-button startup-button-secondary';
-          button.textContent = 'My credential…';
-          button.setAttribute('aria-label', 'My credential for ' + node.name);
+          const button = catalogButton(
+            'credential',
+            'My credential…',
+            'My credential for ' + node.name,
+          );
           button.onclick = async () => {
             if (disposed || button.disabled || !item.isConnected) return;
             button.disabled = true;
             try {
               await openCredential(node.id);
             } catch {
-              if (!disposed)
-                status.textContent = 'Could not open the credential settings for this connection.';
+              if (!disposed && item.isConnected)
+                setStatus('Could not open the credential settings for this connection.');
             } finally {
               if (!disposed) button.disabled = false;
             }
@@ -165,11 +202,7 @@ export function mountSharedCatalogScreen(
         }
         const edit = api.editSharedNode;
         if (edit && node.editRevision) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'startup-button startup-button-secondary';
-          button.textContent = 'Edit';
-          button.setAttribute('aria-label', 'Edit ' + node.name);
+          const button = catalogButton('edit', 'Edit', 'Edit ' + node.name);
           button.onclick = () => {
             if (disposed || closeEditor || !item.isConnected) return;
             closeEditor = openSharedNodeEditor(
@@ -191,18 +224,13 @@ export function mountSharedCatalogScreen(
         const showNotes = api.showVaultNotes;
         if (showNotes && node.notesRevision) {
           const selection = { nodeId: node.id, rowVersion: node.notesRevision };
-          const notes = document.createElement('button');
-          notes.type = 'button';
-          notes.className = 'startup-button startup-button-secondary';
-          notes.textContent = 'Notes';
-          notes.setAttribute('aria-label', `View stored notes · ${node.name}`);
+          const notes = catalogButton('notes', 'Notes', `View stored notes · ${node.name}`);
           notes.onclick = () => {
             if (disposed || !item.isConnected || notes.disabled) return;
             notes.disabled = true;
             void showNotes(selection)
               .catch(() => {
-                if (!disposed && item.isConnected)
-                  status.textContent = 'Stored notes are unavailable.';
+                if (!disposed && item.isConnected) setStatus('Stored notes are unavailable.');
               })
               .finally(() => {
                 notes.disabled = false;
@@ -216,9 +244,10 @@ export function mountSharedCatalogScreen(
       cursor = page.next;
       snapshot = { epoch: page.epoch, changeSeq: page.changeSeq };
       next.hidden = cursor === null;
-      status.textContent = page.nodes.length
-        ? `${page.nodes.length} items on this page.`
-        : 'No visible items.';
+      setStatus(
+        page.nodes.length ? `${page.nodes.length} items on this page.` : 'No visible items.',
+        !!sessions && cursor === null && page.nodes.length > 0,
+      );
     } catch {
       if (!disposed) {
         dispose();
