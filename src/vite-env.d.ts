@@ -1449,7 +1449,7 @@ interface Window {
     >;
     unlockVault(
       request: import('../electron/vault-unlock.js').VaultUnlockInput,
-    ): Promise<import('../electron/vault-contract.js').VaultUnlockResult>;
+    ): Promise<import('../electron/vault-contract.js').VaultLocalUnlockResult>;
     vaultPresenceStatus(): Promise<
       import('../electron/vault-presence.js').VaultPresenceStatus | null
     >;

@@ -83,7 +83,7 @@ import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ElectronChromeExtensions } from 'electron-chrome-extensions';
 import { AuthSession } from './auth-session.js';
-import { VaultBackendClient } from './vault-client.js';
+import { VaultBackendClient, type VaultStopReason } from './vault-client.js';
 import { launchVaultTouchIDBroker } from './vault-touchid-broker.js';
 import { resolveVaultSSHBitwarden } from './vault-ssh-bitwarden.js';
 import { VaultLockMonitor, bindVaultPowerEvents } from './vault-lock-monitor.js';
@@ -4618,17 +4618,7 @@ const vaultBackend = new VaultBackendHost(
         void sealedSerial.verifySharedUse();
         broadcastVaultChange('vault:shared-catalog-changed');
       },
-      onUnavailable: () => {
-        if (!vaultBackend.isVaultWorkspace) {
-          void vaultBackend.stop().catch(() => {
-            console.warn('[Wormhole] Vault metadata process shutdown could not be confirmed.');
-          });
-          return;
-        }
-        vaultLockMonitor.deactivate();
-        authSession.lock();
-        if (!authLockRequested && !isQuitting) requestAutomaticVaultLock();
-      },
+      onUnavailable: handleVaultUnavailable,
     }),
   () => !isQuitting && !authLockRequested && !nativeResourceShutdownPromise,
   (security) => vaultLockMonitor.activate(security),
@@ -4638,6 +4628,25 @@ const vaultBackend = new VaultBackendHost(
   },
   vaultMigrationBoot.legacyMigrationRequired === true,
 );
+
+function handleVaultUnavailable(reason: VaultStopReason): void {
+  // Keep the locked local document in place to show the diagnosis after exit.
+  if (
+    !vaultBackend.isVaultWorkspace ||
+    (reason === 'unlock-denied' &&
+      !vaultBackend.isSharedWorkspace &&
+      !vaultBackend.unlockedWorkspaceId &&
+      !authSession.isAccessAllowed)
+  ) {
+    void vaultBackend.stop().catch(() => {
+      console.warn('[Wormhole] Vault metadata process shutdown could not be confirmed.');
+    });
+    return;
+  }
+  vaultLockMonitor.deactivate();
+  authSession.lock();
+  if (!authLockRequested && !isQuitting) requestAutomaticVaultLock();
+}
 
 const vaultCreateDialog = new VaultCreateDialog({
   host: vaultBackend,
@@ -15155,7 +15164,9 @@ app.whenReady().then(() => {
       'Wormhole',
       vaultMigrationBoot.unsafeInstallation
         ? 'Wormhole could not verify this installation against the machine security policy. Contact your administrator.'
-        : 'Wormhole could not verify the selected workspace.',
+        : vaultMigrationBoot.newerVault
+          ? 'This vault was created by a newer version of Wormhole. Update Wormhole to open it.'
+          : 'Wormhole could not verify the selected workspace.',
     );
     app.quit();
     return;

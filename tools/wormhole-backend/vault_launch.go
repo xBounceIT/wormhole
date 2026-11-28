@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -82,6 +83,10 @@ func runVaultStartupCLI(databasePath string, output, errorOutput io.Writer) int 
 	}
 	h := &vaultFoundationHandler{databasePath: effective, sharedSelection: selection}
 	raw, err := h.startup(ctx, nil)
+	if errors.Is(err, vault.ErrNewerFormat) {
+		writeErrorTo(errorOutput, "vault_unlock_newer")
+		return 1
+	}
 	if err == nil {
 		_, err = output.Write(append(raw, '\n'))
 	}

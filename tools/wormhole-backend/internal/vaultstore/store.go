@@ -6,6 +6,7 @@ package vaultstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -15,14 +16,15 @@ import (
 )
 
 var (
-	ErrFormat   = errors.New("vault_store_invalid_record")
-	ErrStorage  = errors.New("vault_store_unavailable")
-	ErrBusy     = errors.New("vault_store_busy")
-	ErrConflict = errors.New("vault_store_conflict")
-	ErrMissing  = errors.New("vault_store_missing")
-	ErrIdentity = errors.New("vault_store_identity_mismatch")
-	ErrVersion  = errors.New("vault_store_newer_schema")
-	ErrClosed   = errors.New("vault_store_closed")
+	ErrFormat        = errors.New("vault_store_invalid_record")
+	ErrStorage       = errors.New("vault_store_unavailable")
+	ErrDatabaseImage = fmt.Errorf("%w: invalid database image", ErrStorage)
+	ErrBusy          = errors.New("vault_store_busy")
+	ErrConflict      = errors.New("vault_store_conflict")
+	ErrMissing       = errors.New("vault_store_missing")
+	ErrIdentity      = errors.New("vault_store_identity_mismatch")
+	ErrVersion       = errors.New("vault_store_newer_schema")
+	ErrClosed        = errors.New("vault_store_closed")
 )
 
 type KeyRef struct {

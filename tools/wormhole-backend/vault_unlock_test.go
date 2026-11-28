@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -184,7 +185,7 @@ func TestVaultUnlockWholeFileEncryption(t *testing.T) {
 	if len(ciphertext) == 0 || bytes.Contains(ciphertext, []byte(metadata)) || bytes.Contains(ciphertext, []byte("SQLite format 3")) {
 		t.Fatal("database contains plaintext metadata")
 	}
-	if s, err := vaultstore.OpenSQLite(ctx, path, localVaultOptions(doc).Identity, false); s != nil || err != vaultstore.ErrStorage {
+	if s, err := vaultstore.OpenSQLite(ctx, path, localVaultOptions(doc).Identity, false); s != nil || !errors.Is(err, vaultstore.ErrDatabaseImage) {
 		t.Fatalf("plaintext driver opened ciphertext: %v", err)
 	}
 	h = open(t)
@@ -381,6 +382,8 @@ func TestVaultUnlockPasswordPolicyAndWrongPassword(t *testing.T) {
 		}
 		if _, err := h.Handle(context.Background(), "unlock", vaultInput(t, fields)); !errors.Is(err, want) {
 			t.Fatal(err)
+		} else if errors.Is(err, vaultwire.ErrUnlockFactor) != (preset == vault.KDFV1) {
+			t.Fatal("only a failed password check should invite another password")
 		}
 		if preset == vault.KDFV1 {
 			fields["recoveryKey"] = bytes.Repeat([]byte{1}, 32)
@@ -470,6 +473,126 @@ func TestVaultUnlockCLIProcessOwnsAndClosesDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		reopened.Close()
+	}
+}
+
+func TestLocalUnlockFileDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		want    error
+		retired bool
+	}{
+		{"missing key file", vaultwire.ErrUnlockSlotsMissing, false},
+		{"newer key file", vaultwire.ErrUnlockNewer, false},
+		{"key check mismatch", vaultwire.ErrUnlockMismatch, true},
+		{"unreadable image", vaultwire.ErrUnlockDamaged, true},
+		{"invalid slot MAC", vault.ErrAuthentication, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "workspace.db")
+			image := []byte("incomplete database image")
+			if err := os.WriteFile(path, image, 0600); err != nil {
+				t.Fatal(err)
+			}
+			doc, key := localSlotFixture(t)
+			defer vault.Wipe(key)
+			raw, err := vault.EncodeSlotFile(key, doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "newer key file":
+				doc.FormatVersion = vault.SlotFileTPMAttestationVersion + 1
+			case "key check mismatch":
+				doc.KeyCheck[0] ^= 1
+			case "invalid slot MAC":
+				doc.Authentication[0] ^= 1
+			}
+			if tc.name != "missing key file" {
+				raw, err = json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(vaultSlotPath(path), raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "newer key file" {
+				var output, diagnostic bytes.Buffer
+				if runVaultStartupCLI(path, &output, &diagnostic) != 1 || output.Len() != 0 || strings.TrimSpace(diagnostic.String()) != vaultwire.ErrUnlockNewer.Error() {
+					t.Fatal("startup did not identify the unsupported key file")
+				}
+			}
+			h := &vaultFoundationHandler{databasePath: path}
+			defer h.Close()
+			input := vaultInput(t, map[string]any{"vaultId": doc.VaultID, "slotId": doc.Slots[0].ID, "recoveryKey": bytes.Repeat([]byte{0x32}, 32)})
+			result, err := h.Handle(context.Background(), "unlock", input)
+			if result != nil || h.owner != nil || !errors.Is(err, tc.want) || h.closed != tc.retired {
+				t.Fatalf("unexpected unlock outcome: %v", err)
+			}
+			if errors.Is(err, vaultwire.ErrUnlockFactor) || tc.name == "invalid slot MAC" && errors.Is(err, vaultwire.ErrUnlockDamaged) {
+				t.Fatal("slot verification reported an unrelated diagnosis")
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, image) {
+				t.Fatal("failed unlock modified the database")
+			}
+		})
+	}
+}
+
+func TestLocalUnlockDatabaseIdentityAndVersion(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"foreign database", vaultwire.ErrUnlockMismatch},
+		{"newer schema", vaultwire.ErrUnlockNewer},
+		{"database in use", vaultstore.ErrBusy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "workspace.db")
+			doc, key := localSlotFixture(t)
+			defer vault.Wipe(key)
+			if err := writeVaultSlotFile(path, key, doc, 0); err != nil {
+				t.Fatal(err)
+			}
+			identity := localVaultOptions(doc).Identity
+			if tc.name == "foreign database" {
+				identity.FileID = uuid.NewString()
+			}
+			store, err := vaultstore.OpenSQLite(ctx, path, identity, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if tc.name != "database in use" {
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "newer schema" {
+				db, err := sql.Open("sqlite", path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.Exec("UPDATE WorkspaceMeta SET SchemaVersion=999"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := &vaultFoundationHandler{databasePath: path}
+			defer h.Close()
+			input := vaultInput(t, map[string]any{"vaultId": doc.VaultID, "slotId": doc.Slots[0].ID, "recoveryKey": bytes.Repeat([]byte{0x32}, 32)})
+			result, err := h.Handle(ctx, "unlock", input)
+			if result != nil || !errors.Is(err, tc.want) || !errors.Is(err, vaultwire.ErrRetired) || h.owner != nil || errors.Is(err, vaultwire.ErrUnlockDamaged) {
+				t.Fatalf("wrong database-open outcome: %v", err)
+			}
+		})
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/encvfs"
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vault"
 	_ "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 //go:embed schema.sql
@@ -180,8 +181,13 @@ func storeError(err error) error {
 		return err
 	}
 	var coded interface{ Code() int }
-	if errors.As(err, &coded) && (coded.Code()&255 == 5 || coded.Code()&255 == 6) {
-		return ErrBusy
+	if errors.As(err, &coded) {
+		switch coded.Code() & 255 {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return ErrBusy
+		case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
+			return ErrDatabaseImage
+		}
 	}
 	return ErrStorage
 }

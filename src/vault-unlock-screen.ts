@@ -1,4 +1,4 @@
-import type { VaultDescriptor, VaultUnlockResult } from '../electron/vault-contract.js';
+import type { VaultDescriptor, VaultLocalUnlockResult } from '../electron/vault-contract.js';
 import type {
   VaultPresenceSelection,
   VaultPresenceUnlockResult,
@@ -7,7 +7,7 @@ import type { VaultUnlockInput } from '../electron/vault-unlock.js';
 
 type UnlockApi = {
   platform?: string;
-  unlockVault(input: VaultUnlockInput): Promise<VaultUnlockResult>;
+  unlockVault(input: VaultUnlockInput): Promise<VaultLocalUnlockResult>;
   unlockVaultPresence?(selection: VaultPresenceSelection): Promise<VaultPresenceUnlockResult>;
 };
 
@@ -82,7 +82,10 @@ export function mountVaultUnlockScreen(
     status.textContent = recovery ? 'Enter the recovery code exactly as saved.' : '';
     update();
   };
-  const unlock = async (authenticate: () => Promise<VaultPresenceUnlockResult>, native = false) => {
+  const unlock = async (
+    authenticate: () => Promise<VaultLocalUnlockResult | VaultPresenceUnlockResult>,
+    native = false,
+  ) => {
     if (disposed || busy) return;
     busy = true;
     select.disabled = input.disabled = true;
@@ -102,6 +105,32 @@ export function mountVaultUnlockScreen(
                 : `${label} is unavailable. Use your password or recovery code.`;
           return;
         }
+        if (result.unlocked === false) {
+          switch (result.reason) {
+            case 'vault_unlock_factor':
+              status.textContent =
+                selected()?.kind === 'recovery'
+                  ? 'That recovery code isn’t right. Enter the code exactly as saved.'
+                  : 'That password isn’t right. Try again.';
+              return;
+            case 'vault_unlock_mismatch':
+              status.textContent =
+                'The key file and database do not match. Use the matching key file or restore a matching backup.';
+              return;
+            case 'vault_unlock_damaged':
+              status.textContent =
+                'Wormhole verified your unlock method, but the database is damaged. Restore it from a backup.';
+              return;
+            case 'vault_unlock_slots_missing':
+              status.textContent =
+                'The vault key file (.slots) is missing. Restore the matching key file from your backup.';
+              return;
+            case 'vault_unlock_newer':
+              status.textContent =
+                'This vault was created by a newer version of Wormhole. Update Wormhole to open it.';
+              return;
+          }
+        }
         if (!result.unlocked || typeof result.lockedMemory !== 'boolean')
           throw new Error('Invalid unlock result');
         unlocked = true;
@@ -115,7 +144,7 @@ export function mountVaultUnlockScreen(
           ? "Your vault is unlocked, but Wormhole couldn't load the workspace. Try again."
           : native
             ? `Wormhole couldn't unlock your vault with ${label}. Use your password or recovery code.`
-            : "Wormhole couldn't unlock your vault. Check your password or recovery code and try again.";
+            : "Wormhole couldn't unlock your vault. Try again.";
     } finally {
       if (!disposed) {
         busy = false;
@@ -135,8 +164,9 @@ export function mountVaultUnlockScreen(
       const factor = new TextEncoder().encode(input.value);
       input.value = '';
       try {
-        if (slot.kind === 'password' ? factor.length > 1024 : factor.length !== 76)
-          throw new Error('Invalid factor length');
+        if (slot.kind === 'recovery' && factor.length !== 76)
+          return Promise.resolve({ unlocked: false, reason: 'vault_unlock_factor' });
+        if (factor.length > 1024) throw new Error('Invalid factor length');
         return api.unlockVault({
           vaultId: descriptor.vaultId,
           slotId: slot.id,

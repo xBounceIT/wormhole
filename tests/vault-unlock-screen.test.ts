@@ -67,10 +67,23 @@ test('vault unlock screen clears inputs and handles password, recovery, retries 
       }
 
       let recoveryCalls = 0;
+      for (const [reason, message] of [
+        ['vault_unlock_factor', 'password isn’t right'],
+        ['vault_unlock_mismatch', 'do not match'],
+        ['vault_unlock_damaged', 'database is damaged'],
+        ['vault_unlock_slots_missing', 'key file (.slots) is missing'],
+        ['vault_unlock_newer', 'newer version'],
+      ]) {
+        let loads = 0;
+        const failed = setup(async () => ({ unlocked: false, reason }), async () => { loads++; });
+        failed.fill('demo'); failed.submit(); await tick();
+        check(failed.status.textContent.includes(message) && !loads && failed.input.value === '', 'wrong diagnosis: ' + reason);
+        failed.close();
+      }
       const recovery = setup(async input => { recoveryCalls++; check(input.kind === 'recovery-code' && input.factor.length === 76, 'recovery not passed natively'); return ack; });
       recovery.fill('previous-password'); recovery.method('recovery1');
       check(recovery.input.value === '' && recovery.input.autocomplete === 'off' && recovery.input.type === 'password', 'method switch retained input');
-      recovery.fill('A'.repeat(75)); recovery.submit(); await tick(); check(recoveryCalls === 0, 'short recovery forwarded');
+      recovery.fill('A'.repeat(75)); recovery.submit(); await tick(); check(recoveryCalls === 0 && recovery.status.textContent.includes('recovery code isn’t right'), 'short recovery forwarded or mislabeled');
       recovery.fill('A'.repeat(76)); recovery.submit(); await tick(); check(recoveryCalls === 1, 'recovery not forwarded'); recovery.close();
 
       let oversizeCalls = 0;

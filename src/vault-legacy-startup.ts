@@ -25,6 +25,14 @@ export function mountVaultLegacyStartup(
   skip.textContent = 'Skip for now';
   card.replaceChildren(heading, detail, status, protect);
   if (allowUnprotected) card.append(skip);
+  const recovery = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Already protected this workspace?';
+  const instructions = document.createElement('p');
+  instructions.textContent =
+    'Wormhole found a database without its key file (.slots). If you already set up this vault, quit Wormhole, restore the matching key file from your backup, then reopen the workspace.';
+  recovery.append(summary, instructions);
+  card.append(recovery);
   let busy = false,
     disposed = false,
     restarting = false;

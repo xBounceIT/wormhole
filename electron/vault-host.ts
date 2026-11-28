@@ -206,6 +206,7 @@ import type {
   VaultStartupMetadata,
 } from './vault-contract.js';
 import type { VaultUnlockInput } from './vault-unlock.js';
+import { VaultUnlockFailure } from './vault-contract.ts';
 import { consumeVaultUnlockInput } from './vault-unlock.ts';
 import {
   consumeSharedVaultUnlockInput,
@@ -2356,7 +2357,15 @@ export class VaultBackendHost {
     const input = consumeVaultUnlockInput(value);
     try {
       return await this.withLocalUnlock(input.vaultId, async (client) => {
-        const result = await client.unlock(input);
+        const result = await client.unlock(input).catch(async (error: unknown) => {
+          if (
+            error instanceof VaultUnlockFailure &&
+            error.reason !== 'vault_unlock_factor' &&
+            this.client === client
+          )
+            await this.stop();
+          throw error;
+        });
         await this.activateOwner(client, input.vaultId, result.lockedMemory);
         return result;
       });
@@ -4113,7 +4122,11 @@ export function registerVaultIpc(
         await host.stop();
         throw new Error('Vault request owner is no longer available.');
       }
-      if ('error' in outcome) throw outcome.error;
+      if ('error' in outcome) {
+        if (outcome.error instanceof VaultUnlockFailure)
+          return { unlocked: false, reason: outcome.error.reason };
+        throw outcome.error;
+      }
       try {
         if (host.unlockedWorkspaceId !== input.vaultId) throw new Error('Vault is locked.');
         unlocked?.();

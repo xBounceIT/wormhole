@@ -30,6 +30,11 @@ var (
 	ErrCleanup                  = errors.New("vault_cleanup_failed")
 	ErrRetired                  = errors.New("vault_session_retired")
 	ErrWorkspaceConnectionLimit = errors.New("vault_workspace_connection_limit")
+	ErrUnlockFactor             = errors.New("vault_unlock_factor")
+	ErrUnlockMismatch           = errors.New("vault_unlock_mismatch")
+	ErrUnlockDamaged            = errors.New("vault_unlock_damaged")
+	ErrUnlockSlotsMissing       = errors.New("vault_unlock_slots_missing")
+	ErrUnlockNewer              = errors.New("vault_unlock_newer")
 )
 
 type Request struct {
@@ -81,6 +86,28 @@ type completed struct {
 	id     uint64
 	result json.RawMessage
 	err    error
+}
+
+// Keep stdout available for the fixed diagnostic until the caller observes it
+// and requests lock. Ignore every other operation while the owner is retiring.
+func awaitUnlockRetirement(ctx context.Context, id uint64, in <-chan inbound, writeFailure <-chan struct{}) {
+	deadline := time.NewTimer(ShutdownTimeout)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-writeFailure:
+			return
+		case message := <-in:
+			clear(message.request.Payload)
+			if message.err != nil || message.request.Operation == "lock" || (message.request.Operation == "cancel" && message.request.TargetID == id) {
+				return
+			}
+		}
+	}
 }
 
 func decodeRequest(frame []byte) (Request, error) {
@@ -312,6 +339,7 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, hand
 	timer := time.NewTimer(heartbeatTimeout)
 	defer timer.Stop()
 	var lastID, activeID uint64
+	var activeOperation string
 	var activeCancelled bool
 	var activeExitOnCancel bool
 	var cancel context.CancelFunc
@@ -388,6 +416,7 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, hand
 					requestContext, requestCancel := context.WithCancel(ctx)
 					cancel = requestCancel
 					activeID = r.ID
+					activeOperation = r.Operation
 					activeCancelled = false
 					activeExitOnCancel = false
 					if policy, ok := handler.(CancelExitPolicy); ok {
@@ -424,14 +453,31 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, hand
 				return err
 			}
 		case result := <-done:
+			var diagnostic string
+			if activeOperation == "unlock" && !activeCancelled && ctx.Err() == nil {
+				for _, reason := range [...]error{ErrUnlockFactor, ErrUnlockMismatch, ErrUnlockDamaged, ErrUnlockSlotsMissing, ErrUnlockNewer} {
+					if errors.Is(result.err, reason) {
+						diagnostic = reason.Error()
+						break
+					}
+				}
+			}
 			if errors.Is(result.err, ErrRetired) {
 				clear(result.result)
+				// Only a fixed unlock diagnostic may leave a retired handler. Stop
+				// dispatching requests and bound the write even if stdout stalls.
+				if diagnostic != "" && send(Response{Version: Version, ID: result.id, Error: diagnostic}) == nil {
+					awaitUnlockRetirement(ctx, result.id, in, writeFailure)
+				}
 				return ErrRetired
 			}
 			cancel()
 			cancel = nil
 			activeID = 0
 			response := result.response(activeCancelled)
+			if diagnostic != "" && response.Error == "vault_operation_failed" {
+				response.Error = diagnostic
+			}
 			if err := send(response); err != nil {
 				return err
 			}

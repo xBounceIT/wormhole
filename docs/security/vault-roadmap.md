@@ -2151,6 +2151,18 @@ protection activation/removal/exposure still require the full rotation workflow.
 
 ### Initialization and native unlock transport
 
+During local unlock, a rejected password or recovery code can be retried in the
+same window. A key-check or database identity mismatch asks for the matching
+key file. If the key checks pass and SQLite reports an invalid database image,
+Wormhole recommends restoring a backup. A newer slot format or database schema
+prompts the user to update Wormhole. A busy database, a policy refusal, or a slot
+MAC failure receives a general error. The backend retires after an authenticated
+open fails. Electron waits for the process to exit before returning that diagnosis.
+
+When a database exists without its `.slots` file, startup also offers guidance
+for an already protected workspace. Restore the matching key file from backup
+and reopen Wormhole. Installations predating the vault can still start migration.
+
 The native enrollment controller now provides `enrollment-begin`,
 `enrollment-confirm` and `enrollment-cancel` for a **new, empty local workspace**.
 The application uses these through its dedicated first-launch dialog; this is not

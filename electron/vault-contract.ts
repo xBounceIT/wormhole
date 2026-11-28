@@ -584,6 +584,31 @@ export function parseVaultHeartbeat(value: unknown): true | undefined {
 }
 
 export type VaultUnlockResult = { unlocked: true; lockedMemory: boolean };
+const unlockFailureCodes = [
+  'vault_unlock_factor',
+  'vault_unlock_mismatch',
+  'vault_unlock_damaged',
+  'vault_unlock_slots_missing',
+  'vault_unlock_newer',
+] as const;
+export type VaultUnlockFailureCode = (typeof unlockFailureCodes)[number];
+export type VaultLocalUnlockResult =
+  | VaultUnlockResult
+  | { unlocked: false; reason: VaultUnlockFailureCode };
+
+export function isVaultUnlockFailure(code: string): code is VaultUnlockFailureCode {
+  return unlockFailureCodes.some((reason) => reason === code);
+}
+
+export class VaultUnlockFailure extends Error {
+  readonly reason: VaultUnlockFailureCode;
+
+  constructor(reason: VaultUnlockFailureCode) {
+    super('Vault could not be unlocked.');
+    this.reason = reason;
+  }
+}
+
 export function parseVaultUnlockResult(value: unknown): VaultUnlockResult | undefined {
   return record(value) &&
     fields(value, ['unlocked', 'lockedMemory']) &&
@@ -649,6 +674,7 @@ export function parseVaultResponse(text: string): VaultResponse | undefined {
       'vault_operation_failed',
       'vault_invalid_response',
       'vault_workspace_connection_limit',
+      ...unlockFailureCodes,
     ].includes(value.error)
   )
     return { id: value.id, error: value.error };

@@ -73,6 +73,33 @@ test('vault bridge is restricted to the registered main document and shutdown li
   assert.doesNotMatch(preload, /ipcRenderer.invoke\('vault:(?:initialize|request)'/);
 });
 
+test('a diagnosed local unlock keeps only an already locked document in place', () => {
+  const main = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
+  const source = stripTypeScriptTypes(
+    declarations(main, ['handleVaultUnavailable']) + '\nhandleVaultUnavailable',
+  );
+  for (const scenario of ['locked', 'admitted', 'access', 'shared', 'exit']) {
+    const calls: string[] = [];
+    const handle = runInNewContext(source, {
+      vaultBackend: {
+        isVaultWorkspace: true,
+        isSharedWorkspace: scenario === 'shared',
+        unlockedWorkspaceId: scenario === 'admitted' ? 'demo' : undefined,
+        stop: async () => {
+          calls.push('stop');
+        },
+      },
+      authSession: { isAccessAllowed: scenario === 'access', lock: () => calls.push('lock') },
+      vaultLockMonitor: { deactivate: () => calls.push('deactivate') },
+      authLockRequested: false,
+      isQuitting: false,
+      requestAutomaticVaultLock: () => calls.push('retire'),
+    });
+    handle(scenario === 'exit' ? 'exited' : 'unlock-denied');
+    assert.deepEqual(calls, scenario === 'locked' ? ['stop'] : ['deactivate', 'lock', 'retire']);
+  }
+});
+
 test('pre-suspend uses the main authorization barrier around confirmed vault retirement', async () => {
   const main = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   let holds = 0;

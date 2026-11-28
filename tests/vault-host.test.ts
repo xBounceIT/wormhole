@@ -1,4 +1,5 @@
 import { Session } from 'node:inspector/promises';
+import { VaultUnlockFailure } from '../electron/vault-contract.ts';
 import { coverageThreshold } from '../scripts/test-coverage.ts';
 import { vncRequest, vncBundle, routedVncRequest, routedVncBundle } from './fixtures/vault-vnc.ts';
 import { rdpRequest, rdpBundle, routedRdpRequest, routedRdpBundle } from './fixtures/vault-rdp.ts';
@@ -751,6 +752,9 @@ test('unlock IPC consumes factors and retires the owner when the submitting docu
   for (const mode of [
     'success',
     'failure',
+    'wrong-factor',
+    'damaged',
+    'navigate-damaged',
     'untrusted',
     'extra',
     'navigate-success',
@@ -779,6 +783,8 @@ test('unlock IPC consumes factors and retires the owner when the submitting docu
           borrowed = (value as { factor: Uint8Array }).factor;
           assert.deepEqual([...borrowed], [1, 2, 3]);
           if (mode.startsWith('navigate')) trusted = false;
+          if (mode.endsWith('damaged')) throw new VaultUnlockFailure('vault_unlock_damaged');
+          if (mode === 'wrong-factor') throw new VaultUnlockFailure('vault_unlock_factor');
           if (mode.endsWith('failure')) throw Error('Vault operation failed.');
           return { unlocked: true, lockedMemory: true };
         },
@@ -807,14 +813,20 @@ test('unlock IPC consumes factors and retires the owner when the submitting docu
     const pending = handlers.get('vault:unlock')!({}, input, ...(mode === 'extra' ? [{}] : []));
     assert.ok(factor.every((byte) => byte === 0));
     if (mode === 'success') assert.deepEqual(await pending, { unlocked: true, lockedMemory: true });
-    else
+    else if (mode === 'wrong-factor' || mode === 'damaged') {
+      assert.deepEqual(await pending, {
+        unlocked: false,
+        reason: mode === 'damaged' ? 'vault_unlock_damaged' : 'vault_unlock_factor',
+      });
+      assert.equal(host.unlockedWorkspaceId, undefined);
+    } else
       await assert.rejects(
         pending,
         mode.startsWith('navigate') ? /no longer available/ : /Invalid|failed|stopping/,
       );
     assert.ok(!borrowed || borrowed.every((byte) => byte === 0));
     assert.equal(calls, ['untrusted', 'extra', 'stopping'].includes(mode) ? 0 : 1);
-    assert.equal(stops, mode.startsWith('navigate') ? 1 : 0);
+    assert.equal(stops, mode.startsWith('navigate') || mode === 'damaged' ? 1 : 0);
     await host.stop();
   }
 });

@@ -464,6 +464,19 @@ function fixture(
   return { child, client, launches };
 }
 
+test('a local unlock diagnostic cannot answer a status request', async () => {
+  const { child, client } = fixture();
+  child.automatic = false;
+  const result = client.status();
+  await tick();
+  const request = child.requests.at(-1)!;
+  child.stdout.write(
+    JSON.stringify({ version: 1, id: request.id, error: 'vault_unlock_damaged' }) + '\n',
+  );
+  await assert.rejects(result, /unavailable/);
+  await client.lock();
+});
+
 test('SSH Bitwarden helper uses only the exact native recipient and sealed relay frames', async () => {
   const direct = sshRequest();
   const routed = {

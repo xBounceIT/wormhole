@@ -420,6 +420,8 @@ test('legacy startup selects fixed protected-window actions and handles disposal
       const buttons = card.children.filter((e) => e.tag === 'button'),
         status = card.children.find((e) => e.attributes.get('role') === 'status')!;
       assert.equal(buttons.length, allow ? 2 : 1);
+      const recovery = card.children.find((e) => e.tag === 'details');
+      assert.match(recovery?.children[1].textContent ?? '', /restore the matching key file/);
       const button = buttons[mode === 'skip' && allow ? 1 : 0];
       button.dispatchEvent(new Event('click'));
       button.dispatchEvent(new Event('click'));

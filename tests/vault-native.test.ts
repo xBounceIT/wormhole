@@ -161,6 +161,27 @@ test(
       assert.equal(workspace.tree[0].rdp?.screenSize, '\u0085fitToWindow\u0085');
       assert.equal(workspace.tree[0].rdp?.domain, 'domain 🧪');
       assert.doesNotMatch(workspaceFrame, /catalog-private-/);
+      const damaged = join(directory, 'damaged.db');
+      const incomplete = Buffer.from('incomplete SQLite image');
+      await writeFile(damaged, incomplete);
+      await writeFile(damaged + '.slots', await readFile(nativeDatabase + '.slots'));
+      const failedOwner = new VaultBackendClient({ executable, databasePath: damaged });
+      clients.push(failedOwner);
+      const damagedSlots = await failedOwner.describe();
+      assert.ok(damagedSlots);
+      const recoverySlot = damagedSlots.slots.find((slot) => slot.kind === 'recovery');
+      assert.ok(recoverySlot);
+      await assert.rejects(
+        failedOwner.unlock({
+          vaultId: damagedSlots.vaultId,
+          slotId: recoverySlot.id,
+          kind: 'recovery',
+          factor: new Uint8Array(32).fill(0x32),
+        }),
+        { reason: 'vault_unlock_damaged' },
+      );
+      await failedOwner.lock();
+      assert.deepEqual(await readFile(damaged), incomplete);
       for (const kind of ['recovery', 'password', 'recovery-code'] as const) {
         phase = `native vault lifecycle (${kind})`;
         let vaultPid: number | undefined;
@@ -210,7 +231,7 @@ test(
         };
         await assert.rejects(
           unlocked.unlock({ vaultId: descriptor.vaultId, slotId: slot.id, kind, factor: wrong }),
-          { message: 'Vault operation failed.' },
+          { reason: 'vault_unlock_factor' },
         );
         assert.ok(wrong.every((byte) => byte === 0));
         await checkKDFMemory('rejected password');

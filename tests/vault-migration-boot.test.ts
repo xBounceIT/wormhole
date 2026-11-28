@@ -195,6 +195,7 @@ test('only the stable native installation error identifies a location failure', 
   );
   for (const invalid of [
     { ...blocked, stderr: 'diagnostic: vault_installation_location_untrusted' },
+    { ...blocked, stderr: 'diagnostic: vault_unlock_newer' },
     { ...blocked, status: 0 },
     { ...blocked, error: Error('process failed') },
   ]) {
@@ -203,6 +204,13 @@ test('only the stable native installation error identifies a location failure', 
       unavailable: true,
     });
   }
+  assert.deepEqual(
+    prepareVaultMigrationBoot({
+      ...options,
+      probe: () => ({ ...blocked, stderr: 'vault_unlock_newer\n' }),
+    }),
+    { primary: true, unavailable: true, newerVault: true },
+  );
 });
 
 test('default isolation creates a native sibling without entering the original profile', () => {

@@ -9,6 +9,7 @@ export type VaultMigrationBoot = {
   primary: boolean;
   unavailable: boolean;
   unsafeInstallation?: true;
+  newerVault?: true;
   migrationSessionData?: string;
   legacyMigrationRequired?: true;
   legacyLocalCrashCapture?: true;
@@ -36,6 +37,7 @@ export function prepareVaultMigrationBoot(options: Options): VaultMigrationBoot 
     legacy = false,
     legacyLocalCrashCapture = false,
     unsafeInstallation = false,
+    newerVault = false,
     unavailable = false;
   try {
     const result = (
@@ -50,6 +52,7 @@ export function prepareVaultMigrationBoot(options: Options): VaultMigrationBoot 
         }))
     )(options.executable(), ['--operation', 'vault-startup', '--database', options.databasePath]);
     const diagnostic = result.stderr?.trim();
+    newerVault = !result.error && result.status === 1 && diagnostic === 'vault_unlock_newer';
     unsafeInstallation =
       !result.error &&
       result.status === 1 &&
@@ -94,6 +97,7 @@ export function prepareVaultMigrationBoot(options: Options): VaultMigrationBoot 
     primary: true,
     unavailable,
     ...(unsafeInstallation ? { unsafeInstallation: true as const } : {}),
+    ...(newerVault ? { newerVault: true as const } : {}),
     ...(!unavailable ? { migrationSessionData: sessionData } : {}),
   };
 }

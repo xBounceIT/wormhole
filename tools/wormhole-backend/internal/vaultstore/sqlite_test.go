@@ -59,7 +59,7 @@ func TestSQLiteEncryptedOpenKeepsIdentityAndReleasesRegistration(t *testing.T) {
 	if s, err := OpenSQLiteEncrypted(ctx, path, wrongID, false, root); s != nil || err != ErrIdentity {
 		t.Fatalf("wrong file identity accepted: %v", err)
 	}
-	if s, err := OpenSQLiteEncrypted(ctx, path, id, false, bytes.Repeat([]byte{0x73}, 32)); s != nil || err != ErrStorage {
+	if s, err := OpenSQLiteEncrypted(ctx, path, id, false, bytes.Repeat([]byte{0x73}, 32)); s != nil || !errors.Is(err, ErrDatabaseImage) {
 		t.Fatalf("wrong root accepted: %v", err)
 	}
 	after, err := os.ReadFile(path)
@@ -336,7 +336,7 @@ func TestSQLiteOpenFailsClosed(t *testing.T) {
 	if err := os.WriteFile(broken, []byte("not sqlite"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenSQLite(ctx, broken, id, false); err != ErrStorage {
+	if _, err := OpenSQLite(ctx, broken, id, false); !errors.Is(err, ErrDatabaseImage) || !errors.Is(err, ErrStorage) {
 		t.Fatal(err)
 	}
 }

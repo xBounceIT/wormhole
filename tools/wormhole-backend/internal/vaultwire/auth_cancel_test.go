@@ -52,3 +52,33 @@ func TestRetiredSessionExitsWithoutPublishingHandlerResult(t *testing.T) {
 		t.Fatalf("retired result leaked: %s", line)
 	}
 }
+
+func TestUnlockDiagnosisIsScopedAndRetirementIsFinal(t *testing.T) {
+	for _, operation := range []string{"unlock", "metadata-read"} {
+		h := startServer(t, &testHandler{handle: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(`{"private":"discard"}`), errors.Join(ErrRetired, ErrUnlockDamaged)
+		}}, time.Second)
+		h.send(t, 1, operation, 0)
+		if operation == "unlock" {
+			r := h.read(t)
+			if r.ID != 1 || r.Error != ErrUnlockDamaged.Error() || r.Result != nil {
+				t.Fatal(r)
+			}
+			h.send(t, 2, "status", 0)
+			h.send(t, 3, "cancel", 2)
+			h.send(t, 4, "lock", 0)
+		}
+		h.finished(t, ErrRetired)
+		if line, _ := h.reader.ReadString('\n'); line != "" {
+			t.Fatal("unexpected trailing response")
+		}
+	}
+}
+
+func TestUnreadUnlockDiagnosisStillRetiresOwner(t *testing.T) {
+	h := startServer(t, &testHandler{handle: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return nil, errors.Join(ErrRetired, ErrUnlockMismatch)
+	}}, time.Minute)
+	h.send(t, 1, "unlock", 0)
+	h.finished(t, ErrRetired)
+}

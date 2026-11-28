@@ -368,6 +368,8 @@ import {
   parseVaultStatus,
   parseVaultCatalog,
   parseVaultUnlockResult,
+  isVaultUnlockFailure,
+  VaultUnlockFailure,
   parseVaultStartup,
 } from './vault-contract.ts';
 import type {
@@ -501,7 +503,13 @@ import {
 
 export const vaultMetadataFrameLimit = 64 * 1024;
 export const vaultCatalogFrameLimit = 8 * 1024 * 1024;
-export type VaultStopReason = 'locked' | 'unavailable' | 'protocol' | 'timeout' | 'exited';
+export type VaultStopReason =
+  | 'locked'
+  | 'unlock-denied'
+  | 'unavailable'
+  | 'protocol'
+  | 'timeout'
+  | 'exited';
 type Options = {
   executable: string;
   databasePath: string;
@@ -521,6 +529,7 @@ type SpawnVault = (
   touchID?: Socket,
 ) => ChildProcessWithoutNullStreams;
 type Pending = {
+  operation: string;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   parse: (value: unknown) => unknown;
@@ -3384,6 +3393,7 @@ export class VaultBackendClient {
                     : this.options.requestTimeoutMs),
       );
       this.pending.set(id, {
+        operation,
         resolve: (value) => resolve(value as T),
         reject,
         parse,
@@ -3498,21 +3508,34 @@ export class VaultBackendClient {
           return;
         }
         if (response.error) {
-          if (response.error === 'vault_invalid_response') {
+          const unlockFailure = isVaultUnlockFailure(response.error)
+            ? new VaultUnlockFailure(response.error)
+            : undefined;
+          if (
+            response.error === 'vault_invalid_response' ||
+            (unlockFailure && pending.operation !== 'unlock')
+          ) {
             this.fail('protocol');
             return;
           }
           clearTimeout(pending.timer);
           this.pending.delete(response.id);
-          pending.reject(
-            response.error === 'vault_workspace_connection_limit'
-              ? new SharedConnectionLimit()
-              : new Error(
-                  response.error === 'vault_cancelled'
-                    ? 'Vault request cancelled.'
-                    : 'Vault operation failed.',
-                ),
-          );
+          if (unlockFailure) {
+            pending.reject(unlockFailure);
+            if (unlockFailure.reason !== 'vault_unlock_factor') {
+              void this.stop('unlock-denied', new Error('Vault is locked.')).catch(() => undefined);
+            }
+          } else {
+            pending.reject(
+              response.error === 'vault_workspace_connection_limit'
+                ? new SharedConnectionLimit()
+                : new Error(
+                    response.error === 'vault_cancelled'
+                      ? 'Vault request cancelled.'
+                      : 'Vault operation failed.',
+                  ),
+            );
+          }
         } else {
           const value = pending.parse(response.result);
           if (value === undefined) {
