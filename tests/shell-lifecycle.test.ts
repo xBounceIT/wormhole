@@ -8,6 +8,10 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import { selectDialogVisuals } from '../src/dialog-lifecycle.ts';
+import {
+  configureDesktopTrust,
+  requestsProcessDebugging,
+} from '../electron/desktop-startup-policy.ts';
 import { backendErrorText, observeBackendProcess } from '../electron/runtime-diagnostics.ts';
 import {
   readDarwinHardwareModel,
@@ -2829,4 +2833,57 @@ test('VNC disconnect remains available as cleanup across an authentication lock'
   assert.match(handler, /vncSessionAttempts\.cancel\(command\.sessionId!\)/);
   assert.match(handler, /vncSessionAttempts\.begin\(command\.sessionId!\)/);
   assert.match(handler, /vncSessionAttempts\.isCurrent\(command\.sessionId!, attempt\)/);
+});
+test('desktop startup declines client certificates, removes the default menu and detects debug switches', () => {
+  const app = new EventEmitter();
+  let menuCalls = 0;
+  configureDesktopTrust(app as unknown as Parameters<typeof configureDesktopTrust>[0], {
+    setApplicationMenu(menu) {
+      assert.equal(menu, null);
+      menuCalls++;
+    },
+  });
+  assert.equal(menuCalls, 1);
+  let prevented = false;
+  let replied = false;
+  app.emit(
+    'select-client-certificate',
+    {
+      preventDefault() {
+        prevented = true;
+      },
+    },
+    null,
+    'https://example.test',
+    [{}],
+    (...args: unknown[]) => {
+      assert.equal(prevented, true);
+      assert.deepEqual(args, []);
+      replied = true;
+    },
+  );
+  assert.equal(replied, true);
+  const raw = { hasSwitch: () => false };
+  for (const arg of [
+    '--inspect',
+    '--inspect-wait',
+    '--inspect-brk=0',
+    '--remote-debugging-pipe',
+    '--remote-debugging-port=0',
+    '/REMOTE-DEBUGGING-ADDRESS=localhost',
+  ]) {
+    assert.equal(requestsProcessDebugging(['Wormhole.exe', arg], raw, 'win32'), true, arg);
+  }
+  assert.equal(
+    requestsProcessDebugging(['wormhole', '--lang=en', '/inspect/project'], raw, 'linux'),
+    false,
+  );
+  assert.equal(
+    requestsProcessDebugging(
+      ['wormhole'],
+      { hasSwitch: (name) => name === 'remote-debugging-pipe' },
+      'darwin',
+    ),
+    true,
+  );
 });

@@ -2,10 +2,8 @@
 ;
 ; RUNTIME: scripts/Build-ElectronInstaller.ps1 stages the Electron runtime + renderer + Go
 ; backend into a directory (PublishDir) whose root is the app folder: Wormhole.exe (the renamed
-; Electron runtime binary) with resources\app\ holding package.json, dist\, dist-electron\ (Go
-; backend + sidecars + RDP host + credential reader), node_modules\ (main-process dependencies),
-; and Assets\. No standalone Node.js runtime is needed
-; on the target machine.
+; Electron runtime binary). resources\app.asar holds the main/preload, renderer and dependencies.
+; The Go backend, sidecars and RDP host run from resources\ beside the integrity-checked archive.
 ;
 ; Keep the established Electron AppId so upgrades remain compatible with existing installs.
 
@@ -66,6 +64,70 @@ const
   WerExclusions = 'Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications';
   InstallerState = 'Software\Wormhole\Installer';
   WerExclusionOwner = 'OwnsWerExclusion';
+
+var
+  PreviousLooseInstallation: Boolean;
+
+function IsPlainDirectory(const Path: String): Boolean;
+var
+  Entry: TFindRec;
+begin
+  Result := FindFirst(Path, Entry);
+  if Result then
+  begin
+    Result := (Entry.Attributes and ($10 or $400)) = $10; { directory, no reparse point }
+    FindClose(Entry);
+  end;
+end;
+
+function PreviousInstallLocation: String;
+begin
+  if not RegQueryStringValue(HKLM64,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{CC26892F-C6E1-4C7A-8D3D-6621619F5ADD}_is1',
+    'InstallLocation', Result) then Result := '';
+end;
+
+function IsPreviousLooseInstallation: Boolean;
+begin
+  Result := (CompareText(RemoveBackslashUnlessRoot(PreviousInstallLocation), ExpandConstant('{app}')) = 0) and
+    IsPlainDirectory(ExpandConstant('{app}\resources')) and
+    IsPlainDirectory(ExpandConstant('{app}\resources\app')) and
+    FileExists(ExpandConstant('{app}\resources\app\package.json')) and
+    FileExists(ExpandConstant('{app}\resources\app\dist-electron\main.js'));
+end;
+
+procedure RegisterExtraCloseApplicationsResources;
+var
+  Directory: String;
+  Entry: TFindRec;
+begin
+  if not IsPreviousLooseInstallation then Exit;
+  Directory := ExpandConstant('{app}\resources\app\dist-electron\');
+  if not IsPlainDirectory(RemoveBackslashUnlessRoot(Directory)) then Exit;
+  if FindFirst(Directory + 'wormhole-*.exe', Entry) then
+  try
+    repeat
+      if (Entry.Attributes and ($10 or $400)) = 0 then
+        RegisterExtraCloseApplicationsResource(True, Directory + Entry.Name);
+    until not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
+end;
+
+procedure RetireLooseApplication;
+var
+  Previous: String;
+begin
+  Previous := ExpandConstant('{app}\resources\app\');
+  { Only retire the previous packager's entries, after the new files are installed. }
+  DelTree(Previous + 'dist', True, True, True);
+  DelTree(Previous + 'dist-electron', True, True, True);
+  DelTree(Previous + 'node_modules', True, True, True);
+  DelTree(Previous + 'Assets', True, True, True);
+  DeleteFile(Previous + 'package.json');
+  RemoveDir(RemoveBackslashUnlessRoot(Previous));
+end;
 
 procedure RemoveLegacyLocalDumps;
 var
@@ -133,6 +195,7 @@ begin
   begin
     RemoveLegacyLocalDumps;
     InstallWerExclusion;
+    if PreviousLooseInstallation then RetireLooseApplication;
   end;
 end;
 
@@ -182,6 +245,7 @@ var
 begin
   Result := '';
   AppPath := ExpandConstant('{app}\{#MyAppExeName}');
+  PreviousLooseInstallation := IsPreviousLooseInstallation;
   if not ShouldRestartApp then Exit;
   if not FileExists(AppPath) or CanReplaceAppImage(AppPath) then Exit;
 

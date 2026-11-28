@@ -2,6 +2,8 @@
 
 A Paranoid machine floor checks the running installation before Wormhole opens the vault. The installed files must have administrator-controlled permissions and match the detached Ed25519 proof for that release and architecture.
 
+The packaged Electron runtime loads the application from `resources/app.asar`. Windows embeds the SHA-256 digest of the archive header in `Wormhole.exe`, and macOS uses the app bundle's ASAR integrity metadata. On Linux the signed installation proof covers the archive. The release runtime disables Node mode, `NODE_OPTIONS` and Node inspector arguments. Native processes start from installed files beside the archive.
+
 | Installation           | Release asset                                         | Destination beside the installed package |
 | ---------------------- | ----------------------------------------------------- | ---------------------------------------- |
 | Windows x64            | `Wormhole-InstallationProof-v1-windows-x64.json`      | `Wormhole.wh-installation.json`          |

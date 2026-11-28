@@ -1,12 +1,26 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import * as ResEdit from 'resedit';
+import { createPackage, getRawHeader } from '@electron/asar';
+import { getCurrentFuseWire, FuseV1Options } from '@electron/fuses';
 import { renameElectronWerHelper } from '../scripts/rename-electron-wer.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -24,6 +38,74 @@ const runtimeDependenciesManifest = path.join(
   'electron-runtime-dependencies.json',
 );
 const iconPath = path.join(repoRoot, 'Assets', 'Wormhole.ico');
+
+test(
+  'a sealed Windows runtime boots the measured archive with the five release fuses',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'wormhole-sealed-runtime-'));
+    t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5 }));
+    const runtime = path.join(directory, 'runtime');
+    const electron = createRequire(import.meta.url)('electron');
+    await cp(path.dirname(electron), runtime, { recursive: true });
+    const exe = path.join(runtime, 'Wormhole.exe');
+    await rename(path.join(runtime, path.basename(electron)), exe);
+    const source = path.join(directory, 'input');
+    await mkdir(path.join(source, 'dist'), { recursive: true });
+    await writeFile(
+      path.join(source, 'package.json'),
+      JSON.stringify({ name: 'sealed-runtime-test', version: '2.6.0', main: 'main.cjs' }),
+    );
+    await writeFile(path.join(source, 'dist', 'index.html'), '<script src="./ui.js"></script>');
+    await writeFile(path.join(source, 'dist', 'ui.js'), '');
+    await writeFile(
+      path.join(source, 'main.cjs'),
+      `const { app } = require('electron');
+    app.whenReady().then(() => {
+      require('node:fs').writeFileSync(process.env.WORMHOLE_TEST_RECEIPT, JSON.stringify([app.getAppPath(), app.getVersion()]));
+      app.quit();
+    });`,
+    );
+    const archive = path.join(runtime, 'resources', 'app.asar');
+    await createPackage(source, archive);
+    const other = process.arch === 'arm64' ? 'x64' : 'arm64';
+    await assert.rejects(
+      execFileAsync(process.execPath, [patchScript, exe, '2.6.0', iconPath, other]),
+      /runtime architecture does not match/,
+    );
+    await execFileAsync(process.execPath, [patchScript, exe, '2.6.0', iconPath, process.arch]);
+    const wire = await getCurrentFuseWire(exe);
+    for (const [name, state] of Object.entries({
+      RunAsNode: '0',
+      EnableNodeOptionsEnvironmentVariable: '0',
+      EnableNodeCliInspectArguments: '0',
+      EnableEmbeddedAsarIntegrityValidation: '1',
+      OnlyLoadAppFromAsar: '1',
+    }))
+      assert.equal(String.fromCharCode(wire[FuseV1Options[name]]), state, name);
+    const resources = ResEdit.NtExecutableResource.from(
+      ResEdit.NtExecutable.from(await readFile(exe)),
+    );
+    const records = resources.getResourceEntriesAsString('INTEGRITY', 'ELECTRONASAR');
+    assert.equal(records.length, 1);
+    assert.deepEqual(JSON.parse(records[0][1]), [
+      {
+        file: 'resources\\app.asar',
+        alg: 'SHA256',
+        value: createHash('sha256').update(getRawHeader(archive).headerString).digest('hex'),
+      },
+    ]);
+    const receipt = path.join(directory, 'started.json');
+    const env = { ...process.env, WORMHOLE_TEST_RECEIPT: receipt };
+    delete env.ELECTRON_RUN_AS_NODE;
+    await execFileAsync(exe, [`--user-data-dir=${path.join(directory, 'profile')}`], {
+      env,
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    assert.deepEqual(JSON.parse(await readFile(receipt, 'utf8')), [archive, '2.6.0']);
+  },
+);
 
 test('renamed Electron runtimes keep the matching WER helper and support repeated staging', async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), 'wormhole-wer-'));

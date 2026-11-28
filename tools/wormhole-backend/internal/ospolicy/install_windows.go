@@ -50,7 +50,7 @@ func windowsInstallationRoot(frontend, backend string) (string, error) {
 	if len(root) <= 3 {
 		return "", ErrInstallationLocation
 	}
-	directory := filepath.Join(root, "resources", "app", "dist-electron")
+	directory := filepath.Join(root, "resources")
 	if !strings.EqualFold(directory, filepath.Dir(backend)) {
 		return "", ErrInstallationLocation
 	}

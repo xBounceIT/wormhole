@@ -46,6 +46,7 @@ import { SharedSshRoutes } from './ssh-shared-route.js';
 import { assertRdpSurfaceOwner, isRdpInput } from './rdp-framebuffer.js';
 import { confirmRdpCertificate } from './rdp-certificate.js';
 import { loadShellPage } from './shell-page-load.js';
+import { configureDesktopTrust, requestsProcessDebugging } from './desktop-startup-policy.js';
 import {
   isSftpEditRequest,
   parseSftpEditEvent,
@@ -326,8 +327,11 @@ import {
   type MRemoteImportPlan,
 } from './mremote-import-contract.js';
 
+if (requestsProcessDebugging(process.argv, app.commandLine, process.platform)) process.exit(1);
+configureDesktopTrust(app, Menu);
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rendererUrl = process.env.VITE_DEV_SERVER_URL;
+const rendererUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 const productionRendererPath = path.resolve(__dirname, '..', 'dist', 'index.html');
 const applicationIconPath = path.join(
   __dirname,

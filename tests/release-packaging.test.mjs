@@ -173,7 +173,7 @@ test(
     const compiler = join(process.env['ProgramFiles(x86)'], 'Inno Setup 6', 'ISCC.exe');
     if (!existsSync(compiler)) return context.skip('Inno Setup 6 is required');
     const directory = await mkdtemp(join(tmpdir(), 'wormhole-setup-lock-'));
-    const relativeHelper = join('resources', 'app', 'dist-electron', 'wormhole-wgproxy.exe');
+    const relativeHelper = join('resources', 'wormhole-wgproxy.exe');
     const target = join(directory, 'installed');
     const children = [];
     const waitForExit = async (child) => {
@@ -199,12 +199,16 @@ test(
       const script = policy
         .replace(/^AppId=.*$/m, 'AppId=WormholeIsolatedSetupTest')
         .replace(
+          /function PreviousInstallLocation: String;[\s\S]*?\nend;/,
+          "function PreviousInstallLocation: String;\nbegin\n  Result := ExpandConstant('{app}');\nend;",
+        )
+        .replace(
           /^SetupIconFile=.*$/m,
           'PrivilegesRequired=lowest\nUninstallable=no\nUsePreviousAppDir=no',
         )
         .replace(/^\[Icons\][\s\S]*?(?=^\[Code\])/m, '');
       const payload = join(directory, 'payload');
-      await mkdir(join(payload, 'resources', 'app', 'dist-electron'), { recursive: true });
+      await mkdir(dirname(join(payload, relativeHelper)), { recursive: true });
       await writeFile(join(payload, relativeHelper), 'new version');
       await writeFile(join(payload, 'Wormhole.exe'), 'new app');
       const fixture = join(directory, 'setup.iss');
@@ -242,6 +246,14 @@ test(
       };
       const worker = 'setTimeout(() => {}, 180000)';
       const orphan = await startFixture(join(target, relativeHelper), worker);
+      const looseApp = join(target, 'resources', 'app');
+      const legacyOrphan = await startFixture(
+        join(looseApp, 'dist-electron', 'wormhole-wgproxy.exe'),
+        worker,
+      );
+      await writeFile(join(looseApp, 'package.json'), '{"name":"wormhole-electron"}');
+      await writeFile(join(looseApp, 'dist-electron', 'main.js'), '');
+      await writeFile(join(looseApp, 'unrelated.txt'), 'preserve');
       const other = await startFixture(join(directory, 'other', relativeHelper), worker);
       const flushed = join(directory, 'session-saved');
       await startFixture(
@@ -259,6 +271,10 @@ test(
       await runUpgrade(['/RESTARTAPP']);
       assert.equal(await readFile(flushed, 'utf8'), 'saved');
       await waitForExit(orphan);
+      await waitForExit(legacyOrphan);
+      assert.equal(existsSync(join(looseApp, 'dist-electron')), false);
+      assert.equal(existsSync(join(looseApp, 'package.json')), false);
+      assert.equal(await readFile(join(looseApp, 'unrelated.txt'), 'utf8'), 'preserve');
       assert.equal((await stat(join(target, relativeHelper))).size, 'new version'.length);
       assert.equal(await readFile(join(target, relativeHelper), 'utf8'), 'new version');
 

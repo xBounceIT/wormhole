@@ -102,13 +102,9 @@ jobs:
         run: npm ci
 
       - name: Fetch Electron runtime for ${{ matrix.platform }}
-        shell: pwsh
-        run: |
-          if ("${{ matrix.platform }}" -eq "arm64") {
-            $env:npm_config_arch = 'arm64'
-            $env:npm_config_platform = 'win32'
-          }
-          node node_modules/electron/install.js
+        env:
+          ELECTRON_INSTALL_ARCH: ${{ matrix.platform }}
+        run: node node_modules/electron/install.js
 
       - name: Build renderer and Electron main
         run: npm run build:renderer && npm run build:electron

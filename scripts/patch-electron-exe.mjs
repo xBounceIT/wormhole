@@ -1,19 +1,24 @@
 // Patches the packaged Wormhole.exe (the renamed Electron runtime) with the Wormhole icon and
 // product/version metadata, so the installed app no longer shows the default Electron icon.
 // Uses resedit to update the PE resources without downloading a native helper at build time.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ResEdit from 'resedit';
+import { getRawHeader } from '@electron/asar';
+import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
+import { verifyRendererAssets } from './verify-renderer-assets.mjs';
 import { renameElectronWerHelper } from './rename-electron-wer.mjs';
 
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.dirname(scriptRoot);
 
-const [, , exePath, version, iconPath] = process.argv;
+const [, , exePath, version, iconPath, architecture] = process.argv;
 if (!exePath || !version) {
-  console.error('usage: node scripts/patch-electron-exe.mjs <Wormhole.exe> <version> [icon.ico]');
+  console.error(
+    'usage: node scripts/patch-electron-exe.mjs <Wormhole.exe> <version> [icon.ico] [x64|arm64]',
+  );
   process.exit(2);
 }
 
@@ -35,6 +40,28 @@ if (versionParts.some((part) => !Number.isInteger(part) || part < 0 || part > 65
 const [input, inputStats] = await Promise.all([fs.readFile(inputPath), fs.stat(inputPath)]);
 const executable = ResEdit.NtExecutable.from(input);
 const resources = ResEdit.NtExecutableResource.from(executable);
+if (architecture !== undefined) {
+  const machine = { x64: 0x8664, arm64: 0xaa64 }[architecture];
+  if (!machine || executable.newHeader.fileHeader.machine !== machine) {
+    throw new Error(`Electron runtime architecture does not match ${architecture}.`);
+  }
+  const archive = path.join(path.dirname(inputPath), 'resources', 'app.asar');
+  verifyRendererAssets(archive);
+  const value = createHash('sha256').update(getRawHeader(archive).headerString).digest('hex');
+  const integrity = [{ file: 'resources\\app.asar', alg: 'SHA256', value }];
+  const [language] =
+    ResEdit.Resource.VersionInfo.fromEntries(
+      resources.entries,
+    )[0]?.getAllLanguagesForStringValues() ?? [];
+  if (!language) throw new Error('Missing Electron resource language.');
+  resources.removeResourceEntry('INTEGRITY', 'ELECTRONASAR');
+  resources.entries.push({
+    type: 'INTEGRITY',
+    id: 'ELECTRONASAR',
+    ...language,
+    bin: Buffer.from(JSON.stringify(integrity)),
+  });
+}
 const iconFile = ResEdit.Data.IconFile.from(await fs.readFile(inputIconPath));
 if (iconFile.icons.length === 0) {
   throw new Error(`icon file contains no images: '${inputIconPath}'`);
@@ -99,6 +126,17 @@ const temporaryPath = path.join(
 );
 try {
   await fs.writeFile(temporaryPath, output, { flag: 'wx', mode: inputStats.mode });
+  if (architecture !== undefined) {
+    const { build } = JSON.parse(await fs.readFile(path.join(repoRoot, 'package.json'), 'utf8'));
+    const fuses = { version: FuseVersion.V1 };
+    for (const [name, enabled] of Object.entries(build.electronFuses)) {
+      const fuse = FuseV1Options[name[0].toUpperCase() + name.slice(1)];
+      if (typeof fuse !== 'number' || typeof enabled !== 'boolean')
+        throw new Error(`Invalid Electron fuse: ${name}`);
+      fuses[fuse] = enabled;
+    }
+    await flipFuses(temporaryPath, fuses);
+  }
   await fs.rename(temporaryPath, inputPath);
 } finally {
   await fs.rm(temporaryPath, { force: true });

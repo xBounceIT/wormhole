@@ -102,6 +102,18 @@ jobs:
         run: |
           & scripts\Fetch-OvpnProxy.ps1 -Arch $env:PLATFORM -RequireReal
           if ($LASTEXITCODE -ne 0) { throw "OpenVPN sidecar build failed with exit $LASTEXITCODE" }
+  windows-arm64-asar:
+    name: Sealed Electron startup (Windows ARM64)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          architecture: arm64
+      - run: npm ci
+      - run: node --test --test-name-pattern="a sealed Windows runtime" tests/patch-electron-exe.test.mjs
+
   vault-foundation:
     name: Vault foundation (${{ matrix.runner }})
     strategy:

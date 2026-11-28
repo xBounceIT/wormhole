@@ -17,17 +17,18 @@ import (
 
 func TestWindowsInstallationBindsBundledProcesses(t *testing.T) {
 	const app = `C:\Program Files\Wormhole\Wormhole.exe`
-	const backend = `C:\Program Files\Wormhole\resources\app\dist-electron\wormhole-backend-x64.exe`
+	const backend = `C:\Program Files\Wormhole\resources\wormhole-backend-x64.exe`
 	for _, c := range []struct {
 		app, backend string
 		allowed      bool
 	}{
 		{app, backend, true},
-		{`c:\PROGRAM FILES\Wormhole\Wormhole.EXE`, `C:\Program Files\Wormhole\Resources\app\dist-electron\wormhole-backend-arm64.exe`, true},
+		{`c:\PROGRAM FILES\Wormhole\Wormhole.EXE`, `C:\Program Files\Wormhole\Resources\wormhole-backend-arm64.exe`, true},
 		{`D:\Wormhole\Wormhole.exe`, backend, false},
 		{app, `C:\different\wormhole-backend-x64.exe`, false},
 		{app, `C:\Program Files\Wormhole\resources\app\bin\wormhole-backend-x64.exe`, false},
-		{app, `C:\Program Files\Wormhole\resources\app\dist-electron\wormhole-backend-x86.exe`, false},
+		{app, `C:\Program Files\Wormhole\resources\app\dist-electron\wormhole-backend-x64.exe`, false},
+		{app, `C:\Program Files\Wormhole\resources\wormhole-backend-x86.exe`, false},
 		{`\\server\share\Wormhole.exe`, backend, false},
 		{`\\?\C:\Program Files\Wormhole\Wormhole.exe`, backend, false},
 		{`C:\Wormhole.exe`, backend, false},
@@ -86,7 +87,7 @@ func TestWindowsInstallationACLRejectsUntrustedMutation(t *testing.T) {
 func TestWindowsInstallationChecksWholeTreeFromVolumeRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "Wormhole")
 	app := filepath.Join(root, "Wormhole.exe")
-	backend := filepath.Join(root, "resources", "app", "dist-electron", "wormhole-backend-x64.exe")
+	backend := filepath.Join(root, "resources", "wormhole-backend-x64.exe")
 	asset := filepath.Join(root, "resources", "runtime.dll")
 	if err := os.MkdirAll(filepath.Dir(backend), 0700); err != nil {
 		t.Fatal(err)
@@ -118,7 +119,7 @@ func TestWindowsInstallationChecksWholeTreeFromVolumeRoot(t *testing.T) {
 	if err := checkInstallationTree(ctx, root, app, backend, inspect); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(seen[:len(ancestors)], ancestors) || len(seen) != len(ancestors)+7 {
+	if len(seen) != len(ancestors)+5 || !reflect.DeepEqual(seen[:len(ancestors)], ancestors) {
 		t.Fatalf("unexpected walk order or size: %v", seen)
 	}
 	if !isInstalledExecutable(backend, strings.ToUpper(backend)) || isInstalledExecutable(app, backend) {
