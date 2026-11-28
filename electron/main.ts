@@ -10903,7 +10903,7 @@ function registerIpcHandlers(
     dialog: vaultMigrationSetupDialog,
     osDialog: vaultOSMigrationDialog,
     rootDialog: vaultRootSetupDialog,
-    // The platform storage-fault matrix in #495 gates packaged availability.
+    // Packaged conversion requires both the native storage matrix and a released single-owner vault.
     allowDatabaseEncryption:
       !app.isPackaged && (process.arch === 'x64' || process.arch === 'arm64'),
     restartUpgrade: () => {

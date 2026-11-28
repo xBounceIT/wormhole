@@ -1487,8 +1487,17 @@ In development builds, **Settings → Security → Encrypt the vault database**
 starts this conversion for an unlocked, protected local vault using field
 encryption. Electron selects the operation and binds it to the current owner.
 The protected window confirms the current factor and the new recovery code
-before restarting into the existing rotation-resume flow. Packaged
-availability and Hardened still require the platform storage-fault matrix.
+before restarting into the existing rotation-resume flow. The six native CI jobs
+passed the encrypted SQLite tests on Windows, Linux and macOS, on both x64 and
+arm64. They also passed interrupted conversion, rekey and encrypted backup
+checks. Packaged conversion still requires a release containing the F0
+single-owner vault service.
+[Windows x64](https://github.com/xBounceIT/wormhole/actions/runs/46169848149/job/141055569219)
+· [Windows arm64](https://github.com/xBounceIT/wormhole/actions/runs/46169848149/job/141055569227)
+· [Linux x64](https://github.com/xBounceIT/wormhole/actions/runs/46169848149/job/141055569202)
+· [Linux arm64](https://github.com/xBounceIT/wormhole/actions/runs/46169848149/job/141055569233)
+· [macOS x64](https://github.com/xBounceIT/wormhole/actions/runs/46169848149/job/141055569133)
+· [macOS arm64](https://github.com/xBounceIT/wormhole/actions/runs/46169848149/job/141055569210)
 
 The native vault service can export an unlocked whole-file vault as a
 `.whvault` archive. Standard requires fresh authentication. The archive starts
