@@ -95,31 +95,33 @@ export function VisualChangelogCarousel({
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t px-5 py-3.5">
-          <Button
-            variant="outline"
-            aria-disabled={index === 0}
-            tabIndex={index === 0 ? -1 : undefined}
-            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-            onClick={() => move(-1)}
-          >
-            <ChevronLeft aria-hidden="true" />
-            Back
-          </Button>
           {count > 1 && (
-            <div
-              aria-hidden="true"
-              className="flex max-w-40 flex-1 items-center justify-center gap-1"
-            >
-              {release.slides.map(({ title }, position) => (
-                <span
-                  key={title}
-                  className="h-1 w-4 rounded-full bg-muted-foreground/25 data-[current=true]:bg-primary"
-                  data-current={position === index}
-                />
-              ))}
-            </div>
+            <>
+              <Button
+                variant="outline"
+                aria-disabled={index === 0}
+                tabIndex={index === 0 ? -1 : undefined}
+                className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+                onClick={() => move(-1)}
+              >
+                <ChevronLeft aria-hidden="true" />
+                Back
+              </Button>
+              <div
+                aria-hidden="true"
+                className="flex max-w-40 flex-1 items-center justify-center gap-1"
+              >
+                {release.slides.map(({ title }, position) => (
+                  <span
+                    key={title}
+                    className="h-1 w-4 rounded-full bg-muted-foreground/25 data-[current=true]:bg-primary"
+                    data-current={position === index}
+                  />
+                ))}
+              </div>
+            </>
           )}
-          <Button className="min-w-20" onClick={() => (last ? onClose() : move(1))}>
+          <Button className="min-w-20 only:ml-auto" onClick={() => (last ? onClose() : move(1))}>
             {last ? 'Done' : 'Next'}
             {!last && <ChevronRight aria-hidden="true" />}
           </Button>
