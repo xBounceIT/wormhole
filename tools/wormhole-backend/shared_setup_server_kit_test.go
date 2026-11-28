@@ -226,6 +226,10 @@ func TestSharedSetupServerKitRedirectedCache(t *testing.T) {
 	if !serverKitSyncPath(filepath.Join(actual, "child")) {
 		t.Fatal("missed the resolved destination of a configured sync root")
 	}
+	t.Setenv("OneDriveCommercial", actual)
+	if !serverKitSyncPath(filepath.Join(alias, "not-created-yet")) {
+		t.Fatal("missed an alternate name for the same sync directory")
+	}
 }
 
 func TestSharedSetupServerKitCacheMustBeDirectory(t *testing.T) {

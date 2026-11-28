@@ -11,6 +11,16 @@ import (
 
 var getServerKitSyncRoot = windows.NewLazySystemDLL("cldapi.dll").NewProc("CfGetSyncRootInfoByPath")
 
+func serverKitSyncRootStatus(name *uint16) (uint32, error) {
+	if err := getServerKitSyncRoot.Find(); err != nil {
+		return 0, err
+	}
+	// CF_SYNC_ROOT_INFO_BASIC contains the 64-bit sync root file ID.
+	var id int64
+	result, _, _ := getServerKitSyncRoot.Call(uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&id)), unsafe.Sizeof(id), 0)
+	return uint32(result), nil
+}
+
 func isLocalServerKitCache(path string, writing bool) bool {
 	volume := filepath.VolumeName(path)
 	if len(volume) != 2 || volume[1] != ':' {
@@ -31,12 +41,6 @@ func isLocalServerKitCache(path string, writing bool) bool {
 	if !writing {
 		return true
 	}
-	if getServerKitSyncRoot.Find() != nil {
-		return false
-	}
-	// CF_SYNC_ROOT_INFO_BASIC returns a 64-bit file ID. Only an explicit
-	// "not under a sync root" authorizes writing, including on hydrated NTFS.
-	var id int64
-	result, _, _ := getServerKitSyncRoot.Call(uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&id)), unsafe.Sizeof(id), 0)
-	return uint32(result) == 0x80070000|uint32(windows.ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT)
+	result, err := serverKitSyncRootStatus(name)
+	return err == nil && result == 0x80070000|uint32(windows.ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT)
 }

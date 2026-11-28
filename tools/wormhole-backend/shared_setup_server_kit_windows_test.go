@@ -30,7 +30,13 @@ func TestSharedSetupServerKitRegisteredWindowsSyncRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := publishServerKit.check(child); err != nil {
-		t.Fatal("ordinary local directory refused", err)
+		name, err := windows.UTF16PtrFromString(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, apiErr := serverKitSyncRootStatus(name)
+		attributes, attributeErr := windows.GetFileAttributes(name)
+		t.Fatalf("ordinary local directory refused: Cloud Files HRESULT %#x (lookup %v), attributes %#x (%v), configured sync directory %t", result, apiErr, attributes, attributeErr, serverKitSyncPath(child))
 	}
 	path, err := windows.UTF16PtrFromString(root)
 	if err != nil {

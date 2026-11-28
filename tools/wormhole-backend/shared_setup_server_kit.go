@@ -90,8 +90,21 @@ func serverKitSyncPath(path string) bool {
 		if inside(root) {
 			return true
 		}
-		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root && inside(resolved) {
-			return true
+		// A provider may use a junction or a Windows short name. Compare
+		// the actual directories even when the candidate child is still absent.
+		provider, err := os.Stat(root)
+		if err != nil || !provider.IsDir() {
+			continue
+		}
+		for dir := filepath.Clean(path); ; {
+			if entry, err := os.Stat(dir); err == nil && os.SameFile(provider, entry) {
+				return true
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
 		}
 	}
 	return false
