@@ -2,12 +2,14 @@ import { enrollmentBytes, enrollmentID } from './vault-enrollment-contract.ts';
 import { vaultFields, vaultRecord } from './vault-contract.ts';
 import { validSharedInvitationText } from './vault-shared-invitation.ts';
 import type { PersonalRootRecoveryFactors } from './vault-account-suspension.ts';
+import { validGroupRevision, type GroupRef } from './vault-shared-admin-groups.ts';
 
 export type MemberInvitationRequest = {
   login: string;
   name: string;
   requestId: string;
   replaces?: string;
+  groups?: GroupRef[];
   recipient: string;
 };
 type Bundle = { formatVersion: 1; suiteId: 2; enc: string; ciphertext: string };
@@ -39,14 +41,36 @@ export type MemberInvitationPort = (
 ) => Promise<MemberInvitationReply>;
 
 export function parseMemberInvitationRequest(value: unknown): MemberInvitationRequest | undefined {
+  if (!vaultRecord(value)) return;
+  const groups: GroupRef[] = [];
+  if (Object.hasOwn(value, 'groups')) {
+    if (
+      Object.hasOwn(value, 'replaces') ||
+      !Array.isArray(value.groups) ||
+      !value.groups.length ||
+      value.groups.length > 64
+    )
+      return;
+    for (const group of value.groups) {
+      if (
+        !vaultRecord(group) ||
+        !vaultFields(group, ['groupId', 'revision']) ||
+        !enrollmentID(group.groupId) ||
+        !validGroupRevision(group.revision) ||
+        group.groupId <= (groups.at(-1)?.groupId ?? '')
+      )
+        return;
+      groups.push({ groupId: group.groupId, revision: group.revision });
+    }
+  }
   if (
-    !vaultRecord(value) ||
     !vaultFields(value, [
       'login',
       'name',
       'requestId',
       'recipient',
       ...(Object.hasOwn(value, 'replaces') ? ['replaces'] : []),
+      ...(groups.length ? ['groups'] : []),
     ]) ||
     (Object.hasOwn(value, 'replaces') && !enrollmentID(value.replaces)) ||
     typeof value.login !== 'string' ||
@@ -67,6 +91,7 @@ export function parseMemberInvitationRequest(value: unknown): MemberInvitationRe
     requestId: value.requestId,
     recipient: value.recipient,
     ...(typeof value.replaces === 'string' ? { replaces: value.replaces } : {}),
+    ...(groups.length ? { groups } : {}),
   };
 }
 

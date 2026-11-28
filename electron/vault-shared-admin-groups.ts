@@ -1,8 +1,8 @@
 import { vaultFields, vaultID, vaultRecord } from './vault-contract.ts';
 
-type GroupRef = { groupId: string; revision: string };
+export type GroupRef = { groupId: string; revision: string };
 export type GroupRequest =
-  | { action: 'list'; after?: string }
+  | { action: 'list' | 'list-invitable'; after?: string }
   | ({ action: 'members'; after?: string } & GroupRef)
   | { action: 'create'; groupId: string; name: string }
   | ({ action: 'rename'; name: string } & GroupRef)
@@ -27,6 +27,7 @@ export type GroupReply =
 
 const fields = {
   list: [],
+  'list-invitable': [],
   members: ['groupId', 'revision'],
   create: ['groupId', 'name'],
   rename: ['groupId', 'revision', 'name'],
@@ -35,7 +36,7 @@ const fields = {
   delete: ['groupId', 'revision'],
 } as const;
 
-const revision = (value: unknown): value is string =>
+export const validGroupRevision = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^[1-9]\d{0,18}$/.test(value) &&
   (value.length < 19 || value <= '9223372036854775807');
@@ -45,7 +46,8 @@ const text = (value: unknown, max: number): value is string =>
   value.length <= max &&
   !/\p{Cc}/u.test(value) &&
   new TextEncoder().encode(value).length <= max;
-const reading = (action: GroupRequest['action']) => action === 'list' || action === 'members';
+const reading = (action: GroupRequest['action']) =>
+  action === 'list' || action === 'list-invitable' || action === 'members';
 
 export function parseGroupRequest(value: unknown): GroupRequest | undefined {
   if (
@@ -66,7 +68,7 @@ export function parseGroupRequest(value: unknown): GroupRequest | undefined {
     const item = value[field];
     if (
       field === 'revision'
-        ? !revision(item)
+        ? !validGroupRevision(item)
         : field === 'name'
           ? !text(item, 256) || item.trim() !== item
           : field === 'login'
@@ -111,11 +113,11 @@ export function parseGroupReply(value: unknown, request: GroupRequest): GroupRep
   for (const row of page.entries) {
     if (!vaultRecord(row) || !vaultID(row.id) || row.id <= after) return;
     after = row.id;
-    if (request.action === 'list') {
+    if (request.action === 'list' || request.action === 'list-invitable') {
       if (
         !vaultFields(row, ['id', 'name', 'revision']) ||
         !text(row.name, 1024) ||
-        !revision(row.revision)
+        !validGroupRevision(row.revision)
       )
         return;
       entries.push({ id: row.id, name: row.name, revision: row.revision });

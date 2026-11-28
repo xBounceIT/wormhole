@@ -25,6 +25,20 @@ test('member invitations bind public metadata and purpose-specific sealed replie
   assert.deepEqual(parseMemberInvitationRequest(request), request);
   const reissue = { ...request, replaces: id(2) };
   assert.deepEqual(parseMemberInvitationRequest(reissue), reissue);
+  const groups = [1, 2].map((n) => ({ groupId: id(n), revision: String(n) }));
+  assert.deepEqual(parseMemberInvitationRequest({ ...request, groups }), { ...request, groups });
+  for (const invalid of [
+    null,
+    [...groups].reverse(),
+    [groups[0], groups[0]],
+    [{ ...groups[0], revision: '01' }],
+    [{ ...groups[0], revision: '9223372036854775808' }],
+    [{ ...groups[0], extra: true }],
+    Array(65).fill(groups[0]),
+  ]) {
+    assert.equal(parseMemberInvitationRequest({ ...request, groups: invalid }), undefined);
+  }
+  assert.equal(parseMemberInvitationRequest({ ...reissue, groups }), undefined);
   assert.equal(parseMemberInvitationRequest({ ...request, replaces: null }), undefined);
   assert.equal(parseMemberInvitationRequest({ ...request, replaces: '' }), undefined);
   for (const change of [

@@ -14,6 +14,7 @@ type memberInvitationSubject struct {
 	login, name string
 	sequence    uint64
 	replaces    *memberInvitationPredecessor
+	groups      []MemberInvitationGroup
 }
 
 type memberInvitationPredecessor struct {

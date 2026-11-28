@@ -52,7 +52,7 @@ func adminGroupText(text string, max int) bool {
 }
 
 func (r AdminGroupRequest) Valid() bool {
-	if r.Action == "list" {
+	if r.Action == "list" || r.Action == "list-invitable" {
 		return r.GroupID == "" && r.Revision == "" && r.Name == "" && r.Login == "" && r.MemberID == "" && validAdminGroupCursor(r.After)
 	}
 	if _, ok := treeID([]byte(r.GroupID)); !ok {
@@ -104,11 +104,20 @@ func (s *Session) AdminGroups(ctx context.Context, trust TrustState, request Adm
 	if !request.Valid() {
 		return result, ErrConfiguration
 	}
-	args := [][]byte{[]byte(request.Action)}
-	for _, value := range []string{request.GroupID, request.Revision, request.Name, request.Login, request.MemberID, request.After} {
-		args = append(args, adminArgument(value))
+	var args [][]byte
+	statement := adminGroupsSQL
+	if request.Action == "list-invitable" {
+		supported, err := s.memberInvitationGroupsSupported(ctx)
+		if err != nil || !supported {
+			return AdminGroupReply{Status: "unsupported"}, err
+		}
+		statement, args = memberInvitationGroupsSQL, [][]byte{adminArgument(request.After)}
+	} else {
+		for _, value := range []string{request.Action, request.GroupID, request.Revision, request.Name, request.Login, request.MemberID, request.After} {
+			args = append(args, adminArgument(value))
+		}
 	}
-	err = s.queryAdministration(ctx, trust, adminGroupsSQL, args, adminGroupPageBytes, 2, func(row [][]byte) error {
+	err = s.queryAdministration(ctx, trust, statement, args, adminGroupPageBytes, 2, func(row [][]byte) error {
 		result, err = parseAdminGroupReply(row, request)
 		return err
 	})
@@ -143,7 +152,7 @@ func (s *Session) queryAdministration(ctx context.Context, trust TrustState, sta
 
 func parseAdminGroupReply(row [][]byte, request AdminGroupRequest) (result AdminGroupReply, err error) {
 	result.Status = string(row[0])
-	reading := request.Action == "list" || request.Action == "members"
+	reading := request.Action == "list" || request.Action == "list-invitable" || request.Action == "members"
 	if result.Status == "ready" && reading {
 		result.Page, err = parseAdminGroupPage(row[1], request)
 		return result, err
@@ -192,7 +201,7 @@ func parseAdminGroupPage(raw []byte, request AdminGroupRequest) (*AdminGroupPage
 		}
 		after = id
 		entry := AdminGroupEntry{ID: id}
-		if request.Action == "list" {
+		if request.Action == "list" || request.Action == "list-invitable" {
 			_, revisionOK := treeNumber(row[2], 1, math.MaxInt64)
 			if !adminGroupText(name, 1024) || !revisionOK {
 				return nil, ErrAdmissionResponse

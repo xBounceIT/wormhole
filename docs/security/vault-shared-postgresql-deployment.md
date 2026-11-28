@@ -177,7 +177,7 @@ Schema 50 enables import into an untouched deployment with the matching
 workspace ID and role tag. Apply
 `deploy.WorkspaceRecoveryRestoreMigration(roleTag, workspaceID)` to upgrade a
 schema-49 deployment. Fresh scripts include the migration. The wizard opens
-archives from schemas 49 through 104.
+archives from schemas 49 through 105.
 
 Use a host approved by the archived signed TLS bundle and install a server
 certificate that verifies against it. The DBA enables the dedicated
@@ -374,8 +374,13 @@ account. Account reset offers appear in the separate reset workflow.
 On schema 103 and later, administrators with signing-key custody can open
 **Workspace administration → Accounts → Add member** on a verified TLS
 connection. Enter the member's immutable lowercase login, an optional display
-name and your own authentication factors. A newly added member starts without
-group grants. PostgreSQL must have parameter logging disabled for the issuing
+name and your own authentication factors. On schema 105, expand **Groups (optional)**
+to select up to 64 groups by name. Leave the selection empty to enroll a member
+without group memberships. Groups with managed keys can be assigned after
+enrollment, when the member has a certified key. If a selected group changes
+before confirmation, review the selection again. PostgreSQL creates the account
+and applies the memberships in one transaction. Earlier schemas enroll the
+member without group memberships. Parameter logging must be disabled for the issuing
 connection. Issuance creates a 72-hour enrollment login and an audit entry
 in the same transaction.
 
@@ -391,6 +396,7 @@ assigned access. Confirm your own factors. Wormhole keeps the member's account
 identity and creates fresh bootstrap keys, a new invitation and a new code.
 The previous invitation appears as **superseded**. Its enrollment login and
 any sessions opened with it lose access to the bootstrap in the same transaction.
+Schema 105 also preserves memberships in groups without managed keys on reissue.
 
 Schema 93 adds **Credential slots** to this window. An administrator can review
 the name, protocol and assignment policy of each slot on a boundary where they

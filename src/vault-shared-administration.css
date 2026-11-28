@@ -225,6 +225,26 @@
   display: none;
 }
 
+.member-invitation-groups > div {
+  max-height: 10rem;
+  overflow-y: auto;
+}
+
+.member-invitation-groups label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 4px;
+}
+
+.member-invitation-groups input[type='checkbox'] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
 .member-invitation-delivery textarea {
   display: block;
   width: 100%;

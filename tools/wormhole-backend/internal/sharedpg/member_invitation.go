@@ -28,6 +28,7 @@ type MemberInvitationRequest struct {
 	Login, Name string
 	RequestID   uuid.UUID
 	Replaces    uuid.UUID
+	Groups      []MemberInvitationGroup
 	Recipient   []byte
 	// PrepareCopy seals the code for native clipboard use. The caller makes
 	// that copy available only when the returned handover is successful.
@@ -82,7 +83,7 @@ func (s *Session) IssueMemberInvitation(ctx context.Context, trust TrustState, s
 }
 
 var ErrMemberInvitationRecipient = errors.New("invalid member invitation display recipient")
-var ErrMemberInvitationReissueUnsupported = errors.New("workspace cannot reissue member invitations")
+var ErrMemberInvitationUnsupported = errors.New("workspace does not support this invitation operation")
 
 func (s *Session) MemberInvitationSupported(ctx context.Context) (bool, error) {
 	return s.serverCapability(ctx, `SELECT (pg_catalog.to_regprocedure(
@@ -92,6 +93,7 @@ func (s *Session) MemberInvitationSupported(ctx context.Context) (bool, error) {
 // A new member starts without administrator keys or workspace-wide grants.
 // The current organisation signs the bootstrap under its existing policy.
 type memberInvitationPublication struct {
+	Groups     []MemberInvitationGroup      `json:"groups,omitempty"`
 	Replaces   *memberInvitationPredecessor `json:"replaces,omitempty"`
 	Context    vault.InviteContext          `json:"context"`
 	Name       string                       `json:"name"`
@@ -104,6 +106,7 @@ type memberInvitationPublication struct {
 }
 
 type preparedMemberInvitation struct {
+	grouped      bool
 	invitation   Invitation
 	issuer       uuid.UUID
 	tlsDigest    []byte
@@ -129,7 +132,8 @@ func (s *Session) prepareMember(ctx context.Context, trust TrustState, settings 
 	keys *vault.UserKeys, request MemberInvitationRequest) (*preparedMemberInvitation, error) {
 	login, name := request.Login, request.Name
 	if ctx == nil || keys == nil || settings.TLS != TLSVerified || settings.TLSBundle == nil ||
-		!adminGroupText(login, 256) || (name != "" && !adminGroupText(name, 4096)) {
+		!adminGroupText(login, 256) || (name != "" && !adminGroupText(name, 4096)) ||
+		!ValidMemberInvitationGroups(request.Groups) || (request.Replaces != uuid.Nil && len(request.Groups) != 0) {
 		return nil, ErrConfiguration
 	}
 	if _, err := vault.SharedSalt(trust.WorkspaceID.String(), login); err != nil {
@@ -140,6 +144,15 @@ func (s *Session) prepareMember(ctx context.Context, trust TrustState, settings 
 		return nil, err
 	}
 	statement, parameter, maxBytes, columns := memberInvitationSignerSQL, login, 2048, 8
+	if len(request.Groups) != 0 {
+		supported, err := s.memberInvitationGroupsSupported(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !supported {
+			return nil, ErrMemberInvitationUnsupported
+		}
+	}
 	if request.Replaces != uuid.Nil {
 		supported, err := s.serverCapability(ctx, `SELECT (pg_catalog.to_regprocedure(
 			'wormhole_api_v1.member_invitation_reissue_signer(bytea,uuid,integer,uuid,integer,bigint,bytea,bytea,bytea,uuid)') IS NOT NULL)::text`)
@@ -147,7 +160,7 @@ func (s *Session) prepareMember(ctx context.Context, trust TrustState, settings 
 			return nil, err
 		}
 		if !supported {
-			return nil, ErrMemberInvitationReissueUnsupported
+			return nil, ErrMemberInvitationUnsupported
 		}
 		statement, parameter, maxBytes, columns = memberReissueSignerSQL, request.Replaces.String(), 48*1024, 12
 	}
@@ -175,7 +188,7 @@ func (s *Session) prepareMember(ctx context.Context, trust TrustState, settings 
 		}
 		var subject memberInvitationSubject
 		if request.Replaces == uuid.Nil {
-			subject = memberInvitationSubject{account: uuid.New(), login: login, name: name, sequence: 1}
+			subject = memberInvitationSubject{account: uuid.New(), login: login, name: name, sequence: 1, groups: request.Groups}
 		} else {
 			if string(row[7]) != login || string(row[8]) != name {
 				return nil
@@ -226,7 +239,11 @@ func (s *Session) publishMemberInvitation(ctx context.Context, trust TrustState,
 	if !ready {
 		return ErrAccountResetLogging
 	}
-	return s.queryServerCA(ctx, trust, publishMemberInvitationSQL, [][]byte{plan.publication, plan.verifier}, 64, 1, 1, func(rows [][][]byte) error {
+	statement := publishMemberInvitationSQL
+	if plan.grouped {
+		statement = publishGroupedMemberInvitationSQL
+	}
+	return s.queryServerCA(ctx, trust, statement, [][]byte{plan.publication, plan.verifier}, 64, 1, 1, func(rows [][][]byte) error {
 		if len(rows) != 1 || len(rows[0]) != 1 || string(rows[0][0]) != "published" {
 			return ErrAdmissionResponse
 		}
@@ -295,7 +312,7 @@ func prepareMemberInvitation(trust TrustState, tls *VerifiedTLSBundle, roleTag, 
 	if err != nil {
 		return nil, err
 	}
-	wire := memberInvitationPublication{Context: identity, Name: subject.name, Replaces: subject.replaces, ExpiresAt: invitation.ExpiresAt,
+	wire := memberInvitationPublication{Context: identity, Name: subject.name, Groups: subject.groups, Replaces: subject.replaces, ExpiresAt: invitation.ExpiresAt,
 		Encryption: certification.Encryption, Signing: certification.Signing}
 	if wire.State, err = vault.EncodeUserKeyState(certification.State); err != nil {
 		return nil, err
@@ -307,7 +324,7 @@ func prepareMemberInvitation(trust TrustState, tls *VerifiedTLSBundle, roleTag, 
 	if err != nil {
 		return nil, err
 	}
-	result := &preparedMemberInvitation{invitation: invitation, issuer: trust.UserID, code: code,
+	result := &preparedMemberInvitation{invitation: invitation, issuer: trust.UserID, code: code, grouped: len(subject.groups) != 0,
 		tlsDigest: bytes.Clone(trust.TLSDigest), policyDigest: bytes.Clone(trust.PolicyDigest)}
 	err = code.With(func(secret []byte) error {
 		rand.Read(secret)

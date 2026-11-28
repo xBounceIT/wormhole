@@ -188,6 +188,27 @@ func TestPostgresMemberInvitation(t *testing.T) {
 			settings := Settings{Endpoints: database.Endpoints, Database: database.Database, TLS: TLSVerified, TLSBundle: tls,
 				DeviceRole: "wh_" + tag + "_d_" + trust.DeviceID.String()}
 			member := MemberInvitationRequest{Login: "operator", Name: "Operations member"}
+			for i, name := range []string{"Engineering", "Operations", "Managed team"} {
+				id := "12000000-0000-4000-8000-00000000000" + strconv.Itoa(i+1)
+				result, err := admin.AdminGroups(ctx, trust, AdminGroupRequest{Action: "create", GroupID: id, Name: name})
+				if err != nil || result.Status != "changed" {
+					t.Fatal("create enrollment group", name, result.Status, err)
+				}
+				member.Groups = append(member.Groups, MemberInvitationGroup{GroupID: id, Revision: "1"})
+			}
+			managed := member.Groups[2]
+			member.Groups = member.Groups[:2:2]
+			marker := dba.ExecParams(ctx, `INSERT INTO wormhole_data.keys(key_id,key_version,kind,owner_id,status,suite,public_key)
+				VALUES(gen_random_uuid(),1,'group',$1::uuid,'pending',2,decode(repeat('fe',32),'hex'))`,
+				[][]byte{[]byte(managed.GroupID)}, nil, nil, nil).Read()
+			if marker.Err != nil {
+				t.Fatal("create managed group fixture", marker.Err)
+			}
+			options, err := admin.AdminGroups(ctx, trust, AdminGroupRequest{Action: "list-invitable"})
+			if err != nil || options.Page == nil || len(options.Page.Entries) != 2 ||
+				options.Page.Entries[0].ID != member.Groups[0].GroupID || options.Page.Entries[1].ID != member.Groups[1].GroupID {
+				t.Fatal("initial enrollment should offer only groups without managed keys", options, err)
+			}
 			draft, err := admin.prepareMember(ctx, trust, settings, keys, member)
 			if err != nil || draft == nil {
 				t.Fatal("prepare member", err)
@@ -204,7 +225,7 @@ func TestPostgresMemberInvitation(t *testing.T) {
 			}
 			manifest, err := vault.DecodeInviteManifest(publication.Manifest)
 			if err != nil || len(manifest.Issuers) != 0 || len(manifest.Copies) != 0 {
-				t.Fatal("ungrouped member received workspace key copies", err)
+				t.Fatal("initial member received workspace key copies", err)
 			}
 			if err := admin.publishMemberInvitation(ctx, trust, draft); !errors.Is(err, ErrAccountResetLogging) {
 				t.Fatal("publication with parameter logging", err)
@@ -215,6 +236,24 @@ func TestPostgresMemberInvitation(t *testing.T) {
 			}
 			if _, err := admin.Query(ctx, "SET log_parameter_max_length=0", nil); err != nil {
 				t.Fatal(err)
+			}
+			for _, invalid := range []MemberInvitationGroup{{GroupID: member.Groups[1].GroupID, Revision: "2"}, managed} {
+				proposal, err := admin.prepareMember(ctx, trust, settings, keys, MemberInvitationRequest{
+					Login: "stale-selection", Groups: []MemberInvitationGroup{member.Groups[0], invalid},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = admin.publishMemberInvitation(ctx, trust, proposal)
+				proposal.close()
+				if !errors.Is(err, ErrAccountRevision) {
+					t.Fatal("changed or managed group accepted", err)
+				}
+				row, err := readDeploymentRow(ctx, dba, `SELECT (NOT EXISTS(SELECT FROM wormhole_data.users WHERE login_name='stale-selection')
+					AND NOT EXISTS(SELECT FROM wormhole_data.groups WHERE row_version<>1))::text`, 1)
+				if err != nil || string(row[0]) != "true" {
+					t.Fatal("failed selection committed a partial account or membership", err)
+				}
 			}
 			request := MemberInvitationRequest{Login: "teammate", RequestID: uuid.New(), Recipient: make([]byte, 32)}
 			if handover, err := admin.IssueMemberInvitation(ctx, trust, settings, keys, request); !errors.Is(err, ErrMemberInvitationRecipient) || handover.Token != "" {
@@ -257,6 +296,8 @@ func TestPostgresMemberInvitation(t *testing.T) {
 			if other, err := admin.prepareMember(ctx, trust, settings, keys, member); !errors.Is(err, ErrAccountRevision) || other != nil {
 				t.Fatal("duplicate initial issuance", err)
 			}
+			assigned := member.Groups
+			member.Groups = nil
 			member.Replaces = draft.invitation.Enrollment.Context.InviteID
 			replacement, err := admin.prepareMember(ctx, trust, settings, keys, member)
 			if err != nil {
@@ -320,6 +361,12 @@ func TestPostgresMemberInvitation(t *testing.T) {
 				t.Fatal("repeated issuance of a redeemed invite", err)
 			}
 			member.Replaces = replacement.invitation.Enrollment.Context.InviteID
+			for _, group := range assigned {
+				reply, err := admin.AdminGroups(ctx, trust, AdminGroupRequest{Action: "members", GroupID: group.GroupID, Revision: "2"})
+				if err != nil || reply.Page == nil || len(reply.Page.Entries) != 1 || reply.Page.Entries[0].Login != member.Login {
+					t.Fatal("membership not preserved through replay, reissue and redemption", group, reply, err)
+				}
+			}
 			if next, err := admin.prepareMember(ctx, trust, settings, keys, member); next != nil || !errors.Is(err, ErrAccountRevision) {
 				t.Fatal("replacement offered after enrollment", err)
 			}

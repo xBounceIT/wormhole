@@ -1,4 +1,6 @@
 import { createVaultDisplayRecipient } from '../electron/vault-display-recipient.ts';
+import { memberInvitationGroupPicker } from './vault-member-invitation-groups.ts';
+import type { GroupAdminPort } from './vault-shared-group-administration.ts';
 import {
   memberInvitationEnvelope,
   parseMemberInvitationReply,
@@ -22,6 +24,7 @@ export function mountMemberInvitation(
   panel: HTMLElement,
   api: {
     issue: MemberInvitationPort;
+    groups?: GroupAdminPort;
     copyCode: (requestId: string) => Promise<{ expiresInSeconds: 20 | 30 }>;
     finish: (requestId: string) => Promise<unknown>;
   },
@@ -56,10 +59,16 @@ export function mountMemberInvitation(
   }
   const password = field('Your Wormhole password', 'password', 1024);
   const ask = field('Your Account Secret Key, if required', 'password', 64, false);
+  const events = new AbortController();
+  const groupPicker =
+    !previous && api.groups ? memberInvitationGroupPicker(api.groups, events.signal) : undefined;
+  if (groupPicker) fields.append(groupPicker.details);
   const scope = document.createElement('p');
   scope.textContent = previous
     ? 'The previous invitation and code will stop working as soon as you confirm.'
-    : 'This account starts with no group memberships.';
+    : groupPicker
+      ? 'Groups with managed keys can be assigned after enrollment.'
+      : 'This account starts with no group memberships.';
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const deliver = document.createElement('section');
@@ -97,7 +106,6 @@ export function mountMemberInvitation(
     issued = false;
   let recipient: Awaited<ReturnType<typeof createVaultDisplayRecipient>> | undefined;
   let pending: Uint8Array[] = [];
-  const events = new AbortController();
   const wipe = () => {
     password.value = ask.value = '';
     for (const bytes of pending) bytes.fill(0);
@@ -181,12 +189,14 @@ export function mountMemberInvitation(
         memberInvitationEnvelope,
       );
       if (!active) return;
+      const groups = groupPicker?.selection() ?? [];
       const request = parseMemberInvitationRequest({
         requestId,
         recipient: recipient.publicKey,
         login: loginName,
         name: displayName,
         ...(previous ? { replaces: previous.id } : {}),
+        ...(groups.length ? { groups } : {}),
       });
       if (!request) {
         status.textContent = 'Check the login and display name.';
@@ -202,6 +212,12 @@ export function mountMemberInvitation(
       if (!active) return;
       if (!reply) throw Error('Invalid invitation response.');
       if (reply.status !== 'issued') {
+        if (groups.length && reply.status === 'changed') {
+          groupPicker?.refresh();
+          status.textContent =
+            'The login or group selection changed. Review the account and select the groups again.';
+          return;
+        }
         status.textContent =
           previous && reply.status === 'changed'
             ? 'This invitation can no longer be reissued. Refresh Invitations to check its status.'

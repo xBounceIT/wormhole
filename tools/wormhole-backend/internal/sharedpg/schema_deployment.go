@@ -45,11 +45,11 @@ var deploymentCatalogSQL string
 // Pinned from the fresh superuser and delegated installations in the real
 // schema deployment tests. These fingerprints contain no workspace identities.
 const (
-	catalogSchemaVersion       = 104
-	standardDeploymentCatalog  = "OjX2PbjlpXp9qnNMzDJ7cXWsOQQTQBIxiSoN8OEeFKg="
-	delegatedDeploymentCatalog = "0OUDWadr7Di0b43iyOiPJtHpMe62egeJ+w71mC9ajsc="
-	standardRLSCatalog         = "96t6FS4ot8uVGyHfgJog1ZIVJlRJADvZnhLH0DmTiXg="
-	delegatedRLSCatalog        = "wATHPiTcXn3vHek4PHgsX0EOLR1exJ9lWr79y3scAbc="
+	catalogSchemaVersion       = 105
+	standardDeploymentCatalog  = "JVydc/uedXQTla2wYHwCEbkQjsGjZehLVJIHaZ5AxGs="
+	delegatedDeploymentCatalog = "WAhmhJZQeWkL88xPJXpxR4Fy7ask+i0ZFbvmHuJ5YYo="
+	standardRLSCatalog         = "h+rWhNde0USrnxqYiwjMdRYO6LYULrwNDwy5ofGYoDQ="
+	delegatedRLSCatalog        = "kqJ56uJaYqnc2BdyVdeHwM4KCHHiVmPSI+mee5rR/1s="
 )
 
 // SchemaDeployment is a DBA observation for Check deployment, not proof of

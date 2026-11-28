@@ -269,6 +269,7 @@ export function mountSharedAdministration(
         !ownDevicesOnly && api.inviteMember && api.copyMemberCode && api.finishMemberInvitation
           ? {
               issue: api.inviteMember,
+              groups: api.adminGroups,
               copyCode: api.copyMemberCode,
               finish: api.finishMemberInvitation,
             }

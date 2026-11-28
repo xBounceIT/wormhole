@@ -19,7 +19,7 @@ func decodeSharedAdminGroups(raw []byte) (request sharedpg.AdminGroupRequest, er
 	}
 	fields := map[string]any{"action": &request.Action}
 	required := []string{"action"}
-	if request.Action != "list" {
+	if request.Action != "list" && request.Action != "list-invitable" {
 		fields["groupId"] = &request.GroupID
 		required = append(required, "groupId")
 		if request.Action != "create" {
@@ -28,7 +28,7 @@ func decodeSharedAdminGroups(raw []byte) (request sharedpg.AdminGroupRequest, er
 		}
 	}
 	switch request.Action {
-	case "list", "members":
+	case "list", "list-invitable", "members":
 		fields["after"] = &request.After
 	case "create", "rename":
 		fields["name"] = &request.Name

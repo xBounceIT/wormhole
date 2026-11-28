@@ -27,17 +27,35 @@ type sharedMemberInvitationReply struct {
 func (h *vaultFoundationHandler) issueMemberInvitation(ctx context.Context, raw []byte) (json.RawMessage, error) {
 	var workspace, request, login, name string
 	var replaces *string
+	var rawGroups json.RawMessage
 	var recipient []byte
 	var authentication json.RawMessage
 	defer func() { vault.Wipe(authentication) }()
 	if len(raw) > 48*1024 || decodeVaultObject(raw, map[string]any{
 		"workspaceId": &workspace, "requestId": &request, "login": &login, "name": &name,
-		"recipient": &recipient, "authentication": &authentication, "replaces": &replaces,
+		"recipient": &recipient, "authentication": &authentication, "replaces": &replaces, "groups": &rawGroups,
 	}, "workspaceId", "requestId", "login", "name", "recipient", "authentication") != nil ||
 		!vaultCredentialID(workspace) || !vaultCredentialID(request) || len(recipient) != 32 || (replaces != nil && !vaultCredentialID(*replaces)) ||
 		len(name) > 4096 || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
 		len(login) == 0 || len(login) > 256 || strings.IndexFunc(login, unicode.IsControl) >= 0 {
 		return nil, vaultwire.ErrProtocol
+	}
+	var groups []sharedpg.MemberInvitationGroup
+	if rawGroups != nil {
+		var entries []json.RawMessage
+		if replaces != nil || json.Unmarshal(rawGroups, &entries) != nil || len(entries) == 0 || len(entries) > sharedpg.MaxInvitationGroups {
+			return nil, vaultwire.ErrProtocol
+		}
+		for _, entry := range entries {
+			var group sharedpg.MemberInvitationGroup
+			if decodeVaultObject(entry, map[string]any{"groupId": &group.GroupID, "revision": &group.Revision}, "groupId", "revision") != nil {
+				return nil, vaultwire.ErrProtocol
+			}
+			groups = append(groups, group)
+		}
+		if !sharedpg.ValidMemberInvitationGroups(groups) {
+			return nil, vaultwire.ErrProtocol
+		}
 	}
 	auth, err := decodeSharedExportAuthentication(authentication)
 	defer auth.wipe()
@@ -84,7 +102,7 @@ func (h *vaultFoundationHandler) issueMemberInvitation(ctx context.Context, raw 
 		}
 		var handover sharedpg.MemberInvitationHandover
 		var clipboard invitationClipboard
-		issuance := sharedpg.MemberInvitationRequest{Login: login, Name: name, RequestID: requestID, Recipient: recipient,
+		issuance := sharedpg.MemberInvitationRequest{Login: login, Name: name, RequestID: requestID, Recipient: recipient, Groups: groups,
 			PrepareCopy: func(invite uuid.UUID, expiresAt int64, code []byte) error {
 				return c.root.With(func(root []byte) error {
 					return clipboard.prepare(root, trust, requestID, invite, expiresAt, code)
@@ -109,7 +127,7 @@ func (h *vaultFoundationHandler) issueMemberInvitation(ctx context.Context, raw 
 			reply = sharedMemberInvitationReply{Status: "issued", Handover: &handover}
 		case errors.Is(err, sharedpg.ErrAccountRevision):
 			reply.Status = "changed"
-		case errors.Is(err, sharedpg.ErrMemberInvitationReissueUnsupported):
+		case errors.Is(err, sharedpg.ErrMemberInvitationUnsupported):
 			reply.Status = "unsupported"
 		case errors.Is(err, sharedpg.ErrChangeInProgress):
 			reply.Status = "busy"

@@ -74,6 +74,21 @@ func TestMemberInvitationRequiresScopedProtectedRequest(t *testing.T) {
 		}
 	}
 	input := fields()
+	group := sharedpg.MemberInvitationGroup{GroupID: uuid.NewString(), Revision: "1"}
+	for _, groups := range []any{nil, []string{}, []sharedpg.MemberInvitationGroup{group, group},
+		[]map[string]string{{"groupId": group.GroupID, "revision": "1", "extra": "unknown"}},
+		[]sharedpg.MemberInvitationGroup{{GroupID: group.GroupID, Revision: "01"}}} {
+		input["groups"] = groups
+		if reply, err := h.Handle(ctx, op, vaultInput(t, input)); reply != nil || !errors.Is(err, vaultwire.ErrProtocol) {
+			t.Fatal("accepted invalid initial group metadata", err)
+		}
+	}
+	input["groups"] = []sharedpg.MemberInvitationGroup{group}
+	input["replaces"] = uuid.NewString()
+	if reply, err := h.Handle(ctx, op, vaultInput(t, input)); reply != nil || !errors.Is(err, vaultwire.ErrProtocol) {
+		t.Fatal("a replacement request changed group selection", err)
+	}
+	input = fields()
 	input["login"] = "demo\toperator"
 	if reply, err := h.Handle(ctx, op, vaultInput(t, input)); reply != nil || !errors.Is(err, vaultwire.ErrProtocol) {
 		t.Fatal("login with a control character reached member issuance", err)
