@@ -43,7 +43,7 @@ import { ConnectionLoading, ConnectionTransition } from '@/components/Connection
 import { Button } from '@/components/ui/button';
 import { requiresSshCertificateReplacement } from '@/runtime-credential-errors';
 import { isFileBrowserProtocol } from '@/file-protocol';
-${app.slice(app.indexOf('function protocolLabel('), app.indexOf('function ProtocolIcon('))}
+${app.slice(app.indexOf('function protocolLabel('), app.indexOf('function collectFolders('))}
 const SshCertificateEditorContext = createContext(null);
 ${connectionState}
 export ${sessionSurface}`;

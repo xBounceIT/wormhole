@@ -1026,6 +1026,14 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
       !!card.querySelector('[aria-label="Remote files"] [aria-label="Select notes.txt"]'),
     'file transfer did not restore its directory after switching sessions',
   );
+  const activeTab = filesTab!.closest<HTMLElement>('.shared-session-tab')!;
+  check(
+    activeTab.classList.contains('selected-surface') &&
+      parseFloat(getComputedStyle(activeTab).borderTopLeftRadius) >= activeTab.offsetHeight / 2 &&
+      !!filesTab!.querySelector('.shared-session-icon svg') &&
+      filesTab!.textContent?.includes('Files, connected') === true,
+    'selected file tab must use the workspace appearance and announce its protocol and state',
+  );
   (globalThis as any).sharedUI = {
     calls,
     card,

@@ -10,7 +10,9 @@ import {
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal } from 'react-dom';
-import { PanelLeft } from 'lucide-react';
+import { PanelLeft, X } from 'lucide-react';
+import { ProtocolIcon } from './components/ProtocolIcon';
+import { sessionTabPresentation } from './session-tab-state';
 import { AppTitlebar } from './components/AppTitlebar';
 import { Button } from './components/ui/button';
 import {
@@ -271,7 +273,12 @@ export function SharedSessionsView({
       <div className="shared-session-tabs" role="tablist" aria-label="Open sessions">
         {snapshot.sessions.map((session) => (
           <div
-            className="shared-session-tab"
+            className={`shared-session-tab ${
+              sessionTabPresentation(
+                { protocol: sessionProtocol[session.mode], status: session.status },
+                session.id === snapshot.activeId,
+              ).className
+            }`}
             key={session.id}
             data-active={session.id === snapshot.activeId}
           >
@@ -282,6 +289,7 @@ export function SharedSessionsView({
               tabIndex={session.id === snapshot.activeId ? 0 : -1}
               aria-selected={session.id === snapshot.activeId}
               aria-controls={panelId}
+              title={`${session.node.name} · ${sessionLabel[session.mode]} · ${session.status}`}
               onKeyDown={(event) => {
                 const index = snapshot.sessions.findIndex((item) => item.id === session.id);
                 const last = snapshot.sessions.length - 1;
@@ -303,9 +311,11 @@ export function SharedSessionsView({
               }}
               onClick={() => sessions.select(session.id)}
             >
-              <span className="shared-session-indicator" data-status={session.status} />
-              <span>{session.node.name}</span>
-              <small>{sessionLabel[session.mode]}</small>
+              <span className="shared-session-icon" aria-hidden="true" data-status={session.status}>
+                <ProtocolIcon protocol={sessionProtocol[session.mode]} />
+              </span>
+              <span className="truncate">{session.node.name}</span>
+              <span className="sr-only">{`, ${sessionLabel[session.mode]}, ${session.status}`}</span>
             </button>
             <button
               type="button"
@@ -313,7 +323,7 @@ export function SharedSessionsView({
               disabled={session.closeBusy}
               onClick={() => void sessions.close(session.id)}
             >
-              ×
+              <X size={12} aria-hidden="true" />
             </button>
           </div>
         ))}
@@ -476,6 +486,15 @@ const sessionLabel: Record<SharedConnectionMode, string> = {
   vnc: 'VNC',
   web: 'Web',
 };
+
+const sessionProtocol = {
+  terminal: 'ssh',
+  serial: 'serial',
+  sftp: 'sftp',
+  rdp: 'rdp',
+  vnc: 'vnc',
+  web: 'https',
+} as const;
 
 function SharedTitlebar() {
   const [expanded, setExpanded] = useState(true);

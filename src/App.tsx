@@ -19,6 +19,7 @@ import { useTunnelCapabilities } from './tunnel-capabilities';
 import { vaultDeleteSelection } from './vault-delete-selection';
 import { SftpEditorSettings, SftpRecoveryNotice } from './components/SftpEditors';
 import { SftpConnectionIcon } from './components/SftpConnectionIcon';
+import { ProtocolIcon } from './components/ProtocolIcon';
 import {
   SftpBrowserSurface,
   type SftpPaneKind,
@@ -193,7 +194,6 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  Globe,
   Info,
   KeyRound,
   ListFilter,
@@ -208,7 +208,6 @@ import {
   Power,
   Bot,
   Puzzle,
-  Radio,
   RefreshCcw,
   Shield,
   SlidersHorizontal,
@@ -1045,15 +1044,6 @@ function protocolLabel(protocol: Protocol) {
     vnc: 'VNC',
     serial: 'Serial',
   }[protocol];
-}
-
-function ProtocolIcon({ protocol, size = 15 }: { protocol: Protocol; size?: number }) {
-  if (protocol === 'smb' || protocol === 'sftp') return <SftpConnectionIcon size={size} />;
-  if (protocol === 'ssh') return <Terminal size={size} />;
-  if (protocol === 'rdp') return <Monitor size={size} />;
-  if (protocol === 'http' || protocol === 'https') return <Globe size={size} />;
-  if (protocol === 'vnc') return <Monitor size={size} />;
-  return <Radio size={size} />;
 }
 
 function collectFolders(nodes: TreeNode[]): TreeNode[] {

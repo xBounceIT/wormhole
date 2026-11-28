@@ -64,21 +64,33 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
  async function capture(filename) {
    const destination = process.env.WORMHOLE_TEST_SCREENSHOTS;
    if (!destination) return;
-   const expected = await window.webContents.executeJavaScript('document.fonts.ready.then(() => ({ dark: document.documentElement.classList.contains("dark"), width: innerWidth, height: innerHeight }))');
-   // A hidden window may return its previous painted surface after a resize or theme change.
+   const expected = await window.webContents.executeJavaScript(${JSON.stringify(`document.fonts.ready.then(() => {
+     const icon = document.querySelector('[aria-label="Remote files"] svg.lucide-folder-open');
+     const rect = icon.getBoundingClientRect();
+     return {
+       dark: document.documentElement.classList.contains('dark'), width: innerWidth, height: innerHeight,
+       folder: { x: Math.floor(rect.x), y: Math.floor(rect.y), width: Math.ceil(rect.width), height: Math.ceil(rect.height) }
+     };
+   })`)});
+   // Hidden windows can still return the previous terminal frame after the file tab is selected.
    for (let attempt = 0; attempt < 20; attempt++) {
      const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
      const { width, height } = image.getSize();
      if (width === expected.width && height === expected.height) {
        const corner = image.toBitmap({ scaleFactor: 1 })[0];
-       if (expected.dark ? corner < 100 : corner > 175) {
+       const pixels = image.crop(expected.folder).toBitmap({ scaleFactor: 1 });
+       let folderPainted = false;
+       for (let i = 0; i < pixels.length; i += 4) {
+         if (pixels[i+2] > 180 && pixels[i+1] > 95 && pixels[i] < 75) { folderPainted = true; break; }
+       }
+       if (folderPainted && (expected.dark ? corner < 100 : corner > 175)) {
          writeFileSync(require('node:path').join(destination, filename), image.toPNG());
          return;
        }
      }
      await new Promise(resolve => setTimeout(resolve, 25));
    }
-   throw Error('Workspace did not paint its requested size and theme: ' + filename);
+   throw Error('File panes did not paint in the requested size and theme: ' + filename);
  }
  const viewport=async(width,height)=>{
    window.setContentSize(width,height);
