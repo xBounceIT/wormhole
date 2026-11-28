@@ -58,19 +58,22 @@ resumed from authenticated durable state; an uncertain cleanup retains exclusion
 
 ## Current limits
 
-The flow refuses unsupported source state instead of silently dropping it. In
-particular, [Fortinet IPsec](vault-ipsec-flow.md) settings, protected PEM imports
-and noninteractive native handoff are supported, but prompted authentication,
-SAML and SSL fallback still need their sealed authorization flows. Those runtime
-paths remain closed. Some registered Bitwarden storage roots also still require
-migration support. Browser archives do not by
-themselves establish usable native VPN SSO restoration, account/origin/route
-binding or certificate policy. These remain roadmap work.
+Migration stops if it finds a Bitwarden registration marker in the Chromium
+user-data root, its `Default` profile or a custom partition outside Wormhole's
+dedicated extension profiles. These locations require selective migration because
+they can also hold unrelated browser data. For supported sources, Go can import
+Fortinet IPsec settings and protected PEM material. The resulting tunnel can
+request fresh factors, open an isolated SAML window or use a configured SSL
+fallback. The native SSO adapter checks the account, origin, route and
+certificate policy before restoring supported browser state. Live FortiGate
+interoperability still needs verification.
+[IPsec authentication](vault-ipsec-flow.md) · [VPN SSO restoration](vault-vpn-sso-native.md)
 
-This path does not implement unprotected enrollment, slot-management/rotation
-screens, shared administration, encrypted SQLite VFS, hardware unlock or later
-security profiles. Hardened and Paranoid stay unavailable until their native
-prerequisites exist.
+After migration, use Settings to replace the local protection factors. A shared
+workspace has its own deployment, enrollment and import flows. Default and
+Standard shared admission are available on the development branch. Full Hardened
+and Paranoid admission and the platform hardware checks remain open.
+[Local factor replacement](vault-root-rotation.md) · [Shared workspace setup](vault-shared-postgresql-deployment.md)
 
 ## Verification boundary
 
