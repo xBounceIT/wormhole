@@ -198,6 +198,7 @@ test(
       const policy = await readFile(join(projectDir, 'installer', 'Wormhole.Electron.iss'), 'utf8');
       const script = policy
         .replace(/^AppId=.*$/m, 'AppId=WormholeIsolatedSetupTest')
+        .replace(/^[ \t]*(?:RemoveLegacyLocalDumps|InstallWerExclusion);[ \t]*\r?$/gm, '')
         .replace(
           /function PreviousInstallLocation: String;[\s\S]*?\nend;/,
           "function PreviousInstallLocation: String;\nbegin\n  Result := ExpandConstant('{app}');\nend;",
