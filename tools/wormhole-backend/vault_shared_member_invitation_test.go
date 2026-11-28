@@ -66,7 +66,7 @@ func TestMemberInvitationRequiresScopedProtectedRequest(t *testing.T) {
 		return map[string]any{"login": "operator", "name": "Demo member", "workspaceId": uuid.NewString(), "requestId": uuid.NewString(),
 			"recipient": make([]byte, 32), "authentication": []byte(vaultInput(t, map[string]any{"vaultId": uuid.NewString(), "slotId": uuid.NewString(), "password": []byte("synthetic confirmation")}))}
 	}
-	for key, value := range map[string]any{"login": "", "name": "invalid\nname", "workspaceId": uuid.Nil.String(), "requestId": "invalid", "recipient": []byte("short"), "authentication": nil, "groups": []string{"unknown"}} {
+	for key, value := range map[string]any{"login": "", "name": "invalid\nname", "workspaceId": uuid.Nil.String(), "requestId": "invalid", "replaces": uuid.Nil.String(), "recipient": []byte("short"), "authentication": nil, "groups": []string{"unknown"}} {
 		input := fields()
 		input[key] = value
 		if reply, err := h.Handle(ctx, op, vaultInput(t, input)); reply != nil || !errors.Is(err, vaultwire.ErrProtocol) {

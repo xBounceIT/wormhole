@@ -251,7 +251,7 @@ func prepareWorkspaceRecoveryDraft(settings Settings, tag, login string, kit wor
 		kit.Public.Signing, settings.TLSBundle.Encode(), now.Add(30*time.Minute).Unix())
 	signer := ed25519.NewKeyFromSeed(keys.SigningSeed)
 	defer vault.Wipe(signer)
-	certification, err := certifyInvitationBootstrap(i, kit.Signing, public, signer)
+	certification, err := certifyInvitationBootstrap(i, kit.Signing, public, 1, signer)
 	if err != nil {
 		return nil, err
 	}

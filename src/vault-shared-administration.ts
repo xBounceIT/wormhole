@@ -265,37 +265,44 @@ export function mountSharedAdministration(
       const { entries, next: cursor } = result.page;
       nextRequest = cursor ? { kind: request.kind, next: cursor } : undefined;
       status.textContent = entries.length ? `Page ${requests.length}` : 'No records on this page.';
-      if (
-        request.kind === 'accounts' &&
-        !ownDevicesOnly &&
-        api.inviteMember &&
-        api.copyMemberCode &&
-        api.finishMemberInvitation
-      ) {
-        const invitation = {
-          issue: api.inviteMember,
-          copyCode: api.copyMemberCode,
-          finish: api.finishMemberInvitation,
-        };
+      const invitation =
+        !ownDevicesOnly && api.inviteMember && api.copyMemberCode && api.finishMemberInvitation
+          ? {
+              issue: api.inviteMember,
+              copyCode: api.copyMemberCode,
+              finish: api.finishMemberInvitation,
+            }
+          : undefined;
+      const openInvitation = (prior?: { id: string; login: string; name: string }) => {
+        if (!invitation || disposed || section.disabled) return;
+        section.disabled = sectionLabel.hidden = true;
+        previous.hidden = next.hidden = refresh.hidden = list.hidden = status.hidden = true;
+        adminPanel.hidden = false;
+        location.textContent = sections[request.kind];
+        accessNotice.textContent = '';
+        disposePanel = mountMemberInvitation(
+          adminPanel,
+          invitation,
+          (issued) => {
+            sectionLabel.hidden = section.options.length === 1;
+            previous.hidden = next.hidden = refresh.hidden = list.hidden = status.hidden = false;
+            if (issued)
+              accessNotice.textContent = prior
+                ? 'Member invitation reissued.'
+                : 'Member invitation created.';
+            void load(request, history);
+          },
+          prior,
+        );
+      };
+      if (request.kind === 'accounts' && invitation) {
         const add = document.createElement('button');
         add.type = 'button';
         add.className = 'startup-button';
         add.textContent = 'Add member';
         adminPanel.hidden = false;
         adminPanel.append(add);
-        add.onclick = () => {
-          if (disposed || section.disabled) return;
-          section.disabled = sectionLabel.hidden = true;
-          previous.hidden = next.hidden = refresh.hidden = list.hidden = status.hidden = true;
-          location.textContent = sections.accounts;
-          accessNotice.textContent = '';
-          disposePanel = mountMemberInvitation(adminPanel, invitation, (issued) => {
-            sectionLabel.hidden = section.options.length === 1;
-            previous.hidden = next.hidden = refresh.hidden = list.hidden = status.hidden = false;
-            if (issued) accessNotice.textContent = 'Member invitation created.';
-            void load(request, history);
-          });
-        };
+        add.onclick = () => openInvitation();
       }
       if (request.kind === 'slots' && !ownDevicesOnly && api.createSlot) {
         adminPanel.hidden = false;
@@ -377,6 +384,21 @@ export function mountSharedAdministration(
           ].join(' · ');
         }
         row.append(label, detail);
+        if (
+          request.kind === 'invitations' &&
+          invitation &&
+          record.login &&
+          (record.status === 'pending' || record.status === 'expired' || record.status === 'locked')
+        ) {
+          const prior = { id: record.id, login: record.login, name: record.name ?? '' };
+          const reissue = document.createElement('button');
+          reissue.type = 'button';
+          reissue.className = 'startup-button startup-button-secondary';
+          reissue.textContent = 'Re-issue code';
+          reissue.setAttribute('aria-label', 'Re-issue code for ' + prior.login);
+          reissue.onclick = () => openInvitation(prior);
+          row.append(reissue);
+        }
         if (request.kind === 'slots' || request.kind === 'my-slots') {
           const identifier = document.createElement('code');
           identifier.textContent = record.id;

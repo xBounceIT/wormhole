@@ -604,7 +604,11 @@ WHERE kind='org-enc' AND status='active' AND cert_signature IS NOT NULL`, nil, n
  AND EXISTS(SELECT FROM wormhole_data.invitation_logins l JOIN wormhole_data.invites i ON i.id=l.invite_id
      JOIN wormhole_data.users u ON u.id=i.user_id WHERE NOT l.revoked AND i.used_at IS NULL
      AND i.member_request_digest IS NOT NULL AND u.login_name='demo-operator' AND NOT u.is_admin AND NOT u.disabled)
- AND (SELECT count(*) FROM wormhole_data.audit_log WHERE action='issue_member_invitation' AND outcome='success')=1)::text`
+ AND EXISTS(SELECT FROM wormhole_data.invites old JOIN wormhole_data.invites next ON next.id=old.superseded_by
+     JOIN wormhole_data.invitation_logins l ON l.invite_id=old.id JOIN wormhole_data.users u ON u.id=old.user_id
+     WHERE old.user_id=next.user_id AND u.login_name='demo-operator' AND old.bootstrap_envelope IS NULL AND l.revoked)
+ AND (SELECT count(*) FROM wormhole_data.audit_log WHERE action='issue_member_invitation' AND outcome='success')=1
+ AND (SELECT count(*) FROM wormhole_data.audit_log WHERE action='reissue_member_invitation' AND outcome='success')=1)::text`
 				} else {
 					query = `SELECT ((` + query + `)::boolean AND NOT EXISTS(SELECT FROM wormhole_data.invitation_logins WHERE NOT revoked))::text`
 				}

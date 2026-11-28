@@ -678,6 +678,16 @@ app.whenReady().then(async()=>{
          assert.ok(await adminWindow.webContents.executeJavaScript('!document.querySelector(".member-invitation-delivery")'));
          await section('invitations');
          await waitForRecord('demo-operator');
+         const reissue='[...document.querySelectorAll("button")].find(b=>b.getAttribute("aria-label")==="Re-issue code for demo-operator")';
+         await waitForAdmin(reissue+'?.matches(":enabled")');
+         await adminWindow.webContents.executeJavaScript(reissue+'.click()');
+         await waitForAdmin('!!'+inviteForm);
+         assert.ok(await adminWindow.webContents.executeJavaScript('(()=>{const form='+inviteForm+';const [login,name]=form.querySelectorAll("input");return login.readOnly&&login.value==="demo-operator"&&name.readOnly&&form.textContent.includes("previous invitation and code will stop working")})()'));
+         await fillMember(accountPassword);
+         await waitForAdmin('document.querySelector(".member-invitation-delivery")?.hidden===false');
+         await adminWindow.webContents.executeJavaScript('('+inviteForm+').querySelector(".shared-setup-actions button").click()');
+         await waitForAdmin('[...document.querySelectorAll(".shared-administration-list li")].some(row=>row.textContent.includes("demo-operator")&&row.textContent.includes("superseded")&&!row.querySelector("button"))');
+         await waitForAdmin(reissue+'?.matches(":enabled")');
          await section('accounts');
          await waitForRecord('administrator');
          const rowButton=(label, verb)=>'([...document.querySelectorAll(".shared-administration-list li")].find(row=>row.textContent.includes('+JSON.stringify(label)+'))?.querySelector("button[aria-label^="+JSON.stringify('+JSON.stringify(verb)+')+"]"))';

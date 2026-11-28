@@ -79,6 +79,11 @@ var memberInvitationTemplate string
 
 var memberInvitationMigration = strings.Replace(memberInvitationTemplate, "{{WEB_SUSPENSION_RESTORE_DEFINITION}}", renderWebSuspensionRestore("103"), 1)
 
+//go:embed migrations/0104_member_invitation_reissue.sql
+var memberInvitationReissueTemplate string
+
+var memberInvitationReissueMigration = strings.Replace(memberInvitationReissueTemplate, "{{WEB_SUSPENSION_RESTORE_DEFINITION}}", renderWebSuspensionRestore("104"), 1)
+
 // This order matches the individual DBA upgrade scripts. A fresh deployment
 // uses the same migrations in a single transaction.
 var schemaMigrations = [...]string{
@@ -108,6 +113,7 @@ var schemaMigrations = [...]string{
 	auditMaintenanceMigration, unencryptedClientsMigration, sshHostPinMigration, updateNodeMigration, moveNodeMigration, suspensionRotationReceiptsMigration,
 	rowSecurityMigration, deviceConnectionLimitMigration, adminCredentialSlotsMigration, accountGroupRolesMigration, createCredentialSlotMigration, publicAPILimitsMigration,
 	slotBindingMigration, nodeSlotChoicesMigration, slotDefaultMigration, personalSlotMigration, nodeOverrideMigration, invitationInventoryMigration, memberInvitationMigration,
+	memberInvitationReissueMigration,
 }
 
 const SchemaVersion = len(schemaMigrations)

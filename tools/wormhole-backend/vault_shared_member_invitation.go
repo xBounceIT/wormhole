@@ -26,14 +26,15 @@ type sharedMemberInvitationReply struct {
 
 func (h *vaultFoundationHandler) issueMemberInvitation(ctx context.Context, raw []byte) (json.RawMessage, error) {
 	var workspace, request, login, name string
+	var replaces *string
 	var recipient []byte
 	var authentication json.RawMessage
 	defer func() { vault.Wipe(authentication) }()
 	if len(raw) > 48*1024 || decodeVaultObject(raw, map[string]any{
 		"workspaceId": &workspace, "requestId": &request, "login": &login, "name": &name,
-		"recipient": &recipient, "authentication": &authentication,
+		"recipient": &recipient, "authentication": &authentication, "replaces": &replaces,
 	}, "workspaceId", "requestId", "login", "name", "recipient", "authentication") != nil ||
-		!vaultCredentialID(workspace) || !vaultCredentialID(request) || len(recipient) != 32 ||
+		!vaultCredentialID(workspace) || !vaultCredentialID(request) || len(recipient) != 32 || (replaces != nil && !vaultCredentialID(*replaces)) ||
 		len(name) > 4096 || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
 		len(login) == 0 || len(login) > 256 || strings.IndexFunc(login, unicode.IsControl) >= 0 {
 		return nil, vaultwire.ErrProtocol
@@ -90,6 +91,9 @@ func (h *vaultFoundationHandler) issueMemberInvitation(ctx context.Context, raw 
 				})
 			},
 		}
+		if replaces != nil {
+			issuance.Replaces, _ = uuid.Parse(*replaces)
+		}
 		err = c.privateKeys.With(func(rawKeys []byte) error {
 			if len(rawKeys) != 64 {
 				return sharedpg.ErrAuthentication
@@ -105,6 +109,8 @@ func (h *vaultFoundationHandler) issueMemberInvitation(ctx context.Context, raw 
 			reply = sharedMemberInvitationReply{Status: "issued", Handover: &handover}
 		case errors.Is(err, sharedpg.ErrAccountRevision):
 			reply.Status = "changed"
+		case errors.Is(err, sharedpg.ErrMemberInvitationReissueUnsupported):
+			reply.Status = "unsupported"
 		case errors.Is(err, sharedpg.ErrChangeInProgress):
 			reply.Status = "busy"
 		case errors.Is(err, sharedpg.ErrAccountResetLogging):

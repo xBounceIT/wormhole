@@ -23,6 +23,10 @@ test('member invitations bind public metadata and purpose-specific sealed replie
     recipient: Buffer.alloc(32, 2).toString('base64'),
   };
   assert.deepEqual(parseMemberInvitationRequest(request), request);
+  const reissue = { ...request, replaces: id(2) };
+  assert.deepEqual(parseMemberInvitationRequest(reissue), reissue);
+  assert.equal(parseMemberInvitationRequest({ ...request, replaces: null }), undefined);
+  assert.equal(parseMemberInvitationRequest({ ...request, replaces: '' }), undefined);
   for (const change of [
     { name: 'bad\nname' },
     { login: 'ñ'.repeat(129) },

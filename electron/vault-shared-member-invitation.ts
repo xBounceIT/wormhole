@@ -7,6 +7,7 @@ export type MemberInvitationRequest = {
   login: string;
   name: string;
   requestId: string;
+  replaces?: string;
   recipient: string;
 };
 type Bundle = { formatVersion: 1; suiteId: 2; enc: string; ciphertext: string };
@@ -40,7 +41,14 @@ export type MemberInvitationPort = (
 export function parseMemberInvitationRequest(value: unknown): MemberInvitationRequest | undefined {
   if (
     !vaultRecord(value) ||
-    !vaultFields(value, ['login', 'name', 'requestId', 'recipient']) ||
+    !vaultFields(value, [
+      'login',
+      'name',
+      'requestId',
+      'recipient',
+      ...(Object.hasOwn(value, 'replaces') ? ['replaces'] : []),
+    ]) ||
+    (Object.hasOwn(value, 'replaces') && !enrollmentID(value.replaces)) ||
     typeof value.login !== 'string' ||
     !value.login ||
     new TextEncoder().encode(value.login).length > 256 ||
@@ -58,6 +66,7 @@ export function parseMemberInvitationRequest(value: unknown): MemberInvitationRe
     name: value.name,
     requestId: value.requestId,
     recipient: value.recipient,
+    ...(typeof value.replaces === 'string' ? { replaces: value.replaces } : {}),
   };
 }
 

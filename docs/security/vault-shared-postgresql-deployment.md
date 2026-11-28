@@ -177,7 +177,7 @@ Schema 50 enables import into an untouched deployment with the matching
 workspace ID and role tag. Apply
 `deploy.WorkspaceRecoveryRestoreMigration(roleTag, workspaceID)` to upgrade a
 schema-49 deployment. Fresh scripts include the migration. The wizard opens
-archives from schemas 49 through 103.
+archives from schemas 49 through 104.
 
 Use a host approved by the archived signed TLS bundle and install a server
 certificate that verifies against it. The DBA enables the dedicated
@@ -371,7 +371,7 @@ account has a confirmed active device. The list also identifies expired
 invitations, suspended accounts and unused invitations for an already enrolled
 account. Account reset offers appear in the separate reset workflow.
 
-On schema 103, administrators with signing-key custody can open
+On schema 103 and later, administrators with signing-key custody can open
 **Workspace administration → Accounts → Add member** on a verified TLS
 connection. Enter the member's immutable lowercase login, an optional display
 name and your own authentication factors. A newly added member starts without
@@ -384,6 +384,13 @@ the separate code. Send them through different channels. The protected window
 shows the code once. Secure copy clears the app-owned clipboard entry after
 30 seconds at Default or 20 seconds at Standard. Closing the handover
 ends the ability to copy its code again from this window.
+
+On schema 104, select **Re-issue code** under **Invitations** to replace a
+pending, expired or locked initial invitation for an ordinary member without
+assigned access. Confirm your own factors. Wormhole keeps the member's account
+identity and creates fresh bootstrap keys, a new invitation and a new code.
+The previous invitation appears as **superseded**. Its enrollment login and
+any sessions opened with it lose access to the bootstrap in the same transaction.
 
 Schema 93 adds **Credential slots** to this window. An administrator can review
 the name, protocol and assignment policy of each slot on a boundary where they

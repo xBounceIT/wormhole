@@ -130,12 +130,7 @@ func createAccountReenrollmentOffer(ctx context.Context, offer accountResetOffer
 	invite.KeyID, invite.KeyVersion = uuid.New(), 1
 	org := ed25519.NewKeyFromSeed(seed)
 	defer vault.Wipe(org)
-	cert, err := certifyInvitationBootstrap(invite, offer.Signer, offer.UserPublic, org)
-	if err != nil {
-		return nil, err
-	}
-	cert.State.Sequence = offer.Subject.AccountSequence + 1
-	state, err := vault.SignUserKeyState(cert.State, org)
+	cert, err := certifyInvitationBootstrap(invite, offer.Signer, offer.UserPublic, offer.Subject.AccountSequence+1, org)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +139,7 @@ func createAccountReenrollmentOffer(ctx context.Context, offer accountResetOffer
 	if err != nil {
 		return nil, err
 	}
-	offer.Replacement = &accountReplacementEnrollment{Manifest: manifest, Encryption: cert.Encryption, Signing: cert.Signing, State: state}
+	offer.Replacement = &accountReplacementEnrollment{Manifest: manifest, Encryption: cert.Encryption, Signing: cert.Signing, State: cert.State}
 	return prepareResetOffer(offer, issuer, seed, keys, now)
 }
 

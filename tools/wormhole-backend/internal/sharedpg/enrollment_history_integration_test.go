@@ -117,12 +117,7 @@ func historicalEnrollmentFixture(t *testing.T, pin vault.UserKeyTrust, seed []by
 	}
 	org := ed25519.NewKeyFromSeed(seed)
 	defer vault.Wipe(org)
-	cert, err := certifyInvitationBootstrap(invite, pin.Signer, public, org)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert.State.Sequence = sequence
-	state, err := vault.SignUserKeyState(cert.State, org)
+	cert, err := certifyInvitationBootstrap(invite, pin.Signer, public, sequence, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,5 +127,5 @@ func historicalEnrollmentFixture(t *testing.T, pin vault.UserKeyTrust, seed []by
 	}
 	defer keys.Wipe()
 	return vault.UserEnrollmentCertificate{FormatVersion: 1, Manifest: manifest,
-		BootstrapEncryption: cert.Encryption, BootstrapSigning: cert.Signing, Rekey: rekey}, state
+		BootstrapEncryption: cert.Encryption, BootstrapSigning: cert.Signing, Rekey: rekey}, cert.State
 }

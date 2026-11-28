@@ -146,7 +146,7 @@ func prepareWorkspaceBootstrap(workspace uuid.UUID, roleTag string, settings Set
 func (p *workspaceBootstrap) certify(public vault.UserPublicKeys, settings Settings, requireASK bool, signer ed25519.PrivateKey) error {
 	i := p.invitation.Enrollment.Context
 	org := p.recovery.Signing
-	certification, err := certifyInvitationBootstrap(i, org, public, signer)
+	certification, err := certifyInvitationBootstrap(i, org, public, 1, signer)
 	if err != nil {
 		return err
 	}
@@ -171,10 +171,10 @@ func (p *workspaceBootstrap) certify(public vault.UserPublicKeys, settings Setti
 	return nil
 }
 
-func certifyInvitationBootstrap(i vault.InviteContext, org vault.KeyRef, public vault.UserPublicKeys, signer ed25519.PrivateKey) (UnverifiedInvitationCertification, error) {
+func certifyInvitationBootstrap(i vault.InviteContext, org vault.KeyRef, public vault.UserPublicKeys, sequence uint64, signer ed25519.PrivateKey) (UnverifiedInvitationCertification, error) {
 	enc := vault.KeyRef{ID: i.KeyID, Version: i.KeyVersion}
 	sign := vault.KeyRef{ID: uuid.New(), Version: 1}
-	state, err := vault.SignUserKeyState(vault.UserKeyState{FormatVersion: 1, WorkspaceID: i.WorkspaceID, UserID: i.UserID, Sequence: 1,
+	state, err := vault.SignUserKeyState(vault.UserKeyState{FormatVersion: 1, WorkspaceID: i.WorkspaceID, UserID: i.UserID, Sequence: sequence,
 		Active: true, Encryption: enc, Signing: sign, MinimumEncryptionCertificate: 1, MinimumSigningCertificate: 1, Signer: org}, signer)
 	if err != nil {
 		return UnverifiedInvitationCertification{}, err

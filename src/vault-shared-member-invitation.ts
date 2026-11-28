@@ -8,7 +8,7 @@ import {
 
 const messages = {
   unavailable: 'Your account cannot issue invitations in this workspace.',
-  unsupported: 'Update the workspace schema to add members.',
+  unsupported: 'Update the workspace schema to manage member invitations.',
   'invalid-login': 'Use a lowercase Wormhole login name.',
   'invalid-authentication': 'Check your password and Account Secret Key.',
   'invalid-recipient': 'Reopen this window to prepare the protected display.',
@@ -26,9 +26,10 @@ export function mountMemberInvitation(
     finish: (requestId: string) => Promise<unknown>;
   },
   close: (issued: boolean) => void,
+  previous?: { id: string; login: string; name: string },
 ) {
   const heading = document.createElement('h2');
-  heading.textContent = 'Add member';
+  heading.textContent = previous ? 'Re-issue invitation code' : 'Add member';
   const form = document.createElement('form');
   form.className = 'startup-form member-invitation';
   const fields = document.createElement('fieldset');
@@ -48,10 +49,17 @@ export function mountMemberInvitation(
   };
   const login = field('Wormhole login', 'text', 256);
   const name = field('Display name (optional)', 'text', 4096, false);
+  if (previous) {
+    login.value = previous.login;
+    name.value = previous.name;
+    login.readOnly = name.readOnly = true;
+  }
   const password = field('Your Wormhole password', 'password', 1024);
   const ask = field('Your Account Secret Key, if required', 'password', 64, false);
   const scope = document.createElement('p');
-  scope.textContent = 'This account starts with no group memberships.';
+  scope.textContent = previous
+    ? 'The previous invitation and code will stop working as soon as you confirm.'
+    : 'This account starts with no group memberships.';
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const deliver = document.createElement('section');
@@ -77,14 +85,14 @@ export function mountMemberInvitation(
   codeLabel.textContent = 'One-time code';
   deliver.append(preview, copyInvite, codeLabel, code, copyCode);
   const back = button('Cancel');
-  const submit = button('Create invitation', true);
+  const submit = button(previous ? 'Re-issue code' : 'Create invitation', true);
   submit.type = 'submit';
   const actions = document.createElement('div');
   actions.className = 'shared-setup-actions';
   actions.append(back, submit);
   form.append(scope, fields, status, deliver, actions);
   panel.replaceChildren(heading, form);
-  login.focus();
+  (previous ? password : login).focus();
   let active = true,
     issued = false;
   let recipient: Awaited<ReturnType<typeof createVaultDisplayRecipient>> | undefined;
@@ -178,6 +186,7 @@ export function mountMemberInvitation(
         recipient: recipient.publicKey,
         login: loginName,
         name: displayName,
+        ...(previous ? { replaces: previous.id } : {}),
       });
       if (!request) {
         status.textContent = 'Check the login and display name.';
@@ -193,7 +202,10 @@ export function mountMemberInvitation(
       if (!active) return;
       if (!reply) throw Error('Invalid invitation response.');
       if (reply.status !== 'issued') {
-        status.textContent = messages[reply.status];
+        status.textContent =
+          previous && reply.status === 'changed'
+            ? 'This invitation can no longer be reissued. Refresh Invitations to check its status.'
+            : messages[reply.status];
         return;
       }
       issued = true;
