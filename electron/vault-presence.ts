@@ -4,6 +4,7 @@ import {
   vaultID,
   vaultRecord,
   type VaultUnlockResult,
+  type VaultLocalUnlockResult,
 } from './vault-contract.ts';
 
 export type VaultPresenceAvailability = 'ready' | 'unavailable' | 'remote-desktop';
@@ -16,6 +17,7 @@ export type VaultPresenceFailure = {
   status: 'unavailable' | 'remote-desktop' | 'canceled' | 'not-repeatable';
 };
 export type VaultPresenceUnlockResult = VaultUnlockResult | VaultPresenceFailure;
+export type VaultPresenceUnlockOutcome = VaultLocalUnlockResult | VaultPresenceFailure;
 export type VaultPresenceEnrollment = { enrolled: true } | VaultPresenceFailure;
 export type VaultPresenceRemoval = { removed: true; keyDeleted: boolean };
 export type VaultPresenceChange = VaultPresenceEnrollment | VaultPresenceRemoval;

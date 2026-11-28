@@ -477,6 +477,29 @@ test('a local unlock diagnostic cannot answer a status request', async () => {
   await client.lock();
 });
 
+test('biometric requests accept file diagnoses and reject password error codes', async () => {
+  const selection = {
+    vaultId: '11111111-1111-4111-8111-111111111111',
+    slotId: '22222222-2222-4222-8222-222222222222',
+  };
+  for (const kind of ['hello', 'touch-id'] as const) {
+    for (const error of ['vault_unlock_damaged', 'vault_unlock_factor']) {
+      const { child, client } = fixture();
+      child.automatic = false;
+      const pending = client.unlockPresence(kind, selection, kind === 'hello' ? '57' : undefined);
+      await tick();
+      child.stdout.write(
+        JSON.stringify({ version: 1, id: child.requests.at(-1)!.id, error }) + '\n',
+      );
+      await assert.rejects(
+        pending,
+        error === 'vault_unlock_damaged' ? { reason: error } : /unavailable/,
+      );
+      await client.lock();
+    }
+  }
+});
+
 test('SSH Bitwarden helper uses only the exact native recipient and sealed relay frames', async () => {
   const direct = sshRequest();
   const routed = {

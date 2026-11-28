@@ -328,7 +328,7 @@ func TestVaultHelloInputIsMetadataOnly(t *testing.T) {
 	}
 	missing := &vaultFoundationHandler{databasePath: filepath.Join(t.TempDir(), "workspace.db")}
 	defer missing.Close()
-	if _, err := missing.Handle(context.Background(), "hello-unlock", vaultInput(t, valid)); err != errVaultSlotMissing || missing.owner != nil {
+	if _, err := missing.Handle(context.Background(), "hello-unlock", vaultInput(t, valid)); !errors.Is(err, errVaultSlotMissing) || !errors.Is(err, vaultwire.ErrUnlockSlotsMissing) || missing.owner != nil {
 		t.Fatal("hardware unlock could initialize a missing vault", err)
 	}
 }

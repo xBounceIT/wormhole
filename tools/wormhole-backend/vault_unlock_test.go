@@ -351,7 +351,7 @@ func TestVaultInitializeRefusesInvalidInputsAndExistingWorkspace(t *testing.T) {
 		t.Fatal("existing workspace overwritten")
 	}
 	missing := &vaultFoundationHandler{databasePath: filepath.Join(t.TempDir(), "missing")}
-	if _, err := missing.Handle(context.Background(), "unlock", json.RawMessage(`{}`)); err != errVaultSlotMissing {
+	if _, err := missing.Handle(context.Background(), "unlock", json.RawMessage(`{}`)); !errors.Is(err, errVaultSlotMissing) || !errors.Is(err, vaultwire.ErrUnlockSlotsMissing) {
 		t.Fatal(err)
 	}
 }

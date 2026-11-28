@@ -2357,15 +2357,7 @@ export class VaultBackendHost {
     const input = consumeVaultUnlockInput(value);
     try {
       return await this.withLocalUnlock(input.vaultId, async (client) => {
-        const result = await client.unlock(input).catch(async (error: unknown) => {
-          if (
-            error instanceof VaultUnlockFailure &&
-            error.reason !== 'vault_unlock_factor' &&
-            this.client === client
-          )
-            await this.stop();
-          throw error;
-        });
+        const result = await client.unlock(input);
         await this.activateOwner(client, input.vaultId, result.lockedMemory);
         return result;
       });
@@ -2393,6 +2385,14 @@ export class VaultBackendHost {
     this.unlocking = true;
     try {
       return await unlock(client);
+    } catch (error) {
+      if (
+        error instanceof VaultUnlockFailure &&
+        error.reason !== 'vault_unlock_factor' &&
+        this.client === client
+      )
+        await this.stop();
+      throw error;
     } finally {
       this.unlocking = false;
     }

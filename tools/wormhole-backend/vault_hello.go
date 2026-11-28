@@ -123,7 +123,7 @@ func (h *vaultFoundationHandler) openWithPlatformSlot(ctx context.Context, vault
 		return nil, err
 	}
 	defer h.keepVaultOpeningLease(release)
-	document, err := readVaultSlotFile(h.databasePath)
+	document, err := readUnlockSlotFile(h.databasePath)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (h *vaultFoundationHandler) openWithPlatformSlot(ctx context.Context, vault
 		}
 		owner, err := openVaultFiles(ctx, h.databasePath, document, key)
 		if err != nil {
-			return nil, h.retire(err)
+			return nil, h.retireFailedLocalOpen(err)
 		}
 		policy, err := owner.ReadLocalPolicy(ctx)
 		if err != nil || policy.Policy.ASKRequired {

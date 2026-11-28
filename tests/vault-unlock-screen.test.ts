@@ -103,6 +103,10 @@ test('vault unlock screen clears inputs and handles password, recovery, retries 
       const onlyRecovery = setup(async () => ack, async () => {}, [slots[0]]); check(onlyRecovery.select.value === 'recovery1', 'recovery-only descriptor'); onlyRecovery.close();
 
       const helloSlots = [...slots, { id: 'native-slot', kind: 'hello' }];
+      const damaged = setup(async () => ack, async () => { throw Error('unexpected activation'); }, helloSlots, async () => ({ unlocked:false, reason:'vault_unlock_damaged' }));
+      damaged.hello.click(); await tick();
+      check(damaged.status.textContent.includes('database is damaged') && !damaged.input.disabled, 'file diagnosis replaced by biometric fallback');
+      damaged.close();
       for (const [failure, message] of [['canceled', 'was canceled'], ['remote-desktop', 'Remote Desktop'], ['unavailable', 'unavailable'], ['rejected', "couldn't unlock"]]) {
         let calls = 0, loads = 0, passwordCalls = 0;
         const native = setup(async () => { passwordCalls++; return ack; }, async () => { loads++; }, helloSlots, async (selection) => {

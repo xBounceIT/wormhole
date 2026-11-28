@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
-import type { VaultDescriptor } from '../electron/vault-contract.ts';
+import { VaultUnlockFailure, type VaultDescriptor } from '../electron/vault-contract.ts';
 import { registerVaultPresenceIpc } from '../electron/vault-presence-ipc.ts';
 import type { VaultPresenceChange, VaultPresenceUnlockResult } from '../electron/vault-presence.ts';
 import { VaultBackendHost, type VaultPresenceAuthentication } from '../electron/vault-host.ts';
@@ -188,6 +188,25 @@ test('native startup accepts only the enrolled slot and supports cancellation an
   assert.equal(f.counts().activations, 1);
   assert.equal(f.owner.focusCount, 3);
   assert.equal(f.owner.webContents.listenerCount('did-start-navigation'), 0);
+});
+
+test('biometric file diagnostics reach only the original window after the owner retires', async () => {
+  for (const platform of ['win32', 'darwin'] as const) {
+    for (const navigated of [false, true]) {
+      const f = fixture(platform);
+      await f.host.startup();
+      f.setNative(async () => {
+        if (navigated) f.setTrusted(false);
+        throw new VaultUnlockFailure('vault_unlock_damaged');
+      });
+      const pending = f.invoke('unlock', platform === 'win32' ? selection : touchSelection);
+      if (navigated) await assert.rejects(pending, /no longer available/);
+      else assert.deepEqual(await pending, { unlocked: false, reason: 'vault_unlock_damaged' });
+      assert.equal(f.counts().locks, 1);
+      assert.equal(f.counts().activations, 0);
+      assert.equal(f.host.unlockedWorkspaceId, undefined);
+    }
+  }
 });
 
 test('losing the startup owner retires an in-flight biometric request and prevents activation', async () => {

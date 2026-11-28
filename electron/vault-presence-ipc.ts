@@ -5,6 +5,7 @@ import type {
   WebContentsDidStartNavigationEventParams,
 } from 'electron';
 import { runWithNativeAuthenticationWindow } from './native-auth-window.ts';
+import { VaultUnlockFailure } from './vault-contract.ts';
 import { parseVaultPresenceSelection } from './vault-presence.ts';
 import type { VaultBackendHost, VaultPresenceAuthentication } from './vault-host.ts';
 
@@ -81,6 +82,12 @@ export function registerVaultPresenceIpc(options: Options): void {
       }
       if (!current()) throw Error('Biometric request owner is no longer available.');
       return result;
+    } catch (error) {
+      if (error instanceof VaultUnlockFailure) {
+        if (!current()) throw Error('Biometric request owner is no longer available.');
+        return { unlocked: false, reason: error.reason };
+      }
+      throw error;
     } finally {
       owner.removeListener('closed', cancel);
       contents.removeListener('render-process-gone', cancel);

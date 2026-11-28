@@ -1,14 +1,14 @@
 import type { VaultDescriptor, VaultLocalUnlockResult } from '../electron/vault-contract.js';
 import type {
   VaultPresenceSelection,
-  VaultPresenceUnlockResult,
+  VaultPresenceUnlockOutcome,
 } from '../electron/vault-presence.js';
 import type { VaultUnlockInput } from '../electron/vault-unlock.js';
 
 type UnlockApi = {
   platform?: string;
   unlockVault(input: VaultUnlockInput): Promise<VaultLocalUnlockResult>;
-  unlockVaultPresence?(selection: VaultPresenceSelection): Promise<VaultPresenceUnlockResult>;
+  unlockVaultPresence?(selection: VaultPresenceSelection): Promise<VaultPresenceUnlockOutcome>;
 };
 
 // The input stays in its DOM control only until submission. No factor is placed
@@ -83,7 +83,7 @@ export function mountVaultUnlockScreen(
     update();
   };
   const unlock = async (
-    authenticate: () => Promise<VaultLocalUnlockResult | VaultPresenceUnlockResult>,
+    authenticate: () => Promise<VaultPresenceUnlockOutcome>,
     native = false,
   ) => {
     if (disposed || busy) return;

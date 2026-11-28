@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -119,6 +120,22 @@ func TestVaultTouchIDNativeActionsRequireAuthenticationAndKeepRecovery(t *testin
 		t.Fatal("canceling the prompt opened the vault")
 	}
 	cancel = false
+	damagedPath := filepath.Join(t.TempDir(), "damaged.db")
+	slotBytes, err := os.ReadFile(vaultSlotPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vaultSlotPath(damagedPath), slotBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(damagedPath, []byte("damaged database fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	damaged := &vaultFoundationHandler{databasePath: damagedPath, touchID: provider}
+	defer damaged.Close()
+	if result, err := damaged.Handle(ctx, "touch-id-unlock", request(enrolled)); result != nil || !errors.Is(err, vaultwire.ErrUnlockDamaged) || !errors.Is(err, vaultwire.ErrRetired) || damaged.owner != nil {
+		t.Fatal("biometric unlock did not identify a damaged database after verifying the factor", err)
+	}
 	helperReply("touch-id-unlock", request(enrolled), `{"unlocked":true,"lockedMemory":true}`)
 	if h.owner == nil || !bytes.Equal(borrowed, make([]byte, 32)) {
 		t.Fatal("native unlock did not wipe its device factor")

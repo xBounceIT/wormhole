@@ -1455,7 +1455,7 @@ interface Window {
     >;
     unlockVaultPresence(
       request: import('../electron/vault-presence.js').VaultPresenceSelection,
-    ): Promise<import('../electron/vault-presence.js').VaultPresenceUnlockResult>;
+    ): Promise<import('../electron/vault-presence.js').VaultPresenceUnlockOutcome>;
     configureVaultPresence(
       action: import('../electron/vault-presence.js').VaultPresenceAction,
     ): Promise<import('../electron/vault-presence.js').VaultPresenceChange>;

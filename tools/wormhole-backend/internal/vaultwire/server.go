@@ -226,6 +226,28 @@ func (result completed) response(cancelled bool) Response {
 	return response
 }
 
+func localUnlockDiagnostic(operation string, err error) string {
+	if err == nil {
+		return ""
+	}
+	switch operation {
+	case "unlock":
+		if errors.Is(err, ErrUnlockFactor) {
+			return ErrUnlockFactor.Error()
+		}
+	case "hello-unlock", "touch-id-unlock":
+		// Platform authentication has its own cancellation and availability results.
+	default:
+		return ""
+	}
+	for _, reason := range [...]error{ErrUnlockMismatch, ErrUnlockDamaged, ErrUnlockSlotsMissing, ErrUnlockNewer} {
+		if errors.Is(err, reason) {
+			return reason.Error()
+		}
+	}
+	return ""
+}
+
 // Serve owns both pipes and handler until it returns. IDs strictly increase for
 // the process lifetime, so duplicates/replays need no unbounded ID cache.
 // EOF, a malformed frame, output failure or heartbeat expiry cancels in-flight
@@ -454,13 +476,8 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, hand
 			}
 		case result := <-done:
 			var diagnostic string
-			if activeOperation == "unlock" && !activeCancelled && ctx.Err() == nil {
-				for _, reason := range [...]error{ErrUnlockFactor, ErrUnlockMismatch, ErrUnlockDamaged, ErrUnlockSlotsMissing, ErrUnlockNewer} {
-					if errors.Is(result.err, reason) {
-						diagnostic = reason.Error()
-						break
-					}
-				}
+			if !activeCancelled && ctx.Err() == nil {
+				diagnostic = localUnlockDiagnostic(activeOperation, result.err)
 			}
 			if errors.Is(result.err, ErrRetired) {
 				clear(result.result)

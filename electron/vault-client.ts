@@ -3511,9 +3511,14 @@ export class VaultBackendClient {
           const unlockFailure = isVaultUnlockFailure(response.error)
             ? new VaultUnlockFailure(response.error)
             : undefined;
+          const platformUnlock =
+            pending.operation === 'hello-unlock' || pending.operation === 'touch-id-unlock';
+          const acceptsUnlockFailure =
+            pending.operation === 'unlock' ||
+            (platformUnlock && response.error !== 'vault_unlock_factor');
           if (
             response.error === 'vault_invalid_response' ||
-            (unlockFailure && pending.operation !== 'unlock')
+            (unlockFailure && !acceptsUnlockFailure)
           ) {
             this.fail('protocol');
             return;

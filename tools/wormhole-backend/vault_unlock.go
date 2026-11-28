@@ -160,14 +160,8 @@ func (h *vaultFoundationHandler) open(ctx context.Context, operation string, pay
 			return nil, h.retire(err)
 		}
 	} else {
-		document, err := readVaultSlotFile(h.databasePath)
+		document, err := readUnlockSlotFile(h.databasePath)
 		if err != nil {
-			if errors.Is(err, errVaultSlotMissing) {
-				return nil, errors.Join(err, vaultwire.ErrUnlockSlotsMissing)
-			}
-			if errors.Is(err, vault.ErrNewerFormat) {
-				return nil, errors.Join(err, vaultwire.ErrUnlockNewer)
-			}
 			return nil, err
 		}
 		key, err := openVaultUnlockFactor(ctx, document, &input)
@@ -177,18 +171,33 @@ func (h *vaultFoundationHandler) open(ctx context.Context, operation string, pay
 		}
 		h.owner, err = openVaultFiles(ctx, h.databasePath, document, key)
 		if err != nil {
-			switch {
-			case errors.Is(err, vault.ErrKeyCheck), errors.Is(err, vaultstore.ErrIdentity):
-				err = errors.Join(err, vaultwire.ErrUnlockMismatch)
-			case errors.Is(err, vaultstore.ErrDatabaseImage):
-				err = errors.Join(err, vaultwire.ErrUnlockDamaged)
-			case errors.Is(err, vaultstore.ErrVersion), errors.Is(err, vault.ErrNewerFormat):
-				err = errors.Join(err, vaultwire.ErrUnlockNewer)
-			}
-			return nil, h.retire(err)
+			return nil, h.retireFailedLocalOpen(err)
 		}
 	}
 	return marshalLocalVaultUnlock(h.owner)
+}
+
+func readUnlockSlotFile(path string) (vault.SlotFile, error) {
+	doc, err := readVaultSlotFile(path)
+	switch {
+	case errors.Is(err, errVaultSlotMissing):
+		err = errors.Join(err, vaultwire.ErrUnlockSlotsMissing)
+	case errors.Is(err, vault.ErrNewerFormat):
+		err = errors.Join(err, vaultwire.ErrUnlockNewer)
+	}
+	return doc, err
+}
+
+func (h *vaultFoundationHandler) retireFailedLocalOpen(err error) error {
+	switch {
+	case errors.Is(err, vault.ErrKeyCheck), errors.Is(err, vaultstore.ErrIdentity):
+		err = errors.Join(err, vaultwire.ErrUnlockMismatch)
+	case errors.Is(err, vaultstore.ErrDatabaseImage):
+		err = errors.Join(err, vaultwire.ErrUnlockDamaged)
+	case errors.Is(err, vaultstore.ErrVersion), errors.Is(err, vault.ErrNewerFormat):
+		err = errors.Join(err, vaultwire.ErrUnlockNewer)
+	}
+	return h.retire(err)
 }
 
 func marshalLocalVaultUnlock(owner *localvault.Owner) (json.RawMessage, error) {

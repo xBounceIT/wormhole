@@ -2158,6 +2158,8 @@ Wormhole recommends restoring a backup. A newer slot format or database schema
 prompts the user to update Wormhole. A busy database, a policy refusal, or a slot
 MAC failure receives a general error. The backend retires after an authenticated
 open fails. Electron waits for the process to exit before returning that diagnosis.
+The same file checks apply after Windows Hello or Touch ID unlocks its slot.
+Canceling the native prompt leaves password and recovery available.
 
 When a database exists without its `.slots` file, startup also offers guidance
 for an already protected workspace. Restore the matching key file from backup

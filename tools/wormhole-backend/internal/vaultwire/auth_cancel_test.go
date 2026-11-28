@@ -54,12 +54,12 @@ func TestRetiredSessionExitsWithoutPublishingHandlerResult(t *testing.T) {
 }
 
 func TestUnlockDiagnosisIsScopedAndRetirementIsFinal(t *testing.T) {
-	for _, operation := range []string{"unlock", "metadata-read"} {
+	for _, operation := range []string{"unlock", "hello-unlock", "touch-id-unlock", "metadata-read"} {
 		h := startServer(t, &testHandler{handle: func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 			return json.RawMessage(`{"private":"discard"}`), errors.Join(ErrRetired, ErrUnlockDamaged)
 		}}, time.Second)
 		h.send(t, 1, operation, 0)
-		if operation == "unlock" {
+		if operation != "metadata-read" {
 			r := h.read(t)
 			if r.ID != 1 || r.Error != ErrUnlockDamaged.Error() || r.Result != nil {
 				t.Fatal(r)
@@ -71,6 +71,14 @@ func TestUnlockDiagnosisIsScopedAndRetirementIsFinal(t *testing.T) {
 		h.finished(t, ErrRetired)
 		if line, _ := h.reader.ReadString('\n'); line != "" {
 			t.Fatal("unexpected trailing response")
+		}
+	}
+}
+
+func TestPlatformUnlockNeverReportsARejectedPassword(t *testing.T) {
+	for _, operation := range []string{"hello-unlock", "touch-id-unlock"} {
+		if got := localUnlockDiagnostic(operation, ErrUnlockFactor); got != "" {
+			t.Fatal(got)
 		}
 	}
 }
