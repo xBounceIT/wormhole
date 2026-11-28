@@ -41,7 +41,10 @@ import { VncSurface } from './components/VncSurface';
 import { WebSurface } from './components/WebSurface';
 import { SftpBrowserSurface } from './components/SftpBrowser';
 import { TerminalLinkDialog } from './components/TerminalLinkDialog';
-import { ContextMenuOverlayProvider } from './components/ui/context-menu';
+import {
+  ContextMenuOverlayProvider,
+  useContextMenuOverlayOpen,
+} from './components/ui/context-menu';
 import { TooltipProvider } from './components/ui/tooltip';
 import type { SharedCatalogNode } from '../electron/vault-shared-catalog';
 import { WorkspaceErrorBoundary } from './WorkspaceErrorBoundary';
@@ -273,11 +276,15 @@ function SharedUpdateControls({ api }: { api: SharedUpdateAPI }) {
 export function SharedSessionsView({
   sessions,
   controls,
+  editorOpen = false,
 }: {
   sessions: SharedConnectionSessions;
   controls?: ReactNode;
+  editorOpen?: boolean;
 }) {
   const panelId = useId();
+  const overlayOpen = useContextMenuOverlayOpen();
+  const covered = editorOpen || overlayOpen;
   const snapshot = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
   const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
   const files = active ? sessions.fileSession(active.id) : undefined;
@@ -386,6 +393,8 @@ export function SharedSessionsView({
                 }}
                 isActive
                 isAuthorized={!active.closeBusy}
+                isOccluded={covered}
+                captureWhenOccluded={false}
                 bitwardenOpen={false}
                 onReconnect={(id) => void sessions.reconnect(id)}
               />
@@ -466,7 +475,7 @@ export function SharedSessionsView({
               key={session.id}
               sessions={sessions}
               session={session}
-              active={session.id === snapshot.activeId}
+              active={session.id === snapshot.activeId && !covered}
             />
           ))}
         {snapshot.sessions
@@ -476,7 +485,7 @@ export function SharedSessionsView({
               key={session.id}
               sessions={sessions}
               session={session}
-              active={session.id === snapshot.activeId}
+              active={session.id === snapshot.activeId && !covered}
             />
           ))}
       </div>
@@ -588,36 +597,40 @@ export function mountSharedWorkspace(
       <SharedUpdateControls api={api} />
     </>
   );
-  root.render(
-    <WorkspaceErrorBoundary
-      onFailure={() => {
-        sessions.dispose();
-        // Error boundaries run during React's commit. Unmount after it completes.
-        queueMicrotask(onFailure);
-      }}
-      onRetry={() => window.location.reload()}
-    >
-      <ContextMenuOverlayProvider>
-        <TooltipProvider>
-          <svg aria-hidden="true" width="0" height="0" className="absolute pointer-events-none">
-            <defs>
-              {Object.entries(catalogIcons).map(([name, icon]) => (
-                <g key={name} id={'shared-catalog-' + name}>
-                  {icon}
-                </g>
-              ))}
-            </defs>
-          </svg>
-          {titlebar && createPortal(<SharedTitlebar />, titlebar)}
-          <SharedSessionsView
-            sessions={sessions}
-            controls={tools ? createPortal(controls, tools) : controls}
-          />
-        </TooltipProvider>
-      </ContextMenuOverlayProvider>
-    </WorkspaceErrorBoundary>,
-  );
+  const render = (editorOpen: boolean) =>
+    root.render(
+      <WorkspaceErrorBoundary
+        onFailure={() => {
+          sessions.dispose();
+          // Error boundaries run during React's commit. Unmount after it completes.
+          queueMicrotask(onFailure);
+        }}
+        onRetry={() => window.location.reload()}
+      >
+        <ContextMenuOverlayProvider>
+          <TooltipProvider>
+            <svg aria-hidden="true" width="0" height="0" className="absolute pointer-events-none">
+              <defs>
+                {Object.entries(catalogIcons).map(([name, icon]) => (
+                  <g key={name} id={'shared-catalog-' + name}>
+                    {icon}
+                  </g>
+                ))}
+              </defs>
+            </svg>
+            {titlebar && createPortal(<SharedTitlebar />, titlebar)}
+            <SharedSessionsView
+              sessions={sessions}
+              editorOpen={editorOpen}
+              controls={tools ? createPortal(controls, tools) : controls}
+            />
+          </TooltipProvider>
+        </ContextMenuOverlayProvider>
+      </WorkspaceErrorBoundary>,
+    );
+  render(false);
   return {
+    setEditorOpen: render,
     connect: (node: SharedCatalogNode, mode?: SharedConnectionMode) => {
       void sessions.open(node, mode);
     },

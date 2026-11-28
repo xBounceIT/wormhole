@@ -1,4 +1,5 @@
 import sharedCredentialSlot from './media/shared-credential-slot.png';
+import sharedCredentialWorkflow from './media/shared-credential-workflow.gif';
 
 type ChangelogMedia =
   | { kind: 'image'; src: string; alt: string }
@@ -24,9 +25,10 @@ export const latestRelease: VisualChangelogRelease = {
       subtitle:
         'Choose a slot by name in the connection editor. In Workspace administration, set the credential it uses when someone has no personal assignment.',
       media: {
-        kind: 'image',
-        src: sharedCredentialSlot,
-        alt: 'The Operations remote desktop slot shows Operations RDP account as the selected credential, with Set shared default ready to confirm.',
+        kind: 'gif',
+        src: sharedCredentialWorkflow,
+        poster: sharedCredentialSlot,
+        alt: 'Windows desktop uses the Operations remote desktop slot. In Workspace administration, Operations RDP account is ready to be confirmed as its shared default.',
       },
     },
   ],

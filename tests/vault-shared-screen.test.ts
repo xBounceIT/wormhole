@@ -552,6 +552,7 @@ test('shared input and startup screens consume factors and keep admission separa
         };
         const dispose=openSharedNodeEditor(card,row,edit,()=>{});await tick();
         const button=text=>[...card.querySelectorAll('button')].find(b=>b.textContent===text);
+        card.querySelector('input[value="Credentials"]').click();
         const browse=button('Choose slot by name…'),save=button('Save changes');
         browse.click();browse.onclick();await tick();
         check(pages.length===1&&pages[0].slotAfter===''&&Object.entries(snapshot).every(([k,v])=>pages[0][k]===v),'wrong initial slot scope');
@@ -571,7 +572,13 @@ test('shared input and startup screens consume factors and keep admission separa
           check(pages.map(p=>p.slotAfter).join(',')===['',vaultId,'',vaultId].join(','),'incorrect slot pagination');
           const name=card.querySelector('fieldset input');name.value='Edited';name.dispatchEvent(new Event('input',{bubbles:true}));
           list.value=slotId;list.dispatchEvent(new Event('change',{bubbles:true}));
-          check(!save.disabled&&!writes.length,'selecting a slot triggered a write');save.click();await tick();
+          check(!save.disabled&&!writes.length,'selecting a slot triggered a write');
+          const manual=card.querySelector('.shared-slot-field details'),raw=manual.querySelector('input[type=text]'),inherit=manual.querySelector('input[type=checkbox]');
+          check(list.options[0].disabled && !manual.open && raw.value===slotId && !inherit.checked,'named selection and manual ID disagree');
+          manual.open=true;inherit.click();check(list.selectedIndex===0,'inherit retained the previous name');
+          inherit.click();raw.value=vaultId;raw.dispatchEvent(new Event('input',{bubbles:true}));check(list.selectedIndex===0,'different manual ID showed a stale slot name');
+          raw.value=slotId;raw.dispatchEvent(new Event('input',{bubbles:true}));check(list.selectedIndex===1,'matching manual ID did not select the named slot');
+          save.click();await tick();
           const change=writes[0]?.changes;
           check(writes.length===1&&change.name==='Edited'&&change.credentialMode===3&&change.credentialSlotId===slotId&&change.credentialId===null&&Object.keys(change).length===4,'wrong slot edit submitted');
         }

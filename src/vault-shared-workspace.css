@@ -204,6 +204,149 @@
   font-size: 11px;
   color: var(--shared-secondary);
 }
+.shared-workspace .shared-node-editor {
+  margin: auto;
+  max-width: calc(100vw - 2rem);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--dialog-radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font: inherit;
+}
+.shared-workspace .shared-node-editor::backdrop {
+  background: rgb(0 0 0 / 10%);
+  backdrop-filter: blur(4px);
+}
+.shared-node-editor form {
+  display: flex;
+  flex-direction: column;
+  max-height: min(36rem, calc(100dvh - 2rem));
+}
+.shared-editor-body {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.shared-workspace .shared-node-editor h2 {
+  flex: none;
+  margin: 0;
+  padding: 16px 20px;
+  font-size: 16px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  max-height: 25dvh;
+  overflow-y: auto;
+}
+.shared-editor-sections:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.shared-editor-sections label {
+  position: relative;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: var(--shared-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.shared-editor-sections input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.shared-editor-sections label:has(:checked) {
+  background: var(--accent);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.shared-editor-sections label:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+}
+.shared-node-editor form > [role='status']:not(:empty) {
+  padding: 8px 20px;
+}
+.shared-workspace .shared-node-editor fieldset {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 14px 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 16px 20px;
+}
+.shared-node-editor fieldset > :is(p, label, .shared-slot-field) {
+  grid-column: 1 / -1;
+}
+.shared-node-editor fieldset label:has(input[type='checkbox']) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  color: var(--shared-secondary);
+  font-size: 11px;
+}
+.shared-slot-field > strong {
+  font-weight: 550;
+}
+.shared-slot-field summary {
+  width: fit-content;
+  color: var(--shared-secondary);
+  cursor: pointer;
+  font-size: 12px;
+}
+.shared-slot-manual {
+  padding-top: 6px;
+}
+.shared-workspace .shared-node-editor fieldset :is(input:not([type='checkbox']), select) {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+}
+.shared-node-editor :is(input, select):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.shared-node-editor :is(input, select):disabled {
+  opacity: 0.6;
+}
+.shared-workspace .shared-editor-actions {
+  flex: none;
+  justify-content: flex-end;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 50%, var(--popover));
+}
+.shared-workspace .shared-node-editor .startup-button {
+  width: auto;
+  min-height: 32px;
+  margin: 0;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.shared-workspace .shared-node-editor button[type='submit'] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+@media (max-width: 540px) {
+  .shared-workspace .shared-node-editor fieldset {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .shared-sessions {
   display: flex;
   flex-direction: column;

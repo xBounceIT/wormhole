@@ -3,6 +3,10 @@ import { mountSharedWorkspace } from '../../src/vault-shared-workspace';
 import { mountSharedStartup } from '../../src/vault-shared-startup';
 import { mountSharedCatalogScreen } from '../../src/vault-shared-catalog-screen';
 import type { SharedCatalogNode } from '../../electron/vault-shared-catalog';
+import {
+  sharedEditFields,
+  type SharedNodeEditRequest,
+} from '../../electron/vault-shared-node-edit';
 import type { VaultProfileStatus } from '../../electron/vault-security';
 import '../../src/startup.css';
 
@@ -291,6 +295,44 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
     },
     onSharedCatalogChanged: () => () => {},
     loadSharedChanges: async () => ({ epoch: '1', changeSeq: '1', reset: true, nodes: [] }),
+    editSharedNode: async (request: SharedNodeEditRequest) => {
+      const snapshot = {
+        nodeId: request.nodeId,
+        revision: '1',
+        workspaceId: node.id,
+        epoch: '1',
+        changeSeq: '1',
+      };
+      if ('slotAfter' in request)
+        return {
+          ...snapshot,
+          status: 'slot-choices',
+          slotPage: {
+            kind: 'slots',
+            entries: [
+              {
+                id: '55555555-5555-4555-8555-555555555555',
+                name: 'Operations remote desktop',
+                protocol: 'rdp',
+                allowSelfService: true,
+              },
+            ],
+          },
+        };
+      check(!('changes' in request), 'browsing the editor submitted a change');
+      return {
+        ...snapshot,
+        status: 'ready',
+        fields: {
+          ...Object.fromEntries(Object.keys(sharedEditFields).map((key) => [key, null])),
+          name: 'Windows desktop',
+          protocol: 1,
+          host: 'rdp.team.example',
+          port: 3389,
+          username: 'operator',
+        },
+      };
+    },
     loadSharedCatalogPage: async () => ({
       epoch: '1',
       changeSeq: '1',
@@ -308,7 +350,9 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
           id: '44444444-4444-4444-8444-444444444444',
           name: 'Windows desktop',
           protocol: 1,
+          host: 'rdp.team.example',
           port: 3389,
+          editRevision: '1',
         },
         { ...node, canUse: !denyUse },
         {
@@ -906,6 +950,14 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
     'RDP not connected',
   );
   const firstRdp = calls.find((c) => c.name === 'rdp-open')!.args[0];
+  const rdpVisibility = () =>
+    calls
+      .filter((c) => c.name === 'rdp-command' && c.args[0].sessionId === firstRdp.sessionId)
+      .at(-1)?.args[0].operation;
+  await showSharedSlotChoice();
+  await until(() => rdpVisibility() === 'hide', 'native desktop remained above the editor');
+  closeSharedSlotChoice();
+  await until(() => rdpVisibility() === 'show', 'native desktop did not return after editing');
   check(
     Object.keys(firstRdp).sort().join(',') === 'bounds,nodeId,sessionId',
     'RDP renderer sent target or credentials',
@@ -1071,6 +1123,82 @@ export async function waitForNavigation(expanded: boolean) {
     'the connection catalog did not reach the requested layout',
   );
 }
+export async function showSharedSlotChoice() {
+  const edit = document.querySelector<HTMLButtonElement>('[aria-label="Edit Windows desktop"]')!;
+  edit.focus();
+  edit.click();
+  const dialog = document.querySelector<HTMLDialogElement>('.shared-node-editor')!;
+  await until(() => !!dialog.querySelector('.shared-slot-picker'), 'slot picker not mounted');
+  dialog.querySelector<HTMLInputElement>('input[value="Credentials"]')!.click();
+  dialog.querySelector<HTMLButtonElement>('.shared-slot-picker button')!.click();
+  const list = dialog.querySelector<HTMLSelectElement>(
+    '[aria-label="Available credential slots"]',
+  )!;
+  await until(() => list.checkVisibility() && !list.disabled, 'credential choices not ready');
+  list.selectedIndex = 1;
+  list.dispatchEvent(new Event('change', { bubbles: true }));
+  list.scrollIntoView({ block: 'center' });
+  list.focus({ preventScroll: true });
+  const save = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const box = dialog.getBoundingClientRect(),
+    footer = save.getBoundingClientRect();
+  const row = list.getBoundingClientRect();
+  const heading = dialog.querySelector('h2')!.getBoundingClientRect();
+  check(
+    !save.disabled &&
+      list.selectedOptions[0]?.text === 'Operations remote desktop · RDP' &&
+      !dialog.querySelector('details')!.open &&
+      box.left >= 0 &&
+      box.right <= innerWidth &&
+      heading.top >= box.top &&
+      heading.bottom <= row.top &&
+      row.bottom <= footer.top &&
+      footer.bottom <= innerHeight,
+    'the chosen slot and save action must be visible together',
+  );
+}
+export function closeSharedSlotChoice() {
+  const dialog = document.querySelector<HTMLDialogElement>('.shared-node-editor')!;
+  const cancel = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) => button.textContent === 'Cancel',
+  )!;
+  cancel.click();
+  const opener = document.querySelector<HTMLButtonElement>('[aria-label="Edit Windows desktop"]')!;
+  check(
+    !dialog.isConnected &&
+      document.activeElement ===
+        (opener.checkVisibility() ? opener : document.querySelector('.shared-navigation-toggle')),
+    'closing the slot editor lost keyboard focus',
+  );
+}
+export function checkCompactSlotEditor() {
+  const dialog = document.querySelector<HTMLDialogElement>('.shared-node-editor')!;
+  const advanced = dialog.querySelector<HTMLInputElement>('input[value="Advanced"]')!;
+  const credentials = dialog.querySelector<HTMLInputElement>('input[value="Credentials"]')!;
+  advanced.click();
+  const fields = dialog.querySelector<HTMLElement>('.shared-editor-body')!;
+  fields.scrollTop = fields.scrollHeight;
+  const heading = dialog.querySelector('h2')!.getBoundingClientRect();
+  const footer = dialog.querySelector('.shared-editor-actions')!.getBoundingClientRect();
+  const bounds = fields.getBoundingClientRect();
+  check(
+    fields.scrollTop > 0 &&
+      heading.top >= 0 &&
+      heading.bottom <= bounds.top &&
+      bounds.bottom <= footer.top + 1 &&
+      footer.bottom <= innerHeight &&
+      fields.scrollWidth <= fields.clientWidth + 1,
+    'compact advanced settings overlapped the title or action bar',
+  );
+  credentials.click();
+  const slot = dialog.querySelector<HTMLSelectElement>(
+    '[aria-label="Available credential slots"]',
+  )!;
+  check(
+    slot.checkVisibility() && slot.selectedOptions[0]?.text === 'Operations remote desktop · RDP',
+    'changing sections discarded the slot choice',
+  );
+}
 export async function checkCompactWorkspace() {
   const sidebar = document.querySelector<HTMLElement>('.shared-workspace-sidebar')!;
   const toggle = document.querySelector<HTMLButtonElement>('.shared-navigation-toggle')!;
@@ -1178,6 +1306,7 @@ export async function checkSharedRenderFailure() {
 
 export async function checkSharedWebSurface() {
   const card = document.createElement('div');
+  card.style.cssText = 'display:flex;height:420px;width:100%';
   document.body.append(card);
   const previous = window.wormhole;
   const web = { ...node, protocol: 4, name: 'Shared console' };
@@ -1191,6 +1320,7 @@ export async function checkSharedWebSurface() {
   };
   let opened: { nodeId: string; sessionId: string; attempt: number } | undefined;
   let closed: string | undefined;
+  let surface: { visible: boolean; capturePreview?: boolean } | undefined;
   const api = {
     ...previous,
     ...quietUpdateAPI(),
@@ -1199,7 +1329,9 @@ export async function checkSharedWebSurface() {
     onRdpEvent: () => () => {},
     onWebEvent: () => () => {},
     onSerialEvent: () => () => {},
-    setWebSessionBounds: async () => undefined,
+    setWebSessionBounds: async (bounds: NonNullable<typeof surface>) => {
+      surface = bounds;
+    },
     closeBitwardenPopup: async () => {},
     openWebSession: async (request: NonNullable<typeof opened>) => {
       opened = request;
@@ -1238,6 +1370,14 @@ export async function checkSharedWebSurface() {
       'browser became disconnected from the catalog node',
     );
     check(Object.keys(opened!).length === 3, 'renderer supplied connection details');
+    await until(() => !!surface?.visible, 'browser view did not become visible');
+    workspace.setEditorOpen(true);
+    await until(
+      () => surface?.visible === false && !surface.capturePreview,
+      'browser view remained above the editor',
+    );
+    workspace.setEditorOpen(false);
+    await until(() => !!surface?.visible, 'browser view did not resume after the editor closed');
     workspace.observeNodes([{ ...web, canUse: false }]);
     await until(
       () => !!closed && !card.querySelector('[aria-label="Website address"]'),

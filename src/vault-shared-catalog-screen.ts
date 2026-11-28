@@ -11,6 +11,7 @@ import { sharedEditFields } from '../electron/vault-shared-node-edit.ts';
 export type SharedWorkspacePort = {
   connect(node: SharedCatalogNode, mode?: SharedConnectionMode): void;
   observeNodes(nodes: readonly SharedCatalogNode[]): void;
+  setEditorOpen?(open: boolean): void;
   dispose(): void;
 };
 
@@ -211,6 +212,7 @@ export function mountSharedCatalogScreen(
               edit,
               (saved) => {
                 closeEditor = undefined;
+                sessions?.setEditorOpen?.(false);
                 if (saved && !disposed) {
                   hintPending = true;
                   if (!busy) void load(null);
@@ -218,6 +220,7 @@ export function mountSharedCatalogScreen(
               },
               api.loadSharedCatalogPage,
             );
+            sessions?.setEditorOpen?.(true);
           };
           actions.append(button);
         }
