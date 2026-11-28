@@ -64,6 +64,22 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
  async function capture(filename) {
    const destination = process.env.WORMHOLE_TEST_SCREENSHOTS;
    if (!destination) return;
+   const options = { stayHidden: true, stayAwake: true };
+   // A previous file tab can have the same theme, size and folders as the final
+   // workspace. Observe a new compositor frame before accepting a capture.
+   const marker = await window.webContents.insertCSS('html::after { content: "" !important; position: fixed !important; top: 0; left: 0; width: 2px; height: 2px; background: #808080 !important; z-index: 2147483647; pointer-events: none; }');
+   try {
+     let painted = false;
+     for (let attempt = 0; attempt < 30; attempt++) {
+       const corner = await window.webContents.capturePage({ x: 0, y: 0, width: 2, height: 2 }, options);
+       const [b, g, r] = corner.toBitmap({ scaleFactor: 1 });
+       if (b === 128 && g === 128 && r === 128) { painted = true; break; }
+       await new Promise(resolve => setTimeout(resolve, 25));
+     }
+     if (!painted) throw Error('The final workspace did not reach the compositor: ' + filename);
+   } finally {
+     await window.webContents.removeInsertedCSS(marker);
+   }
    const measure = ${JSON.stringify(`document.fonts.ready.then(() => {
      const icon = document.querySelector('[aria-label="remote directory tree"] [aria-level="2"] svg.lucide-folder-open');
      const rect = icon.getBoundingClientRect();
@@ -75,7 +91,7 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
    // Hidden windows can still return the previous terminal frame after the file tab is selected.
    for (let attempt = 0; attempt < 20; attempt++) {
      const expected = await window.webContents.executeJavaScript(measure);
-     const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+     const image = await window.webContents.capturePage(undefined, options);
      const { width, height } = image.getSize();
      if (width === expected.width && height === expected.height) {
        const corner = image.toBitmap({ scaleFactor: 1 })[0];
