@@ -91,61 +91,53 @@ test('Linux session monitor caps frames and retires a malformed active source', 
   }
 });
 
-test('Linux session monitor can coexist with missing native services at startup', (t) => {
+for (const [platform, delay] of [
+  ['linux', 60_000],
+  ['win32', 10_000],
+] as const) {
+  test(`${platform} picks up native lock services that become available after startup`, (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const children: SessionMonitorFixture[] = [];
+    let locks = 0;
+    const dispose = bindNativeVaultSession(
+      platform,
+      () => 'native-backend',
+      () => locks++,
+      {
+        start: () => {
+          const child = new SessionMonitorFixture();
+          children.push(child);
+          return child as unknown as ChildProcessByStdio<Writable, Readable, null>;
+        },
+      },
+    );
+    t.after(dispose);
+    children[0].emit('close');
+    t.mock.timers.tick(delay - 1);
+    assert.equal(children.length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(children.length, 2);
+    children[0].stdout.write('ready\nlock\n');
+    assert.equal(locks, 0);
+    children[1].stdout.write('ready\nlock\n');
+    assert.equal(locks, 1);
+  });
+}
+
+test('quitting while native registration is unavailable cancels its retry', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let locks = 0;
   let starts = 0;
-  const monitor = new SessionMonitorFixture();
   const dispose = bindNativeVaultSession(
     'linux',
-    () => 'native-backend',
-    () => locks++,
-    {
-      start: () => {
-        starts++;
-        return monitor as unknown as ChildProcessByStdio<Writable, Readable, null>;
-      },
+    () => {
+      starts++;
+      throw Error('missing native component');
     },
+    () => assert.fail('a missing component requested a lock'),
   );
-  t.after(dispose);
-  monitor.emit('close');
-  t.mock.timers.tick(2000);
+  dispose();
+  t.mock.timers.tick(60_000);
   assert.equal(starts, 1);
-  assert.equal(locks, 0);
-  assert.doesNotThrow(() =>
-    bindNativeVaultSession(
-      'linux',
-      () => {
-        throw Error('missing native component');
-      },
-      () => locks++,
-    )(),
-  );
-});
-
-test('Windows retries session registration when WTS is temporarily unavailable at startup', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const children: SessionMonitorFixture[] = [];
-  let locks = 0;
-  const dispose = bindNativeVaultSession(
-    'win32',
-    () => 'native-backend',
-    () => locks++,
-    {
-      start: () => {
-        const child = new SessionMonitorFixture();
-        children.push(child);
-        return child as unknown as ChildProcessByStdio<Writable, Readable, null>;
-      },
-    },
-  );
-  t.after(dispose);
-  children[0].emit('close');
-  assert.equal(locks, 0);
-  t.mock.timers.tick(10000);
-  assert.equal(children.length, 2);
-  children[1].stdout.write('ready\nlock\n');
-  assert.equal(locks, 1);
 });
 
 test('Linux suspend waits for confirmed retirement and keeps admission held until resume', async (t) => {

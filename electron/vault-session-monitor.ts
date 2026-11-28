@@ -24,7 +24,9 @@ export function bindNativeVaultSession(
   let retry: ReturnType<typeof setTimeout> | undefined;
 
   function reconnect(delay: number): void {
-    if (!stopped && (subscribed || platform === 'win32')) retry = setTimeout(connect, delay);
+    if (stopped) return;
+    // D-Bus can come up after the app. Probe infrequently on desktops without it.
+    retry = setTimeout(connect, platform === 'linux' && !subscribed ? 60_000 : delay);
   }
 
   function connect(): void {

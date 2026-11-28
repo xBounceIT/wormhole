@@ -2516,8 +2516,10 @@ On Linux the Go backend subscribes to logind's lock and session-deactivation
 signals and to D-Bus ScreenSaver activation. The backend checks the bus service's
 current owner and matches logind events to the Electron process's session as
 resolved by logind. If that session cannot be identified, the ScreenSaver
-subscription can still deliver lock events. The main process treats the loss of
-a subscribed monitor as a lock and attempts to reconnect.
+subscription can still deliver lock events. If neither bus is available at
+startup, the main process retries once a minute while Electron's power and idle
+checks remain active. Losing an established monitor locks the vault and
+triggers a faster reconnection attempt.
 
 When logind grants a delay inhibitor, the backend holds its descriptor through
 `PrepareForSleep(true)` until Electron confirms that the vault service, protected
