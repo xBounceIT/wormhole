@@ -64,16 +64,17 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
  async function capture(filename) {
    const destination = process.env.WORMHOLE_TEST_SCREENSHOTS;
    if (!destination) return;
-   const expected = await window.webContents.executeJavaScript(${JSON.stringify(`document.fonts.ready.then(() => {
+   const measure = ${JSON.stringify(`document.fonts.ready.then(() => {
      const icon = document.querySelector('[aria-label="Remote files"] svg.lucide-folder-open');
      const rect = icon.getBoundingClientRect();
      return {
        dark: document.documentElement.classList.contains('dark'), width: innerWidth, height: innerHeight,
        folder: { x: Math.floor(rect.x), y: Math.floor(rect.y), width: Math.ceil(rect.width), height: Math.ceil(rect.height) }
      };
-   })`)});
+   })`)};
    // Hidden windows can still return the previous terminal frame after the file tab is selected.
    for (let attempt = 0; attempt < 20; attempt++) {
+     const expected = await window.webContents.executeJavaScript(measure);
      const image = await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
      const { width, height } = image.getSize();
      if (width === expected.width && height === expected.height) {
@@ -105,10 +106,12 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
  const shellBounds=await window.webContents.executeJavaScript('(()=>{const card=document.querySelector(".shared-workspace").getBoundingClientRect();const sidebar=document.querySelector(".shared-workspace-sidebar").getBoundingClientRect();const signOut=[...document.querySelectorAll("button")].find(b=>b.textContent==="Sign out").getBoundingClientRect();return [card.x,card.y,card.width===innerWidth,signOut.width<sidebar.width/2]})()');assert.deepEqual(shellBounds,[0,0,true,true]);
  await capture('shared-connect-workspace.png');
  await viewport(600,820);
- const narrow=await window.webContents.executeJavaScript('({width:innerWidth,scroll:document.documentElement.scrollWidth,top:document.querySelector(".startup-card").getBoundingClientRect().top,panel:document.querySelector(".shared-session-panel").getBoundingClientRect().height})');assert.ok(narrow.scroll<=narrow.width+1&&narrow.top>=0&&narrow.panel>=400,JSON.stringify(narrow));await capture('shared-connect-workspace-narrow.png');
  await window.webContents.executeJavaScript('SharedWorkspaceTests.checkCompactWorkspace()');
- await viewport(1360,850);await window.webContents.executeJavaScript('document.documentElement.classList.remove("dark")');await capture('shared-connect-workspace-light.png');
+ const narrow=await window.webContents.executeJavaScript('({width:innerWidth,scroll:document.documentElement.scrollWidth,top:document.querySelector(".startup-card").getBoundingClientRect().top,panel:document.querySelector(".shared-session-panel").getBoundingClientRect().height})');assert.ok(narrow.scroll<=narrow.width+1&&narrow.top>=0&&narrow.panel>=400,JSON.stringify(narrow));await capture('shared-connect-workspace-narrow.png');
+ await viewport(1360,850);await window.webContents.executeJavaScript('SharedWorkspaceTests.waitForNavigation(true)');
+ await window.webContents.executeJavaScript('document.documentElement.classList.remove("dark")');await capture('shared-connect-workspace-light.png');
  await window.webContents.executeJavaScript('SharedWorkspaceTests.finishSharedWorkspaceTests()');
+ await viewport(600,820);
  await window.webContents.executeJavaScript('SharedWorkspaceTests.checkSharedWebSurface()');
  await window.webContents.executeJavaScript('SharedWorkspaceTests.checkSharedSerialSurface()');
  await window.webContents.executeJavaScript('SharedWorkspaceTests.checkSharedRenderFailure()');

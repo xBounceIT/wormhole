@@ -1049,18 +1049,23 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
     opens: calls.filter((c) => c.name === 'open').length,
   };
 }
+export async function waitForNavigation(expanded: boolean) {
+  const sidebar = document.querySelector<HTMLElement>('.shared-workspace-sidebar')!;
+  const toggle = document.querySelector<HTMLButtonElement>('.shared-navigation-toggle')!;
+  check(toggle.getAttribute('aria-controls') === sidebar.id, 'sidebar toggle lost its target');
+  await until(
+    () =>
+      toggle.getAttribute('aria-expanded') === String(expanded) &&
+      !!sidebar.getClientRects().length === expanded,
+    'the connection catalog did not reach the requested layout',
+  );
+}
 export async function checkCompactWorkspace() {
   const sidebar = document.querySelector<HTMLElement>('.shared-workspace-sidebar')!;
   const toggle = document.querySelector<HTMLButtonElement>('.shared-navigation-toggle')!;
-  check(
-    toggle.getAttribute('aria-controls') === sidebar.id && !sidebar.getClientRects().length,
-    'the compact layout should leave room for the selected session',
-  );
+  await waitForNavigation(false);
   toggle.click();
-  await until(
-    () => toggle.getAttribute('aria-expanded') === 'true' && !!sidebar.getClientRects().length,
-    'the compact connection list could not be opened',
-  );
+  await waitForNavigation(true);
   const signOut = [...sidebar.querySelectorAll('button')].find(
     (button) => button.textContent === 'Sign out',
   )!;
@@ -1071,10 +1076,7 @@ export async function checkCompactWorkspace() {
     'workspace account actions were unreachable',
   );
   toggle.click();
-  await until(
-    () => !sidebar.getClientRects().length,
-    'the sidebar did not return space to the file panes',
-  );
+  await waitForNavigation(false);
   const headers = document.querySelectorAll('[data-sftp-tree-header], [data-sftp-file-header]');
   check(headers.length === 4, 'expected a directory tree and file list in each pane');
   for (const header of headers) {
@@ -1197,9 +1199,15 @@ export async function checkSharedWebSurface() {
     },
   } as any;
   window.wormhole = api;
-  const workspace = mountSharedWorkspace(card, api, () => {
-    throw Error('Web surface did not render');
-  });
+  const titlebar = document.createElement('div');
+  const workspace = mountSharedWorkspace(
+    card,
+    api,
+    () => {
+      throw Error('Web surface did not render');
+    },
+    { titlebar },
+  );
   try {
     workspace.connect(web, 'web');
     await until(
@@ -1207,6 +1215,12 @@ export async function checkSharedWebSurface() {
       'shared native browser did not mount',
     );
     const address = card.querySelector<HTMLInputElement>('[aria-label="Website address"]');
+    check(
+      window.matchMedia('(max-width: 780px)').matches &&
+        titlebar.querySelector('.shared-navigation-toggle')?.getAttribute('aria-expanded') ===
+          'false',
+      'starting at compact width must leave the session visible',
+    );
     check(address?.value === url, 'browser used catalog address instead of verified target');
     check(
       opened?.nodeId === web.id && opened?.attempt === 1,

@@ -497,13 +497,14 @@ const sessionProtocol = {
 } as const;
 
 function SharedTitlebar() {
-  const [expanded, setExpanded] = useState(true);
+  const [compact] = useState(() => window.matchMedia('(max-width: 780px)'));
+  const [expanded, setExpanded] = useState(() => !compact.matches);
   useEffect(() => {
-    const compact = window.matchMedia('(max-width: 780px)');
-    const resize = (event: MediaQueryListEvent) => setExpanded(!event.matches);
+    const resize = () => setExpanded(!compact.matches);
     compact.addEventListener('change', resize);
+    resize();
     return () => compact.removeEventListener('change', resize);
-  }, []);
+  }, [compact]);
   const label = expanded ? 'Hide connections' : 'Show connections';
   return (
     <AppTitlebar
