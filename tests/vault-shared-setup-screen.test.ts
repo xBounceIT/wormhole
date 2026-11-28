@@ -653,10 +653,12 @@ let finishAdminPage;
         plan={...s,hosting:'self-hosted'};
         return {plan,tls:{caPem:'public CA fixture',serverPem:'public leaf fixture'}};
       case 'prepare-generated-tls':
+        if(actions.filter(action=>action==='prepare-generated-tls').length===1) return {plan:null,failure:'server-kit-location'};
         plan={...s,hosting:'self-hosted'};
         serverKit={folder:'/cache/server-package',state:'pending'};
         return {plan,serverKit};
       case 'save-server-kit':
+        if(actions.filter(action=>action==='save-server-kit').length===1) return {plan,failure:'server-kit-location'};
         serverKit={...serverKit,state:'saved'};
         return {plan,serverKit};
       case 'discard': plan=null; serverKit=undefined; return {plan};
@@ -689,6 +691,9 @@ let finishAdminPage;
     field('keyPassphrase').value==='','mismatched passphrase crossed the bridge');
   serverFactors(serverPassphrase);
   await click('Generate server key');
+  check(status().includes('outside cloud sync') && field('keyPassphrase').value==='' && field('host').value===s.host,'unsuitable cache lost the form or retained a factor');
+  serverFactors(serverPassphrase);
+  await click('Generate server key');
   check(find('Save server files') && !field('keyPassphrase') &&
     last.keyPassphrase.every(value=>value===0),'generated key flow retained its passphrase');
   fill({hbaNetworks:'localhost'});
@@ -697,6 +702,8 @@ let finishAdminPage;
   fill({hbaNetworks:'::1'});
   await click('Export pg_hba.conf rules');
   check(status().includes('new .conf file') && field('hbaNetworks').value==='::1','failed export lost the input or omitted its recovery hint');
+  await click('Save server files');
+  check(status().includes('outside cloud sync') && find('Save server files'),'unsuitable cache lost the pending kit');
   await click('Save server files');
   check(field('serverKitFolder').readOnly && field('serverKitFolder').value==='/cache/server-package' &&
     !find('Delete local server key'),'saved server files enabled premature deletion');

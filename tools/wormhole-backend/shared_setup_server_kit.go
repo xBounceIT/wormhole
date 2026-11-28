@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/sharedpg"
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vaultwire"
@@ -59,31 +61,87 @@ func (p sharedSetupPlan) kitReceipt() *sharedSetupServerKitReceipt {
 	return &p.ServerKit.sharedSetupServerKitReceipt
 }
 
-func resolveServerKitFolder(workspace string, createCache bool) (string, error) {
+type serverKitLocationUse int
+
+const (
+	prepareServerKit serverKitLocationUse = iota
+	publishServerKit
+	retireServerKit
+)
+
+var errServerKitLocation = errors.New("server kit requires a local cache outside cloud sync")
+var syncFolderName = regexp.MustCompile(`(?i)^(onedrive( - .+)?|dropbox( \(.+\))?|googledrive(-.+)?|google drive|icloud drive|cloudstorage|mobile documents)$`)
+
+func serverKitSyncPath(path string) bool {
+	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
+		if syncFolderName.MatchString(part) {
+			return true
+		}
+	}
+	inside := func(root string) bool {
+		offset, err := filepath.Rel(root, path)
+		return err == nil && filepath.IsLocal(offset)
+	}
+	for _, name := range []string{"OneDrive", "OneDriveCommercial", "OneDriveConsumer"} {
+		root := os.Getenv(name)
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		if inside(root) {
+			return true
+		}
+		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root && inside(resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func (use serverKitLocationUse) check(path string) error {
+	writing := use != retireServerKit
+	if writing && serverKitSyncPath(path) || !isLocalServerKitCache(path, writing) {
+		if writing {
+			return errServerKitLocation
+		}
+		return errSharedTrustStorage
+	}
+	return nil
+}
+
+func resolveServerKitFolder(workspace string, use serverKitLocationUse) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil || !filepath.IsAbs(cache) {
 		return "", errSharedTrustStorage
 	}
 	resolved, err := filepath.EvalSymlinks(cache)
-	if createCache && errors.Is(err, os.ErrNotExist) {
+	if use != retireServerKit && resolved != cache && serverKitSyncPath(cache) {
+		return "", errServerKitLocation
+	}
+	if use == prepareServerKit && errors.Is(err, os.ErrNotExist) {
 		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(cache))
-		if parentErr != nil || !isLocalServerKitCache(parent) {
+		if parentErr != nil {
 			return "", errSharedTrustStorage
+		}
+		if err := use.check(parent); err != nil {
+			return "", err
 		}
 		if err := os.Mkdir(filepath.Join(parent, filepath.Base(cache)), 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", errSharedTrustStorage
 		}
 		resolved, err = filepath.EvalSymlinks(cache)
 	}
-	if err != nil || !isLocalServerKitCache(resolved) {
+	if err != nil {
 		return "", errSharedTrustStorage
+	}
+	if _, err := use.capture(resolved); err != nil {
+		return "", err
 	}
 	return filepath.Join(resolved, "Wormhole-Server-Setup", workspace), nil
 }
 
-func captureServerKitDirectory(path string) (os.FileInfo, error) {
-	if !isLocalServerKitCache(path) {
-		return nil, errSharedTrustStorage
+func (use serverKitLocationUse) capture(path string) (os.FileInfo, error) {
+	if err := use.check(path); err != nil {
+		return nil, err
 	}
 	return captureInitialJoinDirectory(path)
 }
@@ -114,15 +172,18 @@ func saveSharedServerKit(ctx context.Context, plan sharedSetupPlan) error {
 		return err
 	}
 	kit := plan.ServerKit
-	target, err := resolveServerKitFolder(plan.Summary.WorkspaceID, false)
-	if err != nil || target != kit.Folder {
+	target, err := resolveServerKitFolder(plan.Summary.WorkspaceID, publishServerKit)
+	if err != nil {
+		return err
+	}
+	if target != kit.Folder {
 		return errSharedTrustStorage
 	}
 	parent := filepath.Dir(target)
 	if err := os.Mkdir(parent, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return errSharedTrustStorage
 	}
-	if _, err := captureServerKitDirectory(parent); err != nil {
+	if _, err := publishServerKit.capture(parent); err != nil {
 		return err
 	}
 	if protectPrivateDirectory(parent) != nil || privateFileDirectorySync(filepath.Dir(parent)) != nil {
@@ -130,7 +191,10 @@ func saveSharedServerKit(ctx context.Context, plan sharedSetupPlan) error {
 	}
 	files := serverKitFiles(plan)
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-		info, err := captureServerKitDirectory(target)
+		info, err := publishServerKit.capture(target)
+		if errors.Is(err, errServerKitLocation) {
+			return err
+		}
 		if err != nil {
 			return errSharedTrustConflict
 		}
@@ -150,7 +214,7 @@ func saveSharedServerKit(ctx context.Context, plan sharedSetupPlan) error {
 	if err := os.Mkdir(stage, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return errSharedTrustStorage
 	}
-	info, err := captureServerKitDirectory(stage)
+	info, err := publishServerKit.capture(stage)
 	if err != nil {
 		return err
 	}
@@ -170,8 +234,11 @@ func saveSharedServerKit(ctx context.Context, plan sharedSetupPlan) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := publishServerKit.check(stage); err != nil {
+		return err
+	}
 	err = publishVaultExtensionDirectory(stage, target)
-	actual, statErr := captureServerKitDirectory(target)
+	actual, statErr := publishServerKit.capture(target)
 	if statErr != nil || !os.SameFile(actual, info) {
 		return errSharedTrustConflict
 	}
@@ -232,7 +299,7 @@ func discardUnpublishedServerKit(plan sharedSetupPlan) error {
 	if plan.ServerKit == nil || plan.ServerKit.State != serverKitPending {
 		return nil
 	}
-	folder, err := resolveServerKitFolder(plan.Summary.WorkspaceID, false)
+	folder, err := resolveServerKitFolder(plan.Summary.WorkspaceID, retireServerKit)
 	if err != nil || folder != plan.ServerKit.Folder {
 		return errSharedTrustStorage
 	}
@@ -240,7 +307,7 @@ func discardUnpublishedServerKit(plan sharedSetupPlan) error {
 	if _, err := os.Lstat(stage); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	info, err := captureServerKitDirectory(stage)
+	info, err := retireServerKit.capture(stage)
 	if err != nil {
 		return err
 	}
@@ -261,14 +328,14 @@ func discardUnpublishedServerKit(plan sharedSetupPlan) error {
 
 func deleteSharedSetupServerKey(plan sharedSetupPlan) error {
 	kit := plan.ServerKit
-	target, err := resolveServerKitFolder(plan.Summary.WorkspaceID, false)
+	target, err := resolveServerKitFolder(plan.Summary.WorkspaceID, retireServerKit)
 	if err != nil || target != kit.Folder {
 		return errSharedTrustStorage
 	}
-	if _, err := captureServerKitDirectory(filepath.Dir(target)); err != nil {
+	if _, err := retireServerKit.capture(filepath.Dir(target)); err != nil {
 		return err
 	}
-	info, err := captureServerKitDirectory(target)
+	info, err := retireServerKit.capture(target)
 	if err != nil {
 		return err
 	}
@@ -295,7 +362,7 @@ func deleteSharedSetupServerKey(plan sharedSetupPlan) error {
 		}
 		retiringDigest, retiringErr = readServerKitKeyDigest(root, retiredServerKey)
 		if retiringErr != nil || retiringDigest != kit.KeyDigest {
-			if current, err := captureServerKitDirectory(target); err == nil && os.SameFile(info, current) {
+			if current, err := retireServerKit.capture(target); err == nil && os.SameFile(info, current) {
 				_ = publishVaultExtensionDirectory(retiring, active)
 			}
 			return errSharedTrustConflict
@@ -350,6 +417,9 @@ func changeSharedServerKit(ctx context.Context, path string, plan sharedSetupPla
 			return nil, errSharedTrustConflict
 		}
 		if err := saveSharedServerKit(ctx, plan); err != nil {
+			if errors.Is(err, errServerKitLocation) {
+				return json.Marshal(sharedSetupReply{Plan: &plan.Summary, Failure: "server-kit-location"})
+			}
 			return nil, err
 		}
 		next.EncryptedKey, next.State = nil, serverKitSaved

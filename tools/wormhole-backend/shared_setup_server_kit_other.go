@@ -2,4 +2,4 @@
 
 package main
 
-func isLocalServerKitCache(string) bool { return false }
+func isLocalServerKitCache(string, bool) bool { return false }

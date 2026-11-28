@@ -88,7 +88,10 @@ func prepareSharedSetupTLS(ctx context.Context, path string, payload []byte, pro
 		return nil, err
 	}
 	if generate {
-		folder, folderErr := resolveServerKitFolder(plan.Summary.WorkspaceID, true)
+		folder, folderErr := resolveServerKitFolder(plan.Summary.WorkspaceID, prepareServerKit)
+		if errors.Is(folderErr, errServerKitLocation) {
+			return json.Marshal(sharedSetupReply{Failure: "server-kit-location"})
+		}
 		if folderErr != nil {
 			return nil, folderErr
 		}

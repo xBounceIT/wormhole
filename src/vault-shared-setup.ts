@@ -61,6 +61,8 @@ const failureMessage: Record<NonNullable<SharedSetupReply['failure']>, string> =
   'export-failed': 'The script could not be saved. Choose a new file that does not already exist.',
   'invalid-networks':
     'Enter up to 32 IPv4 or IPv6 addresses or CIDR networks. Use the network address for each CIDR range.',
+  'server-kit-location':
+    'The server key needs a local cache outside cloud sync. Use an unsynced local cache or sign a certificate request generated on the PostgreSQL server.',
 };
 
 export function setupPreflightReady(report: SharedSetupPreflight): boolean {
@@ -247,6 +249,10 @@ export function mountSharedSetup(card: HTMLElement, api: SharedSetupApi): void {
       if (disposed) return;
       if (!result) {
         status.textContent = '';
+        return;
+      }
+      if (result.failure === 'server-kit-location') {
+        status.textContent = failureMessage[result.failure];
         return;
       }
       if (value.action === 'export-hba') {

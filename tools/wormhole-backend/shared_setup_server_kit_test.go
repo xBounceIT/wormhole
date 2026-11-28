@@ -22,6 +22,20 @@ func TestSharedSetupServerKitPublicationAndRetirementRecovery(t *testing.T) {
 		"accountPassword": []byte("synthetic-stage-password"), "keyPassphrase": []byte("synthetic-key-passphrase"),
 	}
 	ctx := context.Background()
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("refuse generation in a configured sync root", func(t *testing.T) {
+		t.Setenv("OneDriveCommercial", cache)
+		blocked := setupTestCall(t, h, "prepare-generated-tls", input)
+		if blocked.Failure != "server-kit-location" || blocked.Plan != nil || blocked.ServerKit != nil {
+			t.Fatal("generation did not stop before staging the key")
+		}
+		if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("created a cache inside the sync root", err)
+		}
+	})
 	raw, err := h.Handle(ctx, "shared-setup-prepare-generated-tls", vaultInput(t, input))
 	var out sharedSetupReply
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.Plan == nil || out.ServerKit == nil || out.TLS == nil ||
@@ -44,6 +58,19 @@ func TestSharedSetupServerKitPublicationAndRetirementRecovery(t *testing.T) {
 		t.Fatal("generation created a file before the save action", err)
 	}
 	request := vaultInput(t, map[string]any{"workspaceId": out.Plan.WorkspaceID})
+	t.Run("keep the pending kit when the cache becomes synchronized", func(t *testing.T) {
+		t.Setenv("OneDriveConsumer", cache)
+		blocked := setupTestCall(t, h, "save-server-kit", map[string]any{"workspaceId": out.Plan.WorkspaceID})
+		if blocked.Failure != "server-kit-location" || blocked.Plan == nil || blocked.Plan.WorkspaceID != out.Plan.WorkspaceID {
+			t.Fatal("missing workspace-bound refusal")
+		}
+		if _, err := os.Lstat(filepath.Dir(folder)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("created a publication directory inside the sync root", err)
+		}
+		if state := setupTestCall(t, h, "plan", nil).ServerKit; state == nil || state.State != serverKitPending {
+			t.Fatal("lost the pending kit")
+		}
+	})
 	if _, err := h.Handle(ctx, "shared-setup-delete-server-key", request); !errors.Is(err, errSharedTrustConflict) {
 		t.Fatal("unverified server allowed local key deletion", err)
 	}
@@ -116,6 +143,7 @@ func TestSharedSetupServerKitPublicationAndRetirementRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	retiring := filepath.Join(folder, retiredServerKey)
+	t.Setenv("OneDriveConsumer", cache)
 	if err := os.Rename(keyPath, retiring); err != nil {
 		t.Fatal(err)
 	}
@@ -137,14 +165,80 @@ func TestSharedSetupServerKitPublicationAndRetirementRecovery(t *testing.T) {
 
 func useTemporaryServerKitCache(t *testing.T) {
 	t.Helper()
-	cache := filepath.Join(t.TempDir(), "cache")
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
 	switch runtime.GOOS {
 	case "windows":
 		t.Setenv("LOCALAPPDATA", cache)
 	case "linux":
 		t.Setenv("XDG_CACHE_HOME", cache)
+	case "darwin":
+		t.Setenv("HOME", root)
+		if err := os.Mkdir(filepath.Join(root, "Library"), 0700); err != nil {
+			t.Fatal(err)
+		}
 	default:
 		t.Skip("fixture confines output to an overridden OS cache under the test directory")
+	}
+}
+
+func TestSharedSetupServerKitSyncPaths(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OneDrive", filepath.Join(root, "company"))
+	for _, dir := range []string{"OneDrive - Team", "Dropbox (Work)", "GoogleDrive-team", "Mobile Documents", "CloudStorage", "company"} {
+		if !serverKitSyncPath(filepath.Join(root, dir, "cache")) {
+			t.Errorf("missed sync root %q", dir)
+		}
+	}
+	for _, dir := range []string{"OneDrive-tools", "company-old", "my Dropbox export"} {
+		if serverKitSyncPath(filepath.Join(root, dir, "cache")) {
+			t.Errorf("unrelated directory matched a sync root: %q", dir)
+		}
+	}
+}
+
+func TestSharedSetupServerKitRedirectedCache(t *testing.T) {
+	useTemporaryServerKitCache(t)
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := filepath.Join(t.TempDir(), "Google Drive")
+	if err := os.Mkdir(cloud, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cloud, cache); err != nil {
+		if runtime.GOOS == "windows" && os.IsPermission(err) {
+			t.Skip("directory symlinks require Windows Developer Mode or the symlink privilege")
+		}
+		t.Fatal(err)
+	}
+	if _, err := resolveServerKitFolder("workspace", prepareServerKit); !errors.Is(err, errServerKitLocation) {
+		t.Fatal("accepted a cache redirected into a sync folder", err)
+	}
+	// The configured provider root may itself be an alias for an ordinary name.
+	actual := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "provider")
+	if err := os.Symlink(actual, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OneDriveCommercial", alias)
+	if !serverKitSyncPath(filepath.Join(actual, "child")) {
+		t.Fatal("missed the resolved destination of a configured sync root")
+	}
+}
+
+func TestSharedSetupServerKitCacheMustBeDirectory(t *testing.T) {
+	useTemporaryServerKitCache(t)
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, []byte("existing file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServerKitFolder("workspace", prepareServerKit); err == nil {
+		t.Fatal("prepared an unpublishable key below a regular file")
 	}
 }
 

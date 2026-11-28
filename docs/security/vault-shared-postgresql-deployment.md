@@ -687,6 +687,17 @@ server-key passphrase of at least 16 characters. **Save server files** writes
 key file has mode `0600` on Unix and a user-only ACL on Windows. Hardened and
 Paranoid require a server-generated CSR.
 
+Before generating the key and again when saving the package, Wormhole checks the
+cache location. It recognizes common sync folders and configured OneDrive roots,
+including the destination of a redirected cache. On Windows it also asks Cloud
+Files whether the directory belongs to a registered sync root. Linux requires a
+recognized local filesystem when writing a new package, including ext4, XFS,
+Btrfs, F2FS, ZFS and tmpfs. If the location
+is unsuitable, use a local cache outside cloud sync or generate a CSR on the
+PostgreSQL server. A refused save keeps the pending package available for retry.
+Third-party synchronization of an arbitrary unregistered folder may be invisible
+to the operating system. [Windows Cloud Files sync-root lookup](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfgetsyncrootinfobypath)
+
 Install the files on PostgreSQL and configure `ssl_passphrase_command` to
 retrieve the passphrase from the server's secret store. The configuration
 snippet enables reload support. [PostgreSQL passphrase configuration](https://www.postgresql.org/docs/16/runtime-config-connection.html#GUC-SSL-PASSPHRASE-COMMAND)

@@ -128,7 +128,10 @@ const failureCodes = [
   'check-required',
   'export-failed',
 ] as const;
-type SharedSetupFailure = (typeof failureCodes)[number] | 'invalid-networks';
+type SharedSetupFailure =
+  | (typeof failureCodes)[number]
+  | 'invalid-networks'
+  | 'server-kit-location';
 
 export type SharedSetupReply = {
   plan: SharedSetupPlan | null;
@@ -654,6 +657,12 @@ export function parseSharedSetupReply(
   const raw = object(value);
   if (!raw) return undefined;
   if (raw.plan === null) {
+    if (
+      action === 'prepare-generated-tls' &&
+      exact(raw, ['plan', 'failure']) &&
+      raw.failure === 'server-kit-location'
+    )
+      return { plan: null, failure: raw.failure };
     if (action === 'prepare-tls' && exact(raw, ['plan', 'failure']) && raw.failure === 'csr')
       return { plan: null, failure: 'csr' };
     return exact(raw, ['plan']) && (action === 'plan' || action === 'discard')
@@ -662,6 +671,13 @@ export function parseSharedSetupReply(
   }
   const plan = parsePlan(raw.plan);
   if (!plan || (workspaceId !== undefined && workspaceId !== plan.workspaceId)) return undefined;
+  if (
+    action === 'save-server-kit' &&
+    plan.hosting === 'self-hosted' &&
+    exact(raw, ['plan', 'failure']) &&
+    raw.failure === 'server-kit-location'
+  )
+    return { plan, failure: raw.failure };
   if (action === 'export-hba') {
     if (plan.hosting !== 'self-hosted') return undefined;
     if (exact(raw, ['plan'])) return { plan };

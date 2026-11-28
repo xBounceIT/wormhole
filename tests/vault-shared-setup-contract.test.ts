@@ -226,6 +226,19 @@ test('server certificate renewal carries only bounded public PEM', () => {
 
 test('generated server key requests wipe their factors and bind public receipts to the workspace', () => {
   const action = 'prepare-generated-tls';
+  const locationFailure = { plan: null, failure: 'server-kit-location' };
+  assert.deepEqual(parseSharedSetupReply(locationFailure, action), locationFailure);
+  assert.equal(parseSharedSetupReply(locationFailure, 'prepare-tls'), undefined);
+  const pendingLocation = { ...locationFailure, plan: { ...plan, hosting: 'self-hosted' } };
+  assert.deepEqual(
+    parseSharedSetupReply(pendingLocation, 'save-server-kit', workspaceId),
+    pendingLocation,
+  );
+  assert.equal(parseSharedSetupReply(pendingLocation, 'delete-server-key', workspaceId), undefined);
+  assert.equal(
+    parseSharedSetupReply({ ...pendingLocation, path: 'private' }, 'save-server-kit'),
+    undefined,
+  );
   const input = () => ({
     action,
     host: target.host,
