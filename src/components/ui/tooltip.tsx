@@ -76,20 +76,62 @@ function TooltipContent({
   return portalled ? <TooltipPrimitive.Portal>{content}</TooltipPrimitive.Portal> : content;
 }
 
-function TextTooltip({ children, text }: { children: React.ReactElement; text?: string }) {
+function TextTooltip({
+  children,
+  text,
+  useNativeSessionTooltip = false,
+}: {
+  children: React.ReactElement;
+  text?: string;
+  useNativeSessionTooltip?: boolean;
+}) {
   const hasProvider = React.useContext(TooltipProviderContext) !== undefined;
   const handleFocus = useTooltipTriggerFocus();
+  const [open, setOpen] = React.useState(false);
+  const anchor = React.useRef<HTMLButtonElement>(null);
+  const bridge = useNativeSessionTooltip ? window.wormhole : undefined;
+
+  React.useEffect(() => {
+    if (!bridge || !open || !anchor.current || !text) return;
+    const trigger = anchor.current;
+    // Focus may scroll the tab strip in this frame; use the painted trigger position.
+    const frame = requestAnimationFrame(() => {
+      const { x, y, width, height } = trigger.getBoundingClientRect();
+      if (!trigger.isConnected || !width || !height) return;
+      void bridge
+        .showTreeTooltip({
+          text: text.length > 512 ? `${text.slice(0, 511)}…` : text,
+          anchor: { x, y, width, height },
+          width: 328,
+          placement: 'session-tab',
+        })
+        .catch(() => undefined);
+    });
+    const close = () => setOpen(false);
+    window.addEventListener('resize', close);
+    window.addEventListener('blur', close);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('blur', close);
+      void bridge.hideTreeTooltip('session-tab').catch(() => undefined);
+    };
+  }, [bridge, open, text]);
+
   if (!text) return children;
 
   const tooltip = (
-    <Tooltip disableHoverableContent>
-      <TooltipPrimitive.Trigger asChild onFocus={handleFocus}>
+    <Tooltip disableHoverableContent open={open} onOpenChange={setOpen}>
+      <TooltipPrimitive.Trigger asChild onFocus={handleFocus} ref={bridge ? anchor : undefined}>
         {children}
       </TooltipPrimitive.Trigger>
       <TooltipContent
         className="pointer-events-none wrap-anywhere whitespace-pre-line"
         side="top"
         sideOffset={4}
+        // Keep Radix's description for keyboard and assistive technology, but
+        // paint the visible tooltip in the native window over the RDP HWND.
+        style={bridge ? { opacity: 0 } : undefined}
       >
         {text}
       </TooltipContent>

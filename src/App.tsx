@@ -10311,6 +10311,17 @@ function SessionsPage({
   );
   const selectedTabId = selectedSession?.id;
   const selectedPaneId = currentLayout.activePaneId;
+  const useNativeSessionTooltip =
+    window.wormhole?.platform === 'win32' &&
+    panes.some(({ activeSessionId }) => {
+      const session = sessionById.get(activeSessionId);
+      return (
+        session?.protocol === 'rdp' &&
+        session.rdpStatus === 'connected' &&
+        !session.rdpExternal &&
+        session.rdpBackend !== 'freerdp'
+      );
+    });
 
   function findSessionTabScrollTarget(id: string) {
     const tab = workspace.current?.querySelector<HTMLElement>(
@@ -10528,6 +10539,7 @@ function SessionsPage({
                   >
                     <TextTooltip
                       text={`${session.title}\n${tabPresentation.accessLabel}Drag to another tab bar to move, or to a pane edge to split. Alt+Shift+Arrow also splits.`}
+                      useNativeSessionTooltip={useNativeSessionTooltip}
                     >
                       <button
                         aria-label={`${session.title}. ${tabPresentation.accessLabel}Drag to a pane edge to split.`}
