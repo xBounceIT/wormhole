@@ -17,12 +17,12 @@ test('a normalized remote signout closes the RDP session without a failure or st
   assert.equal(exited.rdpError, undefined);
 });
 
-test('a normal helper exit preserves an actual RDP disconnect failure', () => {
+test('a forced helper cleanup preserves the native disconnect failure', () => {
   const disconnected = applyRdpBackendEvent(
     { rdpStatus: 'connected' as const },
     { type: 'disconnected', code: 2308, message: 'Socket closed.' },
   );
-  const exited = applyRdpBackendEvent(disconnected, { type: 'exited', code: 0 });
+  const exited = applyRdpBackendEvent(disconnected, { type: 'exited', code: -1 });
 
   assert.equal(exited.rdpStatus, 'failed');
   assert.equal(exited.rdpError, 'Socket closed.');
