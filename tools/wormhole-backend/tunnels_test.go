@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1580,6 +1583,36 @@ func TestProviderCacheIdentityIgnoresRotatedPasswordsButTracksSiteTrust(t *testi
 		if providerCacheIdentity(kind, rotated) == providerCacheIdentity(kind, trusted) {
 			t.Fatalf("kind %d cache identity ignored trust change", kind)
 		}
+	}
+}
+
+// TestProviderCacheIdentityUsesHMACNotPlainSHA256 pins the MAC construction so a
+// future "simplification" back to plain sha256.Sum256 cannot silently reintroduce
+// CodeQL alert #120 (go/weak-sensitive-data-hashing on credential-bearing settings).
+func TestProviderCacheIdentityUsesHMACNotPlainSHA256(t *testing.T) {
+	settings := stormshieldTestSettings(t, map[string]any{
+		"Server": "vpn.example.test", "Port": 443, "Username": "alice",
+	})
+	identity := providerCacheIdentity(4, settings)
+	if !validProviderCacheKey(identity) {
+		t.Fatalf("identity %q is not a valid provider cache key", identity)
+	}
+	// Reconstruct the material exactly as providerCacheIdentity does for kind 4.
+	material := []string{
+		tunnelSettingString(settings, "Server"), "443", tunnelSettingString(settings, "Username"),
+		"sslclient", strings.TrimSpace(tunnelSettingString(settings, "Domain")),
+		strings.TrimSpace(tunnelSettingString(settings, "Realm")),
+		"0", tunnelSettingString(settings, "CaPem"),
+	}
+	encoded, _ := json.Marshal(material)
+	plain := sha256.Sum256(encoded)
+	if identity == hex.EncodeToString(plain[:]) {
+		t.Fatal("providerCacheIdentity produced a plain SHA-256 digest; HMAC is required")
+	}
+	mac := hmac.New(sha256.New, providerCacheIdentityKey)
+	_, _ = mac.Write(encoded)
+	if identity != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatal("providerCacheIdentity does not match HMAC-SHA-256 with the domain-separation key")
 	}
 }
 

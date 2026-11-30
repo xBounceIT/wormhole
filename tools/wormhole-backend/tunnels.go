@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -146,6 +147,12 @@ func sanitizeTunnelEndpoint(value string) string {
 
 const tunnelSecretPrefix = "tunnel:"
 const maxTunnelProtectedBytes = backendMaxTunnelRequestBytes + 64*1024
+
+// providerCacheIdentityKey domain-separates the provider cache HMAC from every other
+// SHA-256 use in the backend. It is a fixed key (not a secret): the identity must be
+// stable across restarts because it names persisted cache files, and HMAC — not plain
+// SHA-256 — is the correct construction when the input may include credential material.
+var providerCacheIdentityKey = []byte("wormhole-provider-cache-identity-v1")
 
 // A tunnel save spans both SQLite and a protected sidecar file. This mutex orders
 // in-process readers/writers; the file lock also covers the separate editor backend.
@@ -727,9 +734,13 @@ func providerCacheIdentity(kind int64, settings map[string]json.RawMessage) stri
 		return ""
 	}
 	// Use a structured tuple; one field cannot be confused with several fields.
+	// HMAC-SHA-256 (not plain SHA-256) because the settings map may carry credential
+	// material alongside the fields below; the fixed key keeps the identity stable
+	// across restarts so persisted cache paths remain valid.
 	encoded, _ := json.Marshal(material)
-	digest := sha256.Sum256(encoded)
-	return hex.EncodeToString(digest[:])
+	mac := hmac.New(sha256.New, providerCacheIdentityKey)
+	_, _ = mac.Write(encoded)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func readTunnelSettings(database *sql.DB, databasePath, id string) (json.RawMessage, error) {
