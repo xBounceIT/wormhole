@@ -585,22 +585,22 @@ test('shared input and startup screens consume factors and keep admission separa
         if(mode!=='choose')check(!writes.length,'slot browsing wrote to catalog');
         dispose();card.remove();
       }
-      for(const mode of ['folder','root','stale','denied','disposed','older']) {
+      for(const mode of ['folder','root','stale','denied','disposed','older','roundtrip']) {
         const card=document.createElement('section');document.body.append(card);
         const folderId='31292945-a7ca-45ed-a393-a76cf7c357a9';
         const row={id:vaultId,name:'Office',kind:0,editRevision:'4',parentId:mode==='root'?slotId:null};
         const values=Object.fromEntries(Object.keys(sharedEditFields).map(key=>[key,key==='name'?row.name:null]));
-        let reads=0,writes=0,saved,finish;
+        let reads=0,writes=0,saved,finish;const cursors=[];
         const edit=async request=>{
           if(request.changes){writes++;saved=request;return {status:'saved'};}
           return {status:'ready',...request,workspaceId:slotId,epoch:'2',changeSeq:'5',fields:values,canMove:mode!=='older'};
         };
         const page=async cursor=>{
-          reads++;
+          reads++;cursors.push(cursor);
           if(mode==='denied')throw Error('unavailable');
           if(mode==='disposed')await new Promise(resolve=>{finish=resolve});
           const writable={id:folderId,kind:0,parentId:null,editRevision:'7',name:'Design'};
-          if(reads===1)return {epoch:'2',changeSeq:'5',next:{after:slotId,epoch:'2',changeSeq:'5'},nodes:[
+          if(!cursor.after)return {epoch:'2',changeSeq:'5',next:{after:slotId,epoch:'2',changeSeq:'5'},nodes:[
             row,{...writable,parentId:row.id},{...writable,editRevision:undefined},{...writable,kind:1},
             ...(row.parentId?[{...writable,id:row.parentId}]:[])
           ]};
@@ -622,6 +622,15 @@ test('shared input and startup screens consume factors and keep admission separa
           else {
             check([...select.options].every(o=>!o.value||o.value==='root'),'ineligible folder shown');
             if(mode!=='root'){button('Next page').click();await tick();}
+            if(mode==='roundtrip'){
+              const prev=button('Previous page'),next=button('Next page');
+              check(prev&&!prev.hidden&&next.hidden&&document.activeElement===select,'missing destination paging or focus');
+              select.value=folderId;select.dispatchEvent(new Event('change',{bubbles:true}));check(!save.disabled,'destination not selected');
+              prev.click();await tick();
+              check(prev.hidden&&!next.hidden&&save.disabled&&select.selectedIndex===0,'going back retained a destination from another page');
+              next.click();await tick();
+              check(cursors.map(c=>c.after).join(',')===['',slotId,'',slotId].join(',')&&cursors[3].epoch==='2'&&cursors[3].changeSeq==='5','destination paging lost the catalog snapshot');
+            }
             if(mode==='stale')check(save.disabled&&select.disabled&&card.textContent.includes('refresh'),'stale page enabled move');
             else {
               select.value=mode==='root'?'root':folderId;select.dispatchEvent(new Event('change',{bubbles:true}));
@@ -646,6 +655,38 @@ test('shared input and startup screens consume factors and keep admission separa
         else if(mode==='render-error'||mode==='lock-error'){failView();await tick();check(removed===1&&locked===1&&!card.textContent.includes('Session area'),'failed view kept sessions');if(mode==='lock-error'){check(signIn.disabled&&card.textContent.includes('Could not confirm'),'failed lock readmitted');signOut.click();await tick();check(locked===2&&!signIn.disabled,'failed lock retry');}else check(!signIn.disabled,'render failure kept admission');}
         else {check(card.classList.contains('shared-workspace')&&signIn.hidden&&observed===1,'workspace not mounted');const connect=card.querySelector('[aria-label="Connect · server"]');connect.click();check(connected===1,'Connect not routed');signOut.click();await tick();connect.onclick();check(connected===1&&removed===1&&!card.classList.contains('shared-workspace'),'stale Connect after signout');}
         dispose();card.remove();
+      }
+      {
+        const container=document.createElement('section');document.body.append(container);
+        const first={after:vaultId,epoch:'2',changeSeq:'5'},second={...first,after:slotId};
+        const requests=[];let onChanged,changed=false;
+        const remove=mountSharedCatalogScreen(container,{
+          onSharedCatalogChanged:listener=>{onChanged=listener;return()=>{}},
+          loadSharedChanges:async()=>({epoch:'2',changeSeq:changed?'6':'5',reset:false,nodes:[]}),
+          loadSharedCatalogPage:async request=>{
+            requests.push(request);
+            const page=request.after===first.after?2:request.after===second.after?3:1;
+            return {epoch:'2',changeSeq:changed?'6':'5',nodes:[{name:'Folder '+page,kind:0}],next:page===1?first:page===2?second:null};
+          },
+        },()=>{throw Error('catalog pagination failed')});
+        const button=text=>[...container.querySelectorAll('button')].find(element=>element.textContent===text);
+        const focusPage=()=>document.activeElement===container.querySelector('ul');
+        await tick();
+        const previous=button('Previous page'),next=button('Next page');
+        check(previous?.hidden&&!next.hidden&&container.textContent.includes('Folder 1')&&container.textContent.includes('Page 1. 1 item on this page.'),'missing first-page controls');
+        next.focus();next.click();await tick();
+        check(!previous.hidden&&!next.hidden&&focusPage()&&container.textContent.includes('Folder 2'),'missing second page or keyboard focus');
+        next.click();await tick();
+        check(!previous.hidden&&next.hidden&&container.textContent.includes('Folder 3'),'missing last-page controls');
+        previous.focus();previous.click();await tick();
+        check(!previous.hidden&&!next.hidden&&focusPage()&&container.textContent.includes('Folder 2'),'could not return to the previous authorized catalog page');
+        check(requests.slice(1).every(request=>request.epoch==='2'&&request.changeSeq==='5')&&requests[3].after===first.after,'previous page lost its original snapshot');
+        previous.click();await tick();
+        check(previous.hidden&&!next.hidden&&requests.at(-1).after===''&&container.textContent.includes('Folder 1'),'could not return to the first page');
+        next.click();await tick();
+        changed=true;onChanged(); for(let i=0;i<20&&!previous.hidden;i++)await tick();
+        check(previous.hidden&&container.textContent.includes('Folder 1'),'catalog change retained stale pagination history');
+        remove();container.remove();
       }
       {
         const container=document.createElement('section');document.body.append(container);let calls=0;
@@ -689,7 +730,7 @@ test('shared input and startup screens consume factors and keep admission separa
         if(mode.startsWith('late')){await tick();remove();if(mode==='late-success')resolvePage({nodes:[node],next:null});else rejectPage(Error('private'));await tick();check(!container.textContent&&failed===0,'late page republished');}
         else if(mode==='error'){await tick();check(failed===1&&!container.textContent,'failed page retained');}
         else if(mode==='dispose-loaded'){await tick();const list=container.querySelector('ul');check(list.textContent.includes('<img'),'loaded fixture');remove();check(!list.textContent&&!container.textContent,'detached metadata retained');}
-        else {const controls=container.querySelectorAll('button');controls[0].onclick();await tick();check(calls===1,'duplicate load');check(container.textContent.includes('<img src=x>')&&!container.querySelector('img')&&!container.querySelector('script'),'metadata executed');check(container.textContent.includes('0')&&container.textContent.includes('Folder'),'display fields');const firstRow=container.querySelector('ul');controls[1].click();await tick();check(container.textContent.includes('second')&&!container.textContent.includes('<img'),'page not replaced');check(controls[1].hidden,'final next visible');controls[1].onclick();check(calls===2,'null cursor request');controls[0].click();await tick();check(container.textContent.includes('No visible items.'),'empty refresh');remove();controls[0].onclick();check(calls===3&&!container.textContent&&!firstRow.textContent,'disposed request');}
+        else {const refresh=container.querySelector('[aria-label="Refresh catalog"]');const next=[...container.querySelectorAll('button')].find(b=>b.textContent==='Next page');refresh.onclick();await tick();check(calls===1,'duplicate load');check(container.textContent.includes('<img src=x>')&&!container.querySelector('img')&&!container.querySelector('script'),'metadata executed');check(container.textContent.includes('0')&&container.textContent.includes('Folder'),'display fields');const firstRow=container.querySelector('ul');next.click();await tick();check(container.textContent.includes('second')&&!container.textContent.includes('<img'),'page not replaced');check(next.hidden,'final next visible');next.onclick();check(calls===2,'null cursor request');refresh.click();await tick();check(container.textContent.includes('No visible items.'),'empty refresh');remove();refresh.onclick();check(calls===3&&!container.textContent&&!firstRow.textContent,'disposed request');}
         remove();container.remove();
       }
       {

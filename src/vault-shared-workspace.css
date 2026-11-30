@@ -193,6 +193,16 @@
   min-height: 0;
   display: flex;
 }
+.shared-catalog-pager:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.shared-catalog-pager [hidden] {
+  display: none;
+}
+
 .shared-catalog-actions {
   display: flex;
   align-items: center;

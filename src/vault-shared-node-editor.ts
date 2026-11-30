@@ -124,27 +124,30 @@ function mountMovePicker(
     folders = document.createElement('select');
   label.textContent = 'Destination folder';
   label.append(folders);
+  const previous = document.createElement('button');
   const next = document.createElement('button');
-  next.type = 'button';
+  previous.type = next.type = 'button';
+  previous.textContent = 'Previous page';
   next.textContent = 'Next page';
-  next.hidden = true;
-  fields.replaceChildren(label, next);
+  previous.hidden = next.hidden = true;
+  fields.replaceChildren(label, previous, next);
+  let path: readonly (SharedCatalogCursor | null)[] = [null];
   let cursor: SharedCatalogCursor | null = null;
-  let choices = new Map<string, SharedMoveParent>();
+  const choices = new Map<string, SharedMoveParent>();
   folders.onchange = () => select(choices.get(folders.value));
-  async function load() {
+  async function load(history: typeof path) {
     select(undefined);
-    folders.disabled = next.disabled = true;
+    choices.clear();
+    folders.disabled = previous.disabled = next.disabled = true;
     status.textContent = 'Loading destination folders…';
     try {
       const page = await loadPage({
-        ...(cursor ?? { after: '', epoch: '0', changeSeq: '0' }),
+        ...(history.at(-1) ?? { after: '', epoch: '0', changeSeq: '0' }),
         limit: 32,
       });
       if (!current()) return;
       if (page.epoch !== snapshot.epoch || page.changeSeq !== snapshot.changeSeq)
         throw Error('stale');
-      choices = new Map();
       folders.replaceChildren(new Option('Choose a destination', ''));
       if (node.parentId !== null) {
         folders.add(new Option('Workspace root', 'root'));
@@ -164,24 +167,29 @@ function mountMovePicker(
         folders.add(option);
         choices.set(item.id, { id: item.id, revision: item.editRevision });
       }
+      path = history;
       cursor = page.next;
+      previous.hidden = history.length === 1;
       next.hidden = !cursor;
-      next.disabled = false;
+      previous.disabled = next.disabled = false;
       folders.disabled = false;
       status.textContent = choices.size ? '' : 'No writable destinations on this page.';
       folders.focus();
     } catch {
       if (current()) {
-        next.hidden = true;
+        previous.hidden = next.hidden = true;
         status.textContent =
           'Could not load this catalog revision. Close the editor and refresh the catalog.';
       }
     }
   }
-  next.onclick = () => {
-    if (current() && cursor && !next.disabled) void load();
+  previous.onclick = () => {
+    if (current() && path.length > 1 && !previous.disabled) void load(path.slice(0, -1));
   };
-  void load();
+  next.onclick = () => {
+    if (current() && cursor && !next.disabled) void load([...path, cursor]);
+  };
+  void load(path);
 }
 
 function editControl(key: SharedEditKey, initial: SharedEditValue) {

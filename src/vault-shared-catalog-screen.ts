@@ -76,6 +76,7 @@ export function mountSharedCatalogScreen(
   };
   const list = document.createElement('ul');
   list.className = 'shared-catalog-list';
+  list.tabIndex = -1;
   list.setAttribute('aria-label', 'Shared connections and folders');
   const refresh = catalogButton('refresh', 'Refresh catalog');
   const header = document.createElement('header');
@@ -83,11 +84,23 @@ export function mountSharedCatalogScreen(
   const title = document.createElement('h2');
   title.textContent = 'Connections';
   header.append(title, refresh);
-  const next = document.createElement('button');
-  next.type = 'button';
-  next.className = 'startup-button startup-button-secondary';
-  next.textContent = 'Next page';
-  next.hidden = true;
+  const pageButton = (label: string) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'startup-button startup-button-secondary';
+    button.textContent = label;
+    button.hidden = true;
+    return button;
+  };
+  const previous = pageButton('Previous page');
+  const next = pageButton('Next page');
+  const pager = document.createElement('nav');
+  pager.className = 'shared-catalog-pager';
+  pager.setAttribute('aria-label', 'Shared catalog pages');
+  pager.hidden = true;
+  pager.append(previous, next);
+  const firstPage = [null];
+  let history: readonly (SharedCatalogCursor | null)[] = firstPage;
   let disposed = false,
     busy = false,
     cursor: SharedCatalogCursor | null = null;
@@ -106,15 +119,21 @@ export function mountSharedCatalogScreen(
         hintPending ? 0 : 30_000,
       );
   };
-  const load = async (after: SharedCatalogCursor | null) => {
+  const setBusy = (value: boolean) => {
+    busy = value;
+    refresh.disabled = previous.disabled = next.disabled = value || disposed;
+  };
+  const load = async (
+    path: readonly (SharedCatalogCursor | null)[],
+    focusFrom?: HTMLButtonElement,
+  ) => {
     if (disposed || busy) return;
     clearTimeout(timer);
-    busy = true;
-    refresh.disabled = next.disabled = true;
+    setBusy(true);
     list.replaceChildren();
     setStatus('Loading shared catalog…');
     const request: SharedCatalogRequest = {
-      ...(after ?? { after: '', epoch: '0', changeSeq: '0' }),
+      ...(path.at(-1) ?? { after: '', epoch: '0', changeSeq: '0' }),
       limit: 32,
     };
     try {
@@ -215,7 +234,7 @@ export function mountSharedCatalogScreen(
                 sessions?.setEditorOpen?.(false);
                 if (saved && !disposed) {
                   hintPending = true;
-                  if (!busy) void load(null);
+                  if (!busy) void load(firstPage);
                 }
               },
               api.loadSharedCatalogPage,
@@ -244,29 +263,36 @@ export function mountSharedCatalogScreen(
         if (actions.childElementCount > 0) item.append(actions);
         list.append(item);
       }
+      history = path;
       cursor = page.next;
       snapshot = { epoch: page.epoch, changeSeq: page.changeSeq };
+      previous.hidden = history.length === 1;
       next.hidden = cursor === null;
+      pager.hidden = previous.hidden && next.hidden;
+      const total = page.nodes.length;
+      const count = total
+        ? `${total} ${total === 1 ? 'item' : 'items'} on this page.`
+        : 'No visible items.';
       setStatus(
-        page.nodes.length ? `${page.nodes.length} items on this page.` : 'No visible items.',
-        !!sessions && cursor === null && page.nodes.length > 0,
+        pager.hidden ? count : `Page ${history.length}. ${count}`,
+        !!sessions && pager.hidden && page.nodes.length > 0,
       );
+      const { activeElement, body } = container.ownerDocument;
+      if (focusFrom && (activeElement === focusFrom || activeElement === body)) list.focus();
     } catch {
       if (!disposed) {
         dispose();
         failed();
       }
     } finally {
-      busy = false;
-      refresh.disabled = next.disabled = disposed;
+      setBusy(false);
       schedule();
     }
   };
   const poll = async () => {
     if (disposed || busy) return;
     hintPending = false;
-    busy = true;
-    refresh.disabled = next.disabled = true;
+    setBusy(true);
     try {
       const changes = await api.loadSharedChanges(snapshot ?? { epoch: '0', changeSeq: '0' });
       if (disposed) return;
@@ -277,8 +303,8 @@ export function mountSharedCatalogScreen(
         changes.epoch !== snapshot.epoch ||
         changes.changeSeq !== snapshot.changeSeq
       ) {
-        busy = false;
-        await load(null);
+        setBusy(false);
+        await load(firstPage);
       }
     } catch {
       if (!disposed) {
@@ -286,21 +312,32 @@ export function mountSharedCatalogScreen(
         failed();
       }
     } finally {
-      busy = false;
-      refresh.disabled = next.disabled = disposed;
+      setBusy(false);
       schedule();
     }
   };
   refresh.onclick = () => {
-    void load(null);
+    void load(firstPage);
+  };
+  previous.onclick = () => {
+    if (history.length > 1)
+      void load(
+        history.slice(0, -1),
+        container.ownerDocument.activeElement === previous ? previous : undefined,
+      );
   };
   next.onclick = () => {
-    if (cursor) void load(cursor);
+    if (cursor)
+      void load(
+        [...history, cursor],
+        container.ownerDocument.activeElement === next ? next : undefined,
+      );
   };
-  container.replaceChildren(header, status, list, next);
+  container.replaceChildren(header, status, list, pager);
   function dispose() {
     disposed = true;
     closeEditor?.();
+    history = firstPage;
     cursor = null;
     snapshot = null;
     clearTimeout(timer);
@@ -309,7 +346,7 @@ export function mountSharedCatalogScreen(
     hintPending = false;
     list.replaceChildren();
     status.textContent = '';
-    refresh.disabled = next.disabled = true;
+    setBusy(false);
     container.replaceChildren();
   }
   unsubscribe = api.onSharedCatalogChanged(() => {
