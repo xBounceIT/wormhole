@@ -13,6 +13,7 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  browserHttpFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
@@ -162,11 +163,16 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
           onBeforeRequest(handler: unknown) {
             sessions.get(partition)!.requestFilter = handler;
           },
+          onCompleted(handler: unknown) {
+            sessions.get(partition)!.responseObserver = handler;
+          },
         },
       });
     return sessions.get(partition)!;
   };
+  let nextContentsId = 0;
   class Contents extends EventEmitter {
+    readonly id = ++nextContentsId;
     url = '';
     title = '';
     destroyed = false;
@@ -356,6 +362,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
+    browserHttpFailure,
     webBrowserFaviconUrlLimit,
     AbortController,
     clipboard: { writeText: (text: string) => copiedLinks.push(text) },
@@ -733,6 +740,11 @@ test('browser favicons use the owning session, reject route escapes and cancel s
   icon(['https://router.internal/old.png']);
   await h.command('navigate', { url: 'https://router.internal/new-page' });
   assert.equal(requests.at(-1).signal.aborted, true);
+  finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  await settle();
+  assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
+  icon(['https://router.internal/before-lock.png']);
+  h.authSession.authorizationEpoch += 2; // A lock and unlock do not grant old requests new access.
   finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
   await settle();
   assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);

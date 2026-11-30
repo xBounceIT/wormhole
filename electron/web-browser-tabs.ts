@@ -1,5 +1,25 @@
 import type { ClientRequest } from 'electron';
 
+export function browserHttpFailure(
+  status: number,
+  method: string,
+  address: string,
+  resource: 'document' | 'subresource' | 'favicon',
+) {
+  if (!Number.isInteger(status) || status < 400 || status > 599) return;
+  const url = URL.parse(address);
+  if (!url || !['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return;
+  // Paths, queries, fragments and credentials can contain secrets. Keep only the origin.
+  return {
+    status,
+    method: /^(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|CONNECT|TRACE)$/.test(method)
+      ? method
+      : 'OTHER',
+    origin: url.origin.slice(0, 256),
+    resource,
+  };
+}
+
 export const webBrowserTabLimit = 32;
 export const webBrowserUrlLimit = 8192;
 export const webBrowserFaviconByteLimit = 65_536;
