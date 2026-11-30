@@ -7,12 +7,14 @@ export type TreeTooltipRequest = {
   text: string;
   anchor: { x: number; y: number; width: number; height: number };
   width: number;
+  placement?: 'session-tab';
 };
 
 type TreeTooltipRecord = {
   window: BrowserWindow;
   ready: Promise<void>;
   revision: number;
+  placement?: 'tree' | 'session-tab';
   detach: () => void;
 };
 
@@ -30,8 +32,26 @@ const tooltipHtml = `<!doctype html>
   body::before { position: absolute; z-index: 1; top: 50%; left: 1px; width: 10px; height: 10px; content: ''; transform: translateY(-50%) rotate(45deg); border-radius: 2px; background: var(--tooltip-background); }
   .tooltip { position: relative; width: calc(100% - 5px); overflow: hidden; padding: 6px 12px; border-radius: 6px; background: var(--tooltip-background); color: var(--tooltip-foreground); white-space: nowrap; text-overflow: ellipsis; }
   #tooltip-text { position: relative; z-index: 2; }
+  .session-tab body { display: block; padding: 6px 0 0; }
+  .session-tab .tooltip {
+    width: var(--tab-tooltip-width);
+    max-height: 140px;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  .session-tab body::before {
+    top: 2px;
+    left: var(--tab-tooltip-arrow);
+    transform: translateX(-50%) rotate(45deg);
+  }
+  .session-tab.tab-above body { padding-top: 0; }
+  .session-tab.tab-above body::before { top: auto; bottom: 2px; }
 </style>
 <div class="tooltip"><span id="tooltip-text"></span></div>`;
+
+function fitOffset(offset: number, available: number): number {
+  return Math.min(Math.max(0, Math.round(offset)), Math.max(0, available));
+}
 
 export class TreeTooltipManager {
   private readonly records = new Map<number, TreeTooltipRecord>();
@@ -68,6 +88,8 @@ export class TreeTooltipManager {
     if (owner.isDestroyed()) return;
     const record = this.getOrCreate(owner);
     const revision = ++record.revision;
+    const tab = request.placement === 'session-tab';
+    record.placement = tab ? 'session-tab' : 'tree';
     const isCurrent = () =>
       this.records.get(owner.id) === record &&
       record.revision === revision &&
@@ -76,22 +98,41 @@ export class TreeTooltipManager {
     void record.ready
       .then(async () => {
         if (!isCurrent()) return;
-        await record.window.webContents.executeJavaScript(
-          `${this.colorSchemeScript(owner)} document.getElementById('tooltip-text').textContent = ${JSON.stringify(request.text)}`,
+        const content = owner.getContentBounds();
+        const width = Math.min(Math.round(request.width), content.width);
+        const { anchor } = request;
+        const center = anchor.x + anchor.width / 2;
+        const x = fitOffset(
+          tab ? center - width / 2 : anchor.x + anchor.width,
+          content.width - width,
         );
+        const bubbleHeight: unknown = await record.window.webContents.executeJavaScript(`
+          ${this.colorSchemeScript(owner)}
+          document.documentElement.classList.toggle('session-tab', ${tab});
+          document.documentElement.style.setProperty('--tab-tooltip-width', '${width}px');
+          document.getElementById('tooltip-text').textContent = ${JSON.stringify(request.text)};
+          document.querySelector('.tooltip').getBoundingClientRect().height;
+        `);
         if (!isCurrent() || !owner.isVisible() || owner.isMinimized()) return;
 
-        const content = owner.getContentBounds();
-        const width = Math.round(request.width);
-        const height = tooltipWindowHeight;
-        const x = Math.min(
-          Math.max(0, Math.round(request.anchor.x + request.anchor.width)),
-          Math.max(0, content.width - width),
-        );
-        const y = Math.min(
-          Math.max(0, Math.round(request.anchor.y + (request.anchor.height - height) / 2)),
-          Math.max(0, content.height - height),
-        );
+        let height = tooltipWindowHeight;
+        let y = anchor.y + (anchor.height - height) / 2;
+        if (tab && typeof bubbleHeight === 'number' && Number.isFinite(bubbleHeight)) {
+          height = Math.min(
+            content.height,
+            Math.max(tooltipWindowHeight, Math.ceil(bubbleHeight) + 6),
+          );
+          const below = anchor.y + anchor.height + 4;
+          const above = below + height > content.height && anchor.y >= height + 4;
+          y = above ? anchor.y - height - 4 : below;
+          const arrow = Math.min(Math.max(10, center - x), width - 10);
+          await record.window.webContents.executeJavaScript(`
+            document.documentElement.classList.toggle('tab-above', ${above});
+            document.documentElement.style.setProperty('--tab-tooltip-arrow', '${arrow}px');
+          `);
+          if (!isCurrent() || !owner.isVisible() || owner.isMinimized()) return;
+        }
+        y = fitOffset(y, content.height - height);
 
         // RDP is an owned top-level HWND. Raise this native sibling above it;
         // re-raising a Chromium view cannot change the native stacking order.
@@ -104,9 +145,10 @@ export class TreeTooltipManager {
       });
   }
 
-  hide(owner: BrowserWindow): void {
+  hide(owner: BrowserWindow, placement?: 'tree' | 'session-tab'): void {
     const record = this.records.get(owner.id);
-    if (!record) return;
+    if (!record || (placement && placement !== record.placement)) return;
+    record.placement = undefined;
     record.revision += 1;
     if (!record.window.isDestroyed()) record.window.hide();
   }

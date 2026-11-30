@@ -1531,6 +1531,7 @@ function isTreeTooltipRequest(value: unknown): value is TreeTooltipRequest {
   const anchor = value.anchor;
   return (
     value.text.length > 0 &&
+    (value.placement === undefined || value.placement === 'session-tab') &&
     typeof value.width === 'number' &&
     Number.isFinite(value.width) &&
     value.width >= 48 &&
@@ -10526,10 +10527,11 @@ function registerIpcHandlers(
     if (!ownerWindow || ownerWindow.isDestroyed()) return;
     treeTooltips.show(ownerWindow, request);
   });
-  ipcMain.handle('tree-tooltip:hide', (event) => {
+  ipcMain.handle('tree-tooltip:hide', (event, placement: unknown) => {
+    if (placement !== undefined && placement !== 'session-tab') return;
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     if (!ownerWindow || ownerWindow.isDestroyed()) return;
-    treeTooltips.hide(ownerWindow);
+    treeTooltips.hide(ownerWindow, placement ?? 'tree');
   });
   ipcMain.handle('web:open', async (event, request: unknown) => {
     requireNativeResourcesRunning();
