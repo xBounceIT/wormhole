@@ -571,7 +571,7 @@ async function run(setZoomFactor: (zoom: number) => void) {
   assert.equal(mounted.querySelector('[data-connection-transition]'), null);
   const componentRuntime = sshTerminal('component');
   assert.ok(mounted.querySelector('.xterm'));
-  const assertTerminalFitsPane = () => {
+  const assertTerminalFitsPane = (topLeftRadius: string) => {
     const canvas = mounted.querySelector('[data-session-canvas]')!.getBoundingClientRect();
     const tabStrip = mounted.querySelector('[role="tablist"]')!;
     const tabs = tabStrip.getBoundingClientRect();
@@ -579,7 +579,10 @@ async function run(setZoomFactor: (zoom: number) => void) {
     const host = surface.firstElementChild!;
     const terminal = host.getBoundingClientRect();
     const surfaceFrame = getComputedStyle(surface.parentElement!);
-    assert.equal(surfaceFrame.borderRadius, '12px');
+    assert.equal(surfaceFrame.borderTopLeftRadius, topLeftRadius);
+    assert.equal(surfaceFrame.borderTopRightRadius, '0px');
+    assert.equal(surfaceFrame.borderBottomRightRadius, '0px');
+    assert.equal(surfaceFrame.borderBottomLeftRadius, '0px');
     assert.equal(surfaceFrame.overflow, 'hidden');
     assert.deepEqual(
       [terminal.left, terminal.top, terminal.right, terminal.bottom],
@@ -614,10 +617,10 @@ async function run(setZoomFactor: (zoom: number) => void) {
     ];
     assert.ok(
       insets.every((inset) => inset >= 3.5),
-      `SSH cells must clear all four rounded corners at DPR ${devicePixelRatio}, got insets ${insets} for ${componentRuntime.terminal.rows} rows`,
+      `SSH cells must retain comfortable padding at DPR ${devicePixelRatio}, got insets ${insets} for ${componentRuntime.terminal.rows} rows`,
     );
   };
-  assertTerminalFitsPane();
+  assertTerminalFitsPane('12px');
   paneRect = { ...paneRect, x: 50, y: 50, width: 50, height: 50 };
   await render();
   try {
@@ -626,7 +629,7 @@ async function run(setZoomFactor: (zoom: number) => void) {
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       );
-      assertTerminalFitsPane();
+      assertTerminalFitsPane('0px');
     }
   } finally {
     setZoomFactor(1);
