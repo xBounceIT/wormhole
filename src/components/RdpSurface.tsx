@@ -57,6 +57,7 @@ export function RdpSurface({
             port={port}
             protocol="RDP"
             status={waitingForFrame ? 'Waiting for the remote desktop…' : 'Connecting to RDP…'}
+            waitingForDesktop={waitingForFrame}
             tunnelProgress={waitingForFrame ? undefined : tunnelProgress}
           />
         ) : null

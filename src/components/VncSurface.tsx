@@ -575,6 +575,7 @@ export function VncSurface({
               status === 'connected' ? 'Waiting for the remote desktop…' : 'Connecting to VNC…'
             }
             tunnelProgress={status === 'connecting' ? tunnelProgress : undefined}
+            waitingForDesktop={status === 'connected'}
           />
         ) : null
       }
