@@ -17,13 +17,18 @@ func main() {
 			fixtureUpgrade(w, r)
 			return
 		}
+		if r.URL.Path == "/brand.svg" || r.URL.Path == "/dashboard-icon.svg" {
+			w.Header().Set("Content-Type", "image/svg+xml")
+			fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="green"/></svg>`)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
 		if r.URL.Path == "/console" {
 			fmt.Fprint(w, "<title>Console connecting</title><script>const socket = new WebSocket('wss://' + location.host + '/console/socket'); socket.onmessage = ({ data }) => { document.title = data; }; socket.onerror = () => { document.title = 'Console upgrade failed'; };</script>")
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: "fixture", Value: "console-session", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/"})
-		fmt.Fprint(w, "<title>HTTPS appliance</title>")
+		fmt.Fprint(w, `<title>HTTPS appliance</title><link rel="icon" href="/dashboard-icon.svg"><img id="brand" src="/brand.svg" alt="Demo brand">`)
 	}))
 	defer server.Close()
 	fmt.Println(server.URL)

@@ -12,9 +12,42 @@ import {
   isWebBrowserFavicon,
   readWebBrowserFavicon,
   fetchWebBrowserFavicon,
+  browserHttpFailure,
   webBrowserFaviconByteLimit,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
+
+test('HTTP diagnostics record only bounded 4xx and 5xx status and safe request metadata', () => {
+  const url =
+    'https://fixture-secret:fixture-secret@appliance.example.test:8443/fixture-secret?key=fixture-secret#fixture-secret';
+  for (const status of [399, 400.5, 600, 0, NaN]) {
+    assert.equal(browserHttpFailure(status, 'GET', url, 'document'), undefined);
+  }
+  for (const status of [400, 499, 500, 599]) {
+    assert.deepEqual(browserHttpFailure(status, 'POST', url, 'document'), {
+      status,
+      method: 'POST',
+      origin: 'https://appliance.example.test:8443',
+      resource: 'document',
+    });
+  }
+  assert.deepEqual(browserHttpFailure(503, 'fixture-secret', url, 'favicon'), {
+    status: 503,
+    method: 'OTHER',
+    origin: 'https://appliance.example.test:8443',
+    resource: 'favicon',
+  });
+  assert.equal(
+    browserHttpFailure(500, 'GET', 'data:text/plain,fixture-secret', 'subresource'),
+    undefined,
+  );
+  assert.equal(browserHttpFailure(500, 'GET', 'not a URL', 'subresource'), undefined);
+  assert.equal(
+    browserHttpFailure(500, 'GET', `https://${'x'.repeat(400)}.test/`, 'subresource')?.origin
+      .length,
+    256,
+  );
+});
 
 test('browser snapshots show tunnel metadata only for the VPN route', () => {
   const tabs = new WebBrowserTabs<number>();

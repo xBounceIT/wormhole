@@ -197,6 +197,7 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  browserHttpFailure,
   webBrowserFaviconUrlLimit,
   resolveWebBrowserAddress,
   webBrowserTabLimit,
@@ -4948,6 +4949,8 @@ const treeTooltips = new TreeTooltipManager((options) => new BrowserWindow(optio
 
 class WebSurfaceManager {
   private readonly surfaces = new Map<string, WebSurfaceRecord>();
+  private readonly diagnosticSessions = new WeakSet<Electron.Session>();
+  private readonly diagnosticGuests = new Map<number, WebSurfaceRecord>();
   private readonly tunnelProxy = new WebTunnelProxy();
   private readonly pendingOpenOwners = new Map<string, BrowserWindow>();
   private readonly tunnelLeases = new TunnelLeaseRegistry();
@@ -7179,6 +7182,28 @@ class WebSurfaceManager {
     }
   }
 
+  private observeBrowserHttpResponses(contents: Electron.WebContents, record: WebSurfaceRecord) {
+    const { id, session } = contents;
+    this.diagnosticGuests.set(id, record);
+    contents.once('destroyed', () => this.diagnosticGuests.delete(id));
+    if (this.diagnosticSessions.has(session)) return;
+    this.diagnosticSessions.add(session);
+    // Observe a dedicated browser partition once, without touching its request/redirect policy.
+    session.webRequest.onCompleted(({ webContentsId, statusCode, method, url, resourceType }) => {
+      const owner =
+        webContentsId === undefined ? undefined : this.diagnosticGuests.get(webContentsId);
+      if (!owner || owner.disposed || !authSession.isAccessAllowed) return;
+      const details = browserHttpFailure(
+        statusCode,
+        method,
+        url,
+        resourceType === 'mainFrame' ? 'document' : 'subresource',
+      );
+      // Persist each completed response, even when multiple independent requests fail alike.
+      if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
+    });
+  }
+
   private configureWebContents(
     sessionId: string,
     record: WebSurfaceRecord,
@@ -7187,8 +7212,9 @@ class WebSurfaceManager {
   ): void {
     view.setBorderRadius(12); // Match --workspace-canvas-radius in the renderer.
     const contents = view.webContents;
+    this.observeBrowserHttpResponses(contents, record);
     let faviconRequest: AbortController | undefined;
-    let faviconSource: string | undefined;
+    let faviconSources: string | undefined;
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     contents.on('before-input-event', (event, input) => {
       if (
@@ -7402,49 +7428,104 @@ class WebSurfaceManager {
       });
       this.sendEvent(sessionId, record, 'navigation');
     };
+    contents.on('will-prevent-unload', (event) => {
+      const epoch = authSession.authorizationEpoch;
+      const isCurrent = () =>
+        !authLockRequested &&
+        !isQuitting &&
+        isAuthorizationEpochCurrent(epoch) &&
+        !record.disposed &&
+        record.tabs.activeId === tabId &&
+        record.tabs.get(tabId) === view &&
+        !record.owner.isDestroyed() &&
+        !contents.isDestroyed() &&
+        view.getVisible();
+      let leave = false;
+      if (isCurrent() && !mcpApprovalWindowCoordinator.hasPendingApprovals) {
+        try {
+          // Chromium needs a decision before this handler returns. Only the native Leave
+          // button may override the page's unsaved-change protection.
+          leave =
+            dialog.showMessageBoxSync(record.owner, {
+              type: 'question',
+              title: 'Leave this page?',
+              message: 'Changes you made may not be saved.',
+              buttons: ['Stay', 'Leave'],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+            }) === 1;
+        } catch {
+          // If the owner is closing or no dialog can open, keep the page.
+        }
+      }
+      if (leave && isCurrent()) event.preventDefault();
+      else update({ isLoading: false });
+    });
     contents.on('did-navigate', () => {
       faviconRequest?.abort();
-      faviconSource = undefined;
+      faviconSources = undefined;
       update({ favicon: undefined });
     });
     contents.on('page-favicon-updated', (_event, favicons: string[]) => {
       if (record.disposed || record.tabs.get(tabId) !== view || !authSession.isAccessAllowed)
         return;
-      const url = favicons
-        .slice(0, 4)
-        .find(
-          (candidate) =>
-            candidate.length <= webBrowserFaviconUrlLimit &&
-            (candidate.startsWith('data:image/') || !!routeNavigation(candidate)),
-        );
-      if (!url || url === faviconSource) return;
-      faviconSource = url;
+      const candidates = [
+        ...new Set(
+          favicons
+            .slice(0, 4)
+            .filter(
+              (candidate) =>
+                candidate.length <= webBrowserFaviconUrlLimit &&
+                (candidate.startsWith('data:image/') || !!routeNavigation(candidate)),
+            ),
+        ),
+      ];
+      const sources = JSON.stringify(candidates);
+      if (!candidates.length || sources === faviconSources) return;
+      faviconSources = sources;
       faviconRequest?.abort();
       const request = new AbortController();
       faviconRequest = request;
       const pageUrl = contents.getURL();
       const timeout = setTimeout(() => request.abort(), 5_000);
       timeout.unref();
+      const client: Parameters<typeof fetchWebBrowserFavicon>[0] = {
+        fetchData: (url, signal) => contents.session.fetch(url, { signal, credentials: 'omit' }),
+        request: (url, origin) => {
+          const nativeRequest = electronNet.request({
+            url,
+            credentials: origin === 'null' ? 'omit' : 'same-origin',
+            origin: origin === 'null' ? undefined : origin,
+            session: contents.session,
+            redirect: 'follow',
+          });
+          // Native favicon requests use the partition but have no guest WebContents id.
+          nativeRequest.once('response', ({ statusCode }) => {
+            if (request.signal.aborted || record.disposed || !authSession.isAccessAllowed) return;
+            const details = browserHttpFailure(statusCode, 'GET', url, 'favicon');
+            if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
+          });
+          return nativeRequest;
+        },
+      };
       void (async () => {
-        const favicon = await fetchWebBrowserFavicon(
-          {
-            fetchData: (url, signal) =>
-              contents.session.fetch(url, { signal, credentials: 'omit' }),
-            request: (url, origin) =>
-              electronNet.request({
-                url,
-                credentials: origin === 'null' ? 'omit' : 'same-origin',
-                origin: origin === 'null' ? undefined : origin,
-                session: contents.session,
-                redirect: 'follow',
-              }),
-          },
-          pageUrl,
-          url,
-          routeNavigation,
-          request.signal,
-        );
-        if (!request.signal.aborted && contents.getURL() === pageUrl) update({ favicon });
+        for (const url of candidates) {
+          if (request.signal.aborted) return;
+          const favicon = await fetchWebBrowserFavicon(
+            client,
+            pageUrl,
+            url,
+            routeNavigation,
+            request.signal,
+          ).catch(() => undefined);
+          if (favicon) {
+            if (!request.signal.aborted && contents.getURL() === pageUrl) update({ favicon });
+            return;
+          }
+        }
+        if (!request.signal.aborted && contents.getURL() === pageUrl)
+          update({ favicon: undefined });
       })()
         .catch(() => undefined)
         .finally(() => clearTimeout(timeout));

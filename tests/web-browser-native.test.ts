@@ -13,6 +13,7 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  browserHttpFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
@@ -162,11 +163,16 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
           onBeforeRequest(handler: unknown) {
             sessions.get(partition)!.requestFilter = handler;
           },
+          onCompleted(handler: unknown) {
+            sessions.get(partition)!.responseObserver = handler;
+          },
         },
       });
     return sessions.get(partition)!;
   };
+  let nextContentsId = 0;
   class Contents extends EventEmitter {
+    readonly id = ++nextContentsId;
     url = '';
     title = '';
     destroyed = false;
@@ -356,6 +362,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
+    browserHttpFailure,
     webBrowserFaviconUrlLimit,
     AbortController,
     clipboard: { writeText: (text: string) => copiedLinks.push(text) },
