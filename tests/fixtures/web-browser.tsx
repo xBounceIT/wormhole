@@ -121,9 +121,21 @@ async function runWebBrowserTests() {
     const list = document.querySelector('[role="tablist"]')!;
     const last = [...list.querySelectorAll('[role="tab"]')].at(-1)!.parentElement!;
     const add = document.querySelector<HTMLButtonElement>('[aria-label="New tab"]')!;
-    const gap = add.getBoundingClientRect().left - last.getBoundingClientRect().right;
-    assert.ok(gap >= 0 && gap <= 8, `New tab button is ${gap}px away from the final tab`);
-    assert.ok(add.getBoundingClientRect().width >= 24, 'New tab button must remain usable');
+    const tab = last.getBoundingClientRect();
+    const control = add.getBoundingClientRect();
+    assert.ok(control.left >= tab.right - 1, 'The new-tab control must not cover the final tab');
+    assert.ok(
+      control.width >= 24 && control.right <= innerWidth,
+      'New tab must be usable in the viewport',
+    );
+    if (!add.disabled) {
+      assert.ok(
+        add.contains(
+          document.elementFromPoint(control.x + control.width / 2, control.y + control.height / 2),
+        ),
+        'The new-tab control must receive a click',
+      );
+    }
   };
   await render();
   assert.equal(document.querySelectorAll('[role="tab"]').length, 3);

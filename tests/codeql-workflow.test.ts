@@ -124,6 +124,11 @@ test('CodeQL entrypoint builds real modules from its own root without output art
   const result = spawnSync(process.execPath, ['--experimental-strip-types', script], {
     cwd: tmpdir(),
     encoding: 'utf8',
+    // The isolated fixture need not inherit VCS metadata from its temp parent.
+    env: {
+      ...process.env,
+      GOFLAGS: [process.env.GOFLAGS, '-buildvcs=false'].filter(Boolean).join(' '),
+    },
     windowsHide: true,
   });
   assert.ifError(result.error);

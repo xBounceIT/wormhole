@@ -9,6 +9,7 @@ import {
   discoverGoModules,
   discoverTypeScriptTests,
   parseGoCoverage,
+  partitionTypeScriptTests,
   runGoCoverage,
 } from '../scripts/test-coverage.ts';
 
@@ -42,6 +43,7 @@ test('coverage discovery includes nested tests and every Go module', () => {
     mkdirSync(join(root, 'tools', 'nested', 'two'), { recursive: true });
     mkdirSync(join(root, 'tools', 'vendor', 'ignored'), { recursive: true });
     writeFileSync(join(root, 'tests', 'top.test.ts'), '');
+    writeFileSync(join(root, 'tests', 'sidebar-layout.test.ts'), '');
     writeFileSync(join(root, 'tests', 'nested', 'child.test.mjs'), '');
     writeFileSync(join(root, 'tests', 'nested', 'fixture.ts'), '');
     writeFileSync(join(root, 'tools', 'one', 'go.mod'), 'module one');
@@ -50,8 +52,13 @@ test('coverage discovery includes nested tests and every Go module', () => {
 
     assert.deepEqual(discoverTypeScriptTests(root), [
       join(root, 'tests', 'nested', 'child.test.mjs'),
+      join(root, 'tests', 'sidebar-layout.test.ts'),
       join(root, 'tests', 'top.test.ts'),
     ]);
+    assert.deepEqual(partitionTypeScriptTests(root), {
+      unit: [join(root, 'tests', 'nested', 'child.test.mjs'), join(root, 'tests', 'top.test.ts')],
+      integration: [join(root, 'tests', 'sidebar-layout.test.ts')],
+    });
     assert.deepEqual(discoverGoModules(root), [
       join(root, 'tools', 'nested', 'two'),
       join(root, 'tools', 'one'),
@@ -105,6 +112,40 @@ test('Go coverage reports low percentages and propagates test failures', (contex
   }
 });
 
+test('the instrumented Go gate preserves separate vendored contracts without repeating a package', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wormhole-go-test-plan-'));
+  try {
+    const backend = join(root, 'tools', 'wormhole-backend');
+    const vendor = join(root, 'tools', 'vendor', 'go-ipsec');
+    for (const folder of [backend, vendor]) {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'go.mod'), 'module fixture');
+    }
+    const calls: Array<{ args: string[]; cwd: string }> = [];
+    runGoCoverage(root, (command, args, cwd) => {
+      assert.equal(command, 'go');
+      calls.push({ args, cwd });
+      const profile = args.find((arg) => arg.startsWith('-coverprofile='));
+      if (profile) writeFileSync(profile.slice(14), 'mode: set\nexample.go:1.1,2.2 1 1\n');
+    });
+    assert.deepEqual(
+      calls.map(({ cwd }) => cwd),
+      [backend, vendor, backend],
+    );
+    assert.deepEqual(
+      calls.slice(0, 2).map(({ args }) => args[2]),
+      ['./...', './...'],
+    );
+    assert.deepEqual(calls[2]?.args.slice(2), [
+      'github.com/cloudsoda/go-smb2',
+      '-run',
+      'TestWormhole',
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the coverage command reports low TypeScript and Go coverage without failing', () => {
   const root = mkdtempSync(join(tmpdir(), 'wormhole-coverage-smoke-'));
   try {
@@ -133,6 +174,15 @@ import test from 'node:test';
 import { pick } from '../src/pick.ts';
 test('pick', () => assert.equal(pick(1), 1));
 `,
+    );
+    writeFileSync(
+      join(root, 'tests', 'sidebar-layout.test.ts'),
+      `import assert from 'node:assert/strict';
+import test from 'node:test';
+test('unprofiled platform fixture runs once', () => {
+assert.ok(!process.execArgv.includes('--experimental-test-coverage'));
+assert.ok(!process.env.NODE_V8_COVERAGE);
+});`,
     );
     writeFileSync(join(modulePath, 'go.mod'), 'module example.test/coverage\n\ngo 1.23.0\n');
     writeFileSync(
@@ -164,11 +214,7 @@ func TestPick(t *testing.T) {
 `,
     );
     const script = new URL('../scripts/test-coverage.ts', import.meta.url).href;
-    const {
-      NODE_TEST_CONTEXT: _parentTestContext,
-      NODE_V8_COVERAGE: _parentCoverage,
-      ...env
-    } = process.env;
+    const { NODE_TEST_CONTEXT: _parentTestContext, ...env } = process.env;
     const report = execFileSync(
       process.execPath,
       [
@@ -177,11 +223,18 @@ func TestPick(t *testing.T) {
         '--eval',
         `import { main } from ${JSON.stringify(script)}; main(process.cwd());`,
       ],
-      { cwd: root, env, encoding: 'utf8', timeout: 60_000, windowsHide: true },
+      {
+        cwd: root,
+        env: { ...env, NODE_V8_COVERAGE: '' },
+        encoding: 'utf8',
+        timeout: 60_000,
+        windowsHide: true,
+      },
     );
     const typeScriptLines = /^.*all files\s+\|\s+([\d.]+)\s+\|/m.exec(report)?.[1];
     assert.ok(typeScriptLines && Number(typeScriptLines) < 80, report);
     assert.match(report, /aggregate: 40\.00% \(2\/5\)/);
+    assert.equal(report.match(/unprofiled platform fixture runs once/g)?.length, 1, report);
   } finally {
     assert.equal(resolve(root, '..'), resolve(tmpdir()));
     rmSync(root, { recursive: true, force: true });

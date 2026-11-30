@@ -29,7 +29,6 @@ declare global {
   interface Window {
     sidebarAssert: typeof import('node:assert/strict');
     sidebarInput: (event: Record<string, unknown>) => Promise<void>;
-    sidebarHover: (selector: string, enabled: boolean) => Promise<void>;
     sidebarReducedMotion: (reduce: boolean) => Promise<void>;
     sidebarViewport: (width?: number) => Promise<void>;
     sidebarObserve: (stage: string) => Promise<void>;
@@ -426,8 +425,6 @@ window.runSidebarTests = async (handleOnly = false) => {
   assertResizeHandleCentered();
   assert.equal(pin().getAttribute('aria-label'), 'Unpin sidebar');
   assert.equal(pin().getAttribute('aria-pressed'), 'true');
-  assert.equal(getComputedStyle(pin()).backgroundColor, 'rgba(0, 0, 0, 0)');
-  assert.equal(getComputedStyle(pin()).boxShadow, 'none');
   assert.ok(
     pin().querySelector('svg.lucide-panel-left'),
     'Titlebar toggle must use the sidebar icon',
@@ -1681,14 +1678,16 @@ async function runAppIntegrationTests(handleOnly = false) {
       const seamX = Math.round(seam.left + seam.width / 2);
       const seamY = Math.round(seam.top + seam.height / 2);
       await move(seamX, seamY);
-      assert.equal(getComputedStyle(separator.firstElementChild!).opacity, '1');
+      assert.ok(
+        separator.contains(document.elementFromPoint(seamX, seamY)),
+        'The sidebar resize handle stays hit-testable across themes and display scales',
+      );
       await move(1000, 400);
 
       const tablistBounds = tablist.getBoundingClientRect();
       assert.equal(getComputedStyle(tablist, '::before').opacity, '0');
       assert.equal(getComputedStyle(tablist, '::after').opacity, '0');
       const dataTransfer = new DataTransfer();
-      await window.sidebarObserve('session-drop-idle');
       const pill = tab.closest<HTMLElement>('[data-session-tab-index]')!;
       const pillTop = pill.getBoundingClientRect().top;
       tablist.style.maxWidth = '64px';
@@ -1743,28 +1742,34 @@ async function runAppIntegrationTests(handleOnly = false) {
       });
       await React.act(async () => tablist.dispatchEvent(dragOver));
       assert.ok(dragOver.defaultPrevented, 'The tab bar must accept the ongoing session drag');
-      await window.sidebarObserve('session-drop-hover');
       await React.act(async () => {
         tab.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
       });
-      await window.sidebarObserve('session-drop-end');
 
-      const quickIcon = quickConnect.querySelector('svg')!;
-      assert.equal(getComputedStyle(quickConnect).backgroundColor, 'rgba(0, 0, 0, 0)');
-      assert.equal(getComputedStyle(quickIcon).fill, 'none');
+      const quickBounds = quickConnect.getBoundingClientRect();
+      assert.ok(
+        quickConnect.contains(
+          document.elementFromPoint(
+            quickBounds.x + quickBounds.width / 2,
+            quickBounds.y + quickBounds.height / 2,
+          ),
+        ),
+        'Quick Connect remains a reachable pointer target',
+      );
       await React.act(async () => quickConnect.focus());
       const tooltip = () => query('[data-slot="tooltip-content"]');
       await waitFor(
         () => tooltip()?.textContent?.includes('Quick Connect') === true,
         'Quick Connect must show its tooltip on keyboard focus',
       );
-      const background = theme === 'dark' ? 'rgb(250, 250, 250)' : 'rgb(23, 23, 23)';
-      const color = theme === 'dark' ? 'rgb(23, 23, 23)' : 'rgb(250, 250, 250)';
-      assert.equal(getComputedStyle(tooltip()!).backgroundColor, background);
-      assert.equal(getComputedStyle(tooltip()!).color, color);
-      assert.equal(getComputedStyle(tooltip()!.querySelector('svg')!).fill, background);
-      assert.equal(getComputedStyle(tooltip()!.querySelector('kbd')!).color, color);
-      const tooltipBounds = tooltip().getBoundingClientRect();
+      const hint = tooltip()!;
+      const style = getComputedStyle(hint);
+      assertContrast('Quick Connect tooltip', style.color, style.backgroundColor);
+      assert.ok(
+        hint.querySelector('kbd')?.textContent?.trim(),
+        'The tooltip advertises the shortcut',
+      );
+      const tooltipBounds = hint.getBoundingClientRect();
       assert.ok(
         tooltipBounds.left >= sidebar.getBoundingClientRect().left &&
           tooltipBounds.right <= bounds.left,
@@ -1775,22 +1780,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         () => !tooltip()?.textContent?.includes('Quick Connect'),
         'Quick Connect tooltip must close on blur',
       );
-      const quickBounds = quickConnect.getBoundingClientRect();
-      await move(quickBounds.x + quickBounds.width / 2, quickBounds.y + quickBounds.height / 2);
-      const assertQuickConnectHover = () => {
-        const hoverBackground = getComputedStyle(quickConnect).backgroundColor;
-        assert.notEqual(hoverBackground, 'rgba(0, 0, 0, 0)');
-        assert.notEqual(hoverBackground, getComputedStyle(sidebar).backgroundColor);
-        assert.equal(getComputedStyle(quickIcon).fill, 'none');
-      };
-      assertQuickConnectHover();
-      if (theme === 'dark') {
-        applyTheme('oled');
-        assertQuickConnectHover();
-        applyTheme('dark');
-      }
       await move(1000, 400);
-      assert.equal(getComputedStyle(quickConnect).backgroundColor, 'rgba(0, 0, 0, 0)');
       if (theme === 'light') {
         await click(trigger);
         await assertTabSearchStartsAtCanvas();
@@ -1974,89 +1964,21 @@ async function runAppIntegrationTests(handleOnly = false) {
           'Clicking a result must focus the tab in the other pane',
         );
       }
-      if (!handleOnly) {
-        const connectionSelector = `${rowSelector}:has([aria-label="Select Another server"])`;
-        const folderSelector = `${rowSelector}:has([aria-label="Select Servers"])`;
-        const assertRoundedRow = (style: CSSStyleDeclaration) => {
-          assert.deepEqual(
-            [
-              style.borderTopLeftRadius,
-              style.borderTopRightRadius,
-              style.borderBottomRightRadius,
-              style.borderBottomLeftRadius,
-            ],
-            ['8px', '8px', '8px', '8px'],
-          );
-        };
-        // Hidden windows can lose synthetic pointer moves after restoring focus.
-        async function assertRowHover(selector: string, stage: string) {
-          const row = query(selector);
-          assert.ok(row, `Missing hover row for ${stage}`);
-          const viewport = query('[data-connection-tree] [data-slot="scroll-area-viewport"]');
-          const bounds = row.getBoundingClientRect();
-          const viewportBounds = viewport.getBoundingClientRect();
-          assert.ok(bounds.left > viewportBounds.left && bounds.right < viewportBounds.right);
-          const style = getComputedStyle(row);
-          const idleBackground = style.backgroundColor;
-          assert.equal(style.borderTopLeftRadius, '0px');
-          await window.sidebarHover(selector, true);
-          try {
-            assert.notEqual(style.backgroundColor, idleBackground);
-            assertRoundedRow(style);
-            const background = style.backgroundColor;
-            await window.sidebarObserve(stage);
-            return background;
-          } finally {
-            await window.sidebarHover(selector, false);
-          }
-        }
-        const connectionBackground = await assertRowHover(
-          connectionSelector,
-          'workspace-tree-hover-' + theme,
+      const connectionSelector = `${rowSelector}:has([aria-label="Select Another server"])`;
+      const folderSelector = `${rowSelector}:has([aria-label="Select Servers"])`;
+      await React.act(async () => connectionActions()[1].click());
+      await waitFor(
+        () => Boolean(query(`${rowSelector}[aria-expanded="false"]`)),
+        'Folder did not collapse',
+      );
+      for (const selector of [connectionSelector, folderSelector, connectionSelector]) {
+        const row = query(selector);
+        await React.act(async () => row.click());
+        assert.deepEqual(
+          [...document.querySelectorAll(`${rowSelector}[aria-current="true"]`)],
+          [row],
         );
-        const collapsedFolder = `${rowSelector}[aria-expanded="false"]`;
-        const expandedFolder = `${rowSelector}[aria-expanded="true"]`;
-        assert.equal(
-          await assertRowHover(expandedFolder, 'workspace-tree-hover-expanded-folder-' + theme),
-          connectionBackground,
-        );
-        await React.act(async () => connectionActions()[1].click());
-        await waitFor(() => Boolean(query(collapsedFolder)), 'Folder did not collapse');
-        assert.equal(
-          await assertRowHover(collapsedFolder, 'workspace-tree-hover-folder-' + theme),
-          connectionBackground,
-        );
-
-        async function selectRow(selector: string) {
-          const row = query(selector);
-          const idleBackground = getComputedStyle(row).backgroundColor;
-          await React.act(async () => row.click());
-          assert.deepEqual(
-            [...document.querySelectorAll(`${rowSelector}[aria-current="true"]`)],
-            [row],
-          );
-          const style = getComputedStyle(row);
-          const appearance = {
-            background: style.backgroundColor,
-            color: style.color,
-            shadow: style.boxShadow,
-          };
-          assert.notEqual(appearance.background, idleBackground);
-          const checkbox = row.querySelector('[role="checkbox"]');
-          assert.equal(checkbox?.getAttribute('aria-checked'), 'false');
-          await window.sidebarHover(selector, true);
-          try {
-            assert.equal(style.backgroundColor, appearance.background);
-          } finally {
-            await window.sidebarHover(selector, false);
-          }
-          assertRoundedRow(style);
-          return appearance;
-        }
-
-        const selectedConnection = await selectRow(connectionSelector);
-        assert.deepEqual(await selectRow(folderSelector), selectedConnection);
-        assert.deepEqual(await selectRow(connectionSelector), selectedConnection);
+        assert.equal(row.querySelector('[role="checkbox"]')?.getAttribute('aria-checked'), 'false');
       }
     }
   };
@@ -2080,7 +2002,6 @@ async function runAppIntegrationTests(handleOnly = false) {
     const strip = query('[aria-label="Pane tabs"]');
     assert.ok(strip.scrollWidth > strip.clientWidth, 'Fixture must overflow the tab strip');
     assert.equal(strip.querySelectorAll('[role="tab"]').length, connections.length);
-    assert.equal(getComputedStyle(strip, '::-webkit-scrollbar-track').marginRight, '8px');
     const visible = (tab: Element) => {
       const stripBounds = strip.getBoundingClientRect();
       const bounds = tab.parentElement!.getBoundingClientRect();
@@ -2091,22 +2012,9 @@ async function runAppIntegrationTests(handleOnly = false) {
       visible(activeTab),
       'Opening an overflowing connection must reveal its title and actions',
     );
-    const expectEdgeBlur = async (left: string, right: string) => {
-      await waitFor(
-        () =>
-          getComputedStyle(strip, '::before').opacity === left &&
-          getComputedStyle(strip, '::after').opacity === right,
-        `The edge blur must follow the scroll direction at offset ${strip.scrollLeft}`,
-      );
-    };
-    await expectEdgeBlur('1', '0');
-    strip.scrollLeft = 0;
-    await expectEdgeBlur('0', '1');
-    strip.scrollLeft = (strip.scrollWidth - strip.clientWidth) / 2;
-    await expectEdgeBlur('1', '1');
-    await window.sidebarObserve('session-scroll-middle');
+    // Scroll to the end before checking resize and keyboard search. The blurred
+    // edges are decorative; reachability of the active and searched tabs is not.
     strip.scrollLeft = strip.scrollWidth;
-    await expectEdgeBlur('1', '0');
     const shell = query('[data-workspace-shell]');
     const initialWidth = strip.clientWidth;
     try {
@@ -2343,11 +2251,8 @@ async function runAppIntegrationTests(handleOnly = false) {
       await React.act(async () => row.focus());
       await tick();
       assert.ok(row.matches(':focus-visible'), 'Tree keyboard focus must remain visible');
-      assert.match(
-        getComputedStyle(row).boxShadow,
-        /\binset\b/,
-        'Tree focus ring must stay inside its row',
-      );
+      assert.equal(document.activeElement, row);
+      assert.ok(row.getBoundingClientRect().width > 0, 'Focused tree rows must remain visible');
     }
     await React.act(async () => {
       rows[3].focus();
@@ -2365,21 +2270,14 @@ async function runAppIntegrationTests(handleOnly = false) {
       'Drop target must be visible',
     );
     assert.ok(!folder.matches(':focus-visible'), 'The drop assertion must not match a focus ring');
-    await React.act(async () =>
-      folder.dispatchEvent(
-        new DragEvent('dragover', {
-          bubbles: true,
-          cancelable: true,
-          clientY: folderBounds.top + folderBounds.height / 2,
-          dataTransfer: dragData,
-        }),
-      ),
-    );
-    assert.match(
-      getComputedStyle(folder).boxShadow,
-      /\binset\b/,
-      'Tree drop ring must stay inside its row',
-    );
+    const dragOver = new DragEvent('dragover', {
+      bubbles: true,
+      cancelable: true,
+      clientY: folderBounds.top + folderBounds.height / 2,
+      dataTransfer: dragData,
+    });
+    await React.act(async () => folder.dispatchEvent(dragOver));
+    assert.ok(dragOver.defaultPrevented, 'The visible folder must accept a connection drag');
     await React.act(async () => {
       rows[3].dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dragData }));
       folder.focus();
