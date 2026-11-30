@@ -62,6 +62,7 @@ export function ConnectionLoading({
   port,
   parameters,
   status,
+  waitingForDesktop = false,
   tunnelProgress,
 }: {
   name?: string;
@@ -71,12 +72,19 @@ export function ConnectionLoading({
   port?: number;
   parameters?: string;
   status: string;
+  waitingForDesktop?: boolean;
   tunnelProgress?: TunnelProgress | null;
 }) {
   const heading = name?.trim() || destination || `${protocol} connection`;
   const target = destination || (inheritedTarget ? 'Inherited target' : undefined);
   const metadata = parameters ?? (port && port > 0 ? `Port ${port}` : undefined);
   const tunnelPhase = tunnelProgress?.phase;
+  // Change the animation only on a phase boundary, not when progress details update.
+  const activityPhase = tunnelPhase
+    ? `vpn:${tunnelPhase}`
+    : waitingForDesktop
+      ? 'desktop'
+      : 'target';
   const activity = !tunnelPhase
     ? status
     : tunnelPhase === 'ready'
@@ -86,7 +94,7 @@ export function ConnectionLoading({
         'Establishing the VPN tunnel…';
 
   return (
-    <div className="w-full max-w-sm text-center text-foreground">
+    <div className="w-full min-w-0 text-center text-foreground">
       <h3 className="text-xl leading-tight font-semibold tracking-tight wrap-anywhere">
         {heading}
       </h3>
@@ -96,20 +104,22 @@ export function ConnectionLoading({
         </p>
       ) : null}
       <p className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-        <span className="font-medium">{protocol}</span>
+        <span className="min-w-0 font-medium wrap-anywhere">{protocol}</span>
         {metadata ? (
           <>
             <span aria-hidden="true">·</span>
-            <span>{metadata}</span>
+            <span className="min-w-0 wrap-anywhere">{metadata}</span>
           </>
         ) : null}
       </p>
-      <p
-        className="mt-6 inline-flex items-start gap-2 text-left text-sm leading-5 text-muted-foreground"
-        role="status"
-      >
-        <ConnectionStatusIcon key={tunnelPhase ?? 'connecting'} phase={tunnelPhase} />
-        <span className="min-w-0 wrap-anywhere">{activity}</span>
+      <p className="mt-6 flex justify-center" role="status">
+        <span
+          key={activityPhase}
+          className="inline-flex min-w-0 max-w-full items-start gap-2 text-left text-sm leading-5 text-muted-foreground motion-safe:animate-in motion-safe:duration-150 motion-safe:ease-out motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1"
+        >
+          <ConnectionStatusIcon phase={tunnelPhase} />
+          <span className="min-w-0 wrap-anywhere">{activity}</span>
+        </span>
       </p>
     </div>
   );
