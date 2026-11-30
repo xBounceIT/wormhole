@@ -860,7 +860,10 @@ func tunnelSidecarStartupFailure(
 			}
 		case 4:
 			if tunnelSettingBool(values, "_WormholeStormshieldOptimisticCache") {
-				removeProtectedTunnelFileIfCurrent(snapshot, stormshieldCachePath(snapshot))
+				path := stormshieldCachePath(snapshot, providerCacheIdentity(4, values))
+				if path != "" {
+					removeProtectedTunnelFileIfCurrent(snapshot, path)
+				}
 				return errors.New("couldn't start the VPN tunnel: the unverified Stormshield profile cache has been cleared; reconnect with a fresh one-time code to download the current profile")
 			}
 			if tunnelSettingNumber(values, "Mode") == 0 && tunnelSettingBool(values, "UseOtp") {

@@ -11,9 +11,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDownloadStormshieldProfilePostsCredentialsAndInlinesBundle(t *testing.T) {
@@ -190,10 +192,10 @@ func TestStormshieldCacheRetainsBaseProfileForOverrideChanges(t *testing.T) {
 		id:           "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
 	}
 	base := "client\ndev tun\nproto udp\nremote sns.example.test 1194 udp\nremote sns.example.test 443 tcp\n"
-	if err := writeStormshieldCachedProfile(snapshot, "identity", strings.Repeat("a", 64), base); err != nil {
+	if err := writeStormshieldCachedProfile(snapshot, strings.Repeat("b", 64), strings.Repeat("a", 64), base); err != nil {
 		t.Fatal(err)
 	}
-	record := readStormshieldCachedProfile(snapshot, "identity")
+	record := readStormshieldCachedProfile(snapshot, strings.Repeat("b", 64))
 	if record == nil {
 		t.Fatal("fresh cache record was not readable")
 	}
@@ -304,7 +306,16 @@ func TestPrepareStormshieldOtpCachesDownloadedProfileAndUsesFreshCodeForDataPlan
 	if err == nil || !strings.Contains(err.Error(), "connect again") {
 		t.Fatalf("first OTP prepare = %v", err)
 	}
-	cacheContents, err := os.ReadFile(stormshieldCachePath(snapshot))
+	cachePath := stormshieldCachePath(snapshot, providerCacheIdentity(4, stormshieldTestSettings(t, map[string]any{
+		"Server": serverURL.Hostname(), "Port": mustTestPort(t, serverURL.Port()), "Username": "alice", "TrustServerCertificate": true,
+	})))
+	if runtime.GOOS != "windows" {
+		file, err := os.Stat(cachePath)
+		if err != nil || file.Mode().Perm()&0o077 != 0 {
+			t.Fatal("cached profile must remain private")
+		}
+	}
+	cacheContents, err := os.ReadFile(cachePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,6 +335,197 @@ func TestPrepareStormshieldOtpCachesDownloadedProfileAndUsesFreshCodeForDataPlan
 	}
 	if requests != 1 || promptIndex != 2 {
 		t.Fatalf("requests=%d prompts=%d, want 1/2", requests, promptIndex)
+	}
+}
+
+func TestStormshieldCacheV3NeverReadsUnboundLegacyProfile(t *testing.T) {
+	snapshot := tunnelConfigSnapshot{databasePath: filepath.Join(t.TempDir(), "workspace.db"), id: "11111111-2222-4333-8444-555555555557"}
+	legacy := tunnelProviderCachePath(snapshot, "electron-stormshield-cache", ".ovpncache")
+	identity := strings.Repeat("a", 64)
+	data, err := json.Marshal(stormshieldCacheRecord{
+		Version: 2, SettingsHash: identity, Profile: "client", CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := protectFile(legacy, data); err != nil {
+		t.Fatal(err)
+	}
+	if cache := readStormshieldCachedProfile(snapshot, identity); cache != nil {
+		t.Fatal("unbound legacy cache was reused")
+	}
+	clearStormshieldCachedProfiles(snapshot)
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatal("unbound legacy cache was modified during scoped cleanup")
+	}
+}
+
+func TestStormshieldCacheRejectsRecordFromAnotherWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	first := tunnelConfigSnapshot{databasePath: filepath.Join(dir, "first.db"), id: "11111111-2222-4333-8444-555555555558"}
+	second := first
+	second.databasePath = filepath.Join(dir, "second.db")
+	identity := strings.Repeat("a", 64)
+	if err := writeStormshieldCachedProfile(first, identity, "", "fixture-profile"); err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := unprotectFile(stormshieldCachePath(first, identity))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearBytes(plaintext)
+	if err := protectFile(stormshieldCachePath(second, identity), plaintext); err != nil {
+		t.Fatal(err)
+	}
+	if got := readStormshieldCachedProfile(second, identity); got != nil {
+		t.Fatal("a record bound to the first workspace was read by the second")
+	}
+}
+
+func TestStormshieldCacheIdentityTracksAccountScopeNotOneTimeSecrets(t *testing.T) {
+	config := map[string]any{"Server": "fixture.example.test", "Port": 443, "Username": "fixture-account"}
+	initial := providerCacheIdentity(4, stormshieldTestSettings(t, config))
+	for field, changed := range map[string]any{
+		"Server": "other.example.test", "Port": 444, "Username": "other", "Realm": "different",
+		"Domain": "different", "AppToken": "different", "TrustServerCertificate": true, "CaPem": "different",
+	} {
+		settings := stormshieldTestSettings(t, config)
+		settings[field], _ = json.Marshal(changed)
+		if providerCacheIdentity(4, settings) == initial {
+			t.Errorf("cache namespace ignored %s", field)
+		}
+	}
+	for _, field := range []string{"Password", "Otp", "ProfileOvpn"} {
+		config[field] = "different"
+	}
+	if providerCacheIdentity(4, stormshieldTestSettings(t, config)) != initial {
+		t.Fatal("secret or profile material changed the cache address")
+	}
+}
+
+func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
+	hash := strings.Repeat("d", 64)
+	bundles := make(map[string][]byte)
+	for _, user := range []string{"profile-a", "profile-b"} {
+		bundles[user] = testStormshieldBundle(t, map[string]string{
+			"client.ovpn": "client\ndev tun\nauth-user-pass\nremote " + user + ".example.test 443 tcp\n",
+		})
+	}
+	downloads := make(chan string, 12)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/sslvpn/hash":
+			_, _ = w.Write([]byte(hash))
+		case "/auth/config.html":
+			if r.Method != http.MethodPost || r.ParseForm() != nil {
+				http.Error(w, "invalid fixture request", http.StatusBadRequest)
+				return
+			}
+			user := r.Form.Get("user")
+			bundle, ok := bundles[user]
+			if !ok || !strings.HasPrefix(r.Form.Get("pass"), "fixture-password") {
+				http.Error(w, "invalid fixture credentials", http.StatusUnauthorized)
+				return
+			}
+			downloads <- user
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(bundle)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	portal, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalAdapters := physicalTransportAdapterIDsForTunnel
+	t.Cleanup(func() { physicalTransportAdapterIDsForTunnel = originalAdapters })
+	physicalTransportAdapterIDsForTunnel = func() ([]string, error) { return nil, nil }
+	t.Setenv("WORMHOLE_OVPNPROXY_PATH", os.Args[0])
+	t.Setenv("WORMHOLE_TUNNEL_TEST_HELPER", "stormshield-profile-cache")
+
+	const tunnelA = "11111111-2222-4333-8444-555555555555"
+	const tunnelB = "11111111-2222-4333-8444-555555555556"
+	cases := []struct {
+		name      string
+		idB       string
+		databaseB string
+	}{
+		{"two saved tunnels", tunnelB, "workspace-a.db"},
+		{"two workspaces containing the same saved ID", tunnelA, "workspace-b.db"},
+		{"same saved ID with a different effective account", tunnelA, "workspace-a.db"},
+	}
+	prompts := 0
+	prompt := func(_ context.Context, request tunnelPrompt) (string, error) {
+		if request.Title != "Stormshield one-time code" || !request.Secret {
+			t.Fatal("unexpected authentication prompt")
+		}
+		prompts++
+		return strconv.Itoa(200000 + prompts), nil
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				for len(downloads) > 0 {
+					<-downloads
+				}
+			}()
+			dir := t.TempDir()
+			snapA := tunnelConfigSnapshot{databasePath: filepath.Join(dir, "workspace-a.db"), id: tunnelA, kind: 4}
+			snapB := tunnelConfigSnapshot{databasePath: filepath.Join(dir, tc.databaseB), id: tc.idB, kind: 4}
+			start := func(base tunnelConfigSnapshot, user string, cold bool) {
+				snapshot := base // A fresh process start receives a fresh protected settings payload.
+				snapshot.prompt = prompt
+				snapshot.settings, _ = json.Marshal(map[string]any{
+					"Server": portal.Hostname(), "Port": mustTestPort(t, portal.Port()),
+					"Username": user, "Password": "fixture-password", "Mode": 0, "UseOtp": true,
+					"TrustServerCertificate": true,
+				})
+				before := prompts
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				process, err := startSingleTunnelProcess(ctx, snapshot)
+				if process != nil {
+					defer process.close()
+				}
+				if prompts != before+1 {
+					t.Fatalf("start must still ask for one fresh OTP; prompts delta = %d", prompts-before)
+				}
+				if cold {
+					if err == nil || !strings.Contains(err.Error(), "connect again with a new one-time code") {
+						t.Fatalf("cold profile did not retain the existing second-code behavior: %v", err)
+					}
+					select {
+					case requested := <-downloads:
+						if requested != user {
+							t.Fatal("portal fetched a different account")
+						}
+					default:
+						t.Fatal("profile wasn't downloaded")
+					}
+					return
+				}
+				if err != nil || process == nil {
+					t.Fatalf("warm profile did not reach its matching OpenVPN sidecar: %v", err)
+				}
+				select {
+				case <-downloads:
+					t.Fatal("warm profile was downloaded again")
+				default:
+				}
+			}
+			start(snapA, "profile-a", true)
+			start(snapA, "profile-a", false)
+			start(snapB, "profile-b", true)
+			start(snapB, "profile-b", false)
+			start(snapA, "profile-a", false)
+			if snapA.id != snapB.id || snapA.databasePath != snapB.databasePath {
+				clearStormshieldCachedProfiles(snapB)
+				start(snapA, "profile-a", false)
+				start(snapB, "profile-b", true)
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,7 +183,7 @@ CREATE TABLE TunnelConfigs (
 	if _, err := updateTunnel(databasePath, tunnelWriteRequest{ID: details.ID, Name: details.Name, Kind: 4, Settings: updated}); err != nil {
 		t.Fatal(err)
 	}
-	cachePath := stormshieldCachePath(staleSnapshot)
+	cachePath := stormshieldCachePath(staleSnapshot, strings.Repeat("a", 64))
 	if err := writePrivateFileAtomic(cachePath, []byte("current-cache")); err != nil {
 		t.Fatal(err)
 	}

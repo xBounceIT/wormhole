@@ -91,6 +91,21 @@ func init() {
 		fmt.Fprintln(os.Stdout, "READY 32123")
 		io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
+	case "stormshield-profile-cache":
+		var config struct {
+			Profile  string `json:"profile_ovpn"`
+			User     string `json:"username"`
+			Password string `json:"password"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &config) != nil ||
+			!strings.Contains(config.Profile, "remote "+config.User+".example.test 443") ||
+			!strings.HasPrefix(config.Password, "fixture-password") ||
+			len(config.Password) != len("fixture-password")+6 {
+			os.Exit(11)
+		}
+		_, _ = fmt.Fprintln(os.Stdout, "READY 32123")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	case "ready":
 		_, _ = fmt.Fprintln(os.Stdout, "READY 32123")
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -802,7 +817,7 @@ func TestElectronProviderCachesDoNotCollideWithWinUI(t *testing.T) {
 		id:           "11111111-2222-3333-8444-555555555555",
 	}
 	pairs := [][2]string{
-		{stormshieldCachePath(snapshot), winUIStormshieldCachePath(snapshot)},
+		{stormshieldCachePath(snapshot, strings.Repeat("a", 64)), winUIStormshieldCachePath(snapshot)},
 		{watchguardCachePath(snapshot), winUIWatchguardCachePath(snapshot)},
 		{azureRefreshPath(snapshot), winUIAzureRefreshPath(snapshot)},
 	}
@@ -864,7 +879,7 @@ func TestTunnelSidecarStartupFailureInvalidatesOnlyActionableProviderCaches(t *t
 	}
 
 	snapshot.kind = 4
-	stormshieldPath := stormshieldCachePath(snapshot)
+	stormshieldPath := stormshieldCachePath(snapshot, providerCacheIdentity(4, nil))
 	if err := os.MkdirAll(filepath.Dir(stormshieldPath), 0o700); err != nil {
 		t.Fatal(err)
 	}

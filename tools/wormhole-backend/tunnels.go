@@ -510,7 +510,7 @@ func deleteTunnel(databasePath string, request tunnelDeleteRequest) error {
 		deleteFileProtectionKey(secretPath)
 	}
 	snapshot := tunnelConfigSnapshot{databasePath: databasePath, id: id}
-	removeProtectedTunnelFile(stormshieldCachePath(snapshot))
+	clearStormshieldCachedProfiles(snapshot)
 	removeProtectedTunnelFile(winUIStormshieldCachePath(snapshot))
 	clearStormshieldOTPGuard(id)
 	removeProtectedTunnelFile(watchguardCachePath(snapshot))
@@ -555,7 +555,7 @@ func clearTunnelProviderCaches(databasePath, id string, kinds ...int64) {
 		case 3:
 			removeProtectedTunnelFile(watchguardCachePath(snapshot))
 		case 4:
-			removeProtectedTunnelFile(stormshieldCachePath(snapshot))
+			clearStormshieldCachedProfiles(snapshot)
 			clearStormshieldOTPGuard(id)
 		case 5:
 			removeProtectedTunnelFile(azureRefreshPath(snapshot))
@@ -643,8 +643,14 @@ func providerCacheIdentity(kind int64, settings map[string]json.RawMessage) stri
 		}
 		material = []string{
 			tunnelSettingString(settings, "Server"), fmt.Sprint(port), tunnelSettingString(settings, "Username"),
-			appToken, boolText("TrustServerCertificate"), tunnelSettingString(settings, "CaPem"),
+			appToken, strings.TrimSpace(tunnelSettingString(settings, "Domain")),
+			strings.TrimSpace(tunnelSettingString(settings, "Realm")),
+			boolText("TrustServerCertificate"), tunnelSettingString(settings, "CaPem"),
 		}
+		// Use a structured tuple; one field cannot be confused with several fields.
+		encoded, _ := json.Marshal(material)
+		digest := sha256.Sum256(encoded)
+		return hex.EncodeToString(digest[:])
 	case 5:
 		applicationID := strings.TrimSpace(tunnelSettingString(settings, "ApplicationId"))
 		if applicationID == "" {
