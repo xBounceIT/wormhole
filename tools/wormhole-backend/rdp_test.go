@@ -22,7 +22,8 @@ import (
 )
 
 func init() {
-	if os.Getenv("WORMHOLE_RDP_TEST_HELPER") != "1" {
+	mode := os.Getenv("WORMHOLE_RDP_TEST_HELPER")
+	if mode != "1" && mode != "hang" {
 		return
 	}
 	scanner := bufio.NewScanner(os.Stdin)
@@ -36,6 +37,10 @@ func init() {
 	_, _ = fmt.Fprintf(os.Stdout, "{\"type\":\"ack\",\"requestId\":%q}\n", requestID)
 	_, _ = fmt.Fprintln(os.Stdout, `{"type":"connected"}`)
 	_, _ = fmt.Fprintln(os.Stdout, `{"type":"disconnected"}`)
+	if mode == "hang" {
+		// Simulate an ActiveX STA that already reported the disconnect but stalls in teardown.
+		time.Sleep(30 * time.Second)
+	}
 	os.Exit(0)
 }
 
@@ -1121,6 +1126,38 @@ func TestRdpNativeAndFreeRdpLaunchersSuperviseHelperProcess(t *testing.T) {
 		})
 		waitForRdpProcessExit(t, controller, "freerdp")
 	})
+}
+
+func TestRdpRetiresNativeHostThatStallsAfterDisconnect(t *testing.T) {
+	t.Setenv("WORMHOLE_RDP_TEST_HELPER", "hang")
+	controller := &rdpController{nativeHostPath: os.Args[0], processes: make(map[string]*rdpProcess)}
+	t.Cleanup(controller.closeAll)
+	controller.startNative(rdpCommand{
+		Op: "start", RequestID: "start", SessionID: "native", LifecycleID: "first",
+		Bounds: rdpBounds{Width: 800, Height: 600}, Profile: rdpProfile{Host: "desktop.example.test", Port: rdpDefaultPort},
+	})
+	controller.mu.Lock()
+	process := controller.processes["native"]
+	controller.mu.Unlock()
+	if process == nil {
+		t.Fatal("native fixture did not start")
+	}
+	waitForRdpProcessExit(t, controller, "native")
+	if process.process.ProcessState == nil || process.process.ProcessState.Success() {
+		t.Fatal("the stalled native helper was not stopped")
+	}
+}
+
+func TestRdpNeverForwardsCommandsToANativeHostAlreadyMarkedTerminal(t *testing.T) {
+	pipe := &rdpRecordingWriteCloser{}
+	process := &rdpProcess{sessionID: "native", lifecycleID: "first", terminal: true, backend: "activex", stdin: pipe}
+	controller := &rdpController{processes: map[string]*rdpProcess{process.sessionID: process}}
+	for _, operation := range []string{"input", "resize", "show", "focus", "hide", "disconnect"} {
+		controller.forward(rdpCommand{Op: operation, RequestID: operation, SessionID: process.sessionID, LifecycleID: process.lifecycleID})
+	}
+	if pipe.Len() != 0 {
+		t.Fatal("a command reached the retired native helper")
+	}
 }
 
 func TestRdpLaunchersReportMissingExecutables(t *testing.T) {
