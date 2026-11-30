@@ -25,11 +25,35 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/wormhole-backend/go.mod
-          cache: false
+          cache-dependency-path: tools/wormhole-backend/go.sum
+      - name: Identify the macOS compiler and SDK
+        id: rdp-toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain=$( { xcodebuild -version; xcrun --sdk macosx --show-sdk-version; } | shasum -a 256 | cut -d' ' -f1 )
+          echo "fingerprint=$toolchain" >> "$GITHUB_OUTPUT"
+      - name: Restore locally built universal FreeRDP binaries (CI only)
+        id: rdp-binaries
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            dist-electron/freerdp
+            dist-electron/wormhole-freerdp-host
+          key: macos-rdp-ci-v1-${{ runner.arch }}-${{ steps.rdp-toolchain.outputs.fingerprint }}-${{ hashFiles('package.json', '.github/actions/setup-macos-rdp/action.yml', 'scripts/build-macos-freerdp.mjs', 'scripts/build-rdp-canvas-host.mjs', 'tools/macos-freerdp/**', 'tools/wormhole-freerdp-host/**') }}
       - uses: ./.github/actions/setup-macos-rdp
+        if: steps.rdp-binaries.outputs.cache-hit != 'true'
       - run: npm run build:rdp:macos
+        if: steps.rdp-binaries.outputs.cache-hit != 'true'
       - name: Build the embedded RDP canvas adapter
+        if: steps.rdp-binaries.outputs.cache-hit != 'true'
         run: npm run build:rdp-canvas
+      - name: Inspect universal binaries and FreeRDP dependency linkage
+        shell: bash
+        run: |
+          node --input-type=module -e "import { verifyMacFreeRdp } from './scripts/build-macos-freerdp.mjs'; verifyMacFreeRdp(process.cwd() + '/dist-electron')"
+          lipo dist-electron/wormhole-freerdp-host -verify_arch x86_64 arm64
+          codesign --verify --strict dist-electron/wormhole-freerdp-host
       - name: Verify relocated client without Homebrew on PATH
         shell: bash
         run: |
@@ -61,7 +85,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/wormhole-backend/go.mod
-          cache: false
+          cache-dependency-path: 'tools/**/go.sum'
       - uses: ./.github/actions/setup-macos-ovpn
       - name: Build and verify both native OpenVPN slices and universal binaries
         run: node scripts/Build-ElectronUniversalBackend.mjs
@@ -134,42 +158,143 @@ jobs:
       - name: Test terminal clipboard selection
         run: npm run test:terminal-clipboard
 
-  verify:
-    name: Electron, Go, and RDP helper
+  electron-checks:
+    name: Electron types, formatting and build
     runs-on: windows-2025
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
           cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run build:electron
+      - run: npm run build:renderer
 
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+  electron-unit:
+    name: Electron loaded-module unit coverage (${{ matrix.shard }}/3)
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/wormhole-backend/go.mod
           cache: false
+      - run: npm ci
+      - run: npm run build:electron
+      - env:
+          WORMHOLE_TEST_SHARD: ${{ matrix.shard }}/3
+        run: npm run test:unit -- --coverage
 
+  electron-integration:
+    name: Electron integration (${{ matrix.shard }}/6)
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/AppData/Local/electron/Cache
+          key: electron-download-v1-${{ runner.os }}-x64-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Install the pinned Electron runtime once per runner
+        run: node node_modules/electron/install.js
+      - run: npm run build:electron
+      - name: Run isolated Electron integration test shard
+        env:
+          WORMHOLE_TEST_SHARD: ${{ matrix.shard }}/6
+        run: npm run test:integration
+
+  go-backend:
+    name: Windows Go backend coverage (${{ matrix.shard }}/6)
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/wormhole-backend/go.mod
+          # Do not let the ordinary backend build win the coverage cache race.
+          cache-dependency-path: |
+            tools/wormhole-backend/go.sum
+            scripts/test-coverage.ts
+      - env:
+          WORMHOLE_GO_TEST_LANE: backend
+          WORMHOLE_TEST_SHARD: ${{ matrix.shard }}/6
+        run: npm run test:go -- --coverage
+
+  go-sidecars:
+    name: Windows Go contracts (${{ matrix.lane }})
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [sidecars, ipsec]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/wormhole-backend/go.mod
+          cache-dependency-path: 'tools/**/go.sum'
+      - env:
+          WORMHOLE_GO_TEST_LANE: ${{ matrix.lane }}
+        run: npm run test:go -- --coverage
+
+  go-build:
+    name: Build Windows Go backend
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/wormhole-backend/go.mod
+          cache-dependency-path: tools/wormhole-backend/go.sum
+      - run: npm run build:backend
+
+  windows-rdp:
+    name: Windows RDP helper (tests, x64, arm64)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Type check
-        run: npm run typecheck
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Check formatting
-        run: npm run format:check
-
+      - name: Cache downloaded .NET dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.nuget/packages
+          key: rdp-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/wormhole-rdp-host/**/*.csproj') }}
       - name: Check RDP helper formatting
         shell: pwsh
         run: |
@@ -177,24 +302,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet format tools/wormhole-rdp-host/Tests/Wormhole.RdpHost.Tests.csproj --verify-no-changes --severity warn
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build Electron main and preload
-        run: npm run build:electron
-
-      - name: Test Node units and report loaded-module coverage
-        run: npm run test:unit -- --coverage
-
-      - name: Test Electron and platform integration
-        run: npm run test:integration
-
-      - name: Test Go backend and sidecars and report statement coverage
-        run: npm run test:go -- --coverage
-
       - name: Test Windows RDP helper
-        run: npm run test:rdp-host
-
-      - name: Build renderer and backend
-        run: npm run build:renderer && npm run build:backend
-
+        run: dotnet test tools/wormhole-rdp-host/Tests/Wormhole.RdpHost.Tests.csproj -c Release
       - name: Build Windows RDP helper (x64 and arm64)
-        run: npm run build:rdp-host && npm run build:rdp-host:arm64
+        shell: pwsh
+        run: |
+          & scripts/Build-RdpHost.ps1 -Arch x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & scripts/Build-RdpHost.ps1 -Arch arm64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  verify:
+    # Preserve the existing required check. It includes every test/build lane.
+    name: Electron, Go, and RDP helper
+    if: always()
+    needs: [electron-checks, electron-unit, electron-integration, go-backend, go-sidecars, go-build, windows-rdp]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all Windows verification lanes to pass
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(. == "success")' <<<"$RESULTS"

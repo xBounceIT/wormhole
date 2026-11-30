@@ -9,8 +9,12 @@ import {
   discoverGoModules,
   discoverTypeScriptTests,
   parseGoCoverage,
+  parseGoTestList,
+  parseTestShard,
   partitionTypeScriptTests,
   runGoCoverage,
+  runGoTests,
+  selectTestShard,
 } from '../scripts/test-coverage.ts';
 
 test('Go coverage parsing is exact and fails closed', () => {
@@ -32,6 +36,29 @@ test('Go coverage parsing is exact and fails closed', () => {
   assert.throws(
     () => parseGoCoverage('mode: set\nexample.go:1.1,2.2 9007199254740992 1'),
     /invalid counters/,
+  );
+});
+
+test('shards are balanced and collectively run each discovered test exactly once', () => {
+  const tests = ['long.ts', 'medium.ts', 'short-a.ts', 'short-b.ts', 'short-c.ts'];
+  const times = new Map([
+    ['long.ts', 30],
+    ['medium.ts', 20],
+  ]);
+  const weight = (name: string) => times.get(name) ?? 5;
+  const first = selectTestShard(tests, parseTestShard('1/2'), weight);
+  const second = selectTestShard(tests, parseTestShard('2/2'), weight);
+  assert.deepEqual(first, ['long.ts', 'short-c.ts']);
+  assert.deepEqual(second, ['medium.ts', 'short-a.ts', 'short-b.ts']);
+  assert.deepEqual([...first, ...second].toSorted(), tests.toSorted());
+  for (const invalid of ['0/2', '3/2', '1/0', '1/33', 'a/b', '2']) {
+    assert.throws(() => parseTestShard(invalid), /shard/);
+  }
+  assert.deepEqual(
+    parseGoTestList(
+      'TestShared\r\nFuzzDecoder\r\nExampleConn_data\r\nok \texample.com/backend\t0.001s\r\n',
+    ),
+    ['TestShared', 'FuzzDecoder', 'ExampleConn_data'],
   );
 });
 
@@ -141,6 +168,40 @@ test('the instrumented Go gate preserves separate vendored contracts without rep
       '-run',
       'TestWormhole',
     ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('split Go lanes preserve the sidecar, vendored IPsec, and SMB contracts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wormhole-go-test-lanes-'));
+  const backend = join(root, 'tools', 'wormhole-backend');
+  const sidecar = join(root, 'tools', 'wormhole-sidecar');
+  const ipsec = join(root, 'tools', 'vendor', 'go-ipsec');
+  function plan(lane: 'sidecars' | 'ipsec') {
+    const calls: [string, string][] = [];
+    runGoTests(
+      root,
+      false,
+      (command, args, cwd) => {
+        assert.equal(command, 'go');
+        assert.ok(args.includes('-count=1'));
+        calls.push([cwd, args[2]]);
+      },
+      lane,
+    );
+    return calls;
+  }
+  try {
+    for (const directory of [backend, sidecar, ipsec]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'go.mod'), 'module fixture');
+    }
+    assert.deepEqual(plan('sidecars'), [
+      [sidecar, './...'],
+      [backend, 'github.com/cloudsoda/go-smb2'],
+    ]);
+    assert.deepEqual(plan('ipsec'), [[ipsec, './...']]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
