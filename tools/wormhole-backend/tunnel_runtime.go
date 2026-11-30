@@ -855,7 +855,7 @@ func tunnelSidecarStartupFailure(
 			}
 			if tunnelSettingBool(values, "_WormholeWatchguardCacheHit") && !authFailure &&
 				!strings.Contains(lower, "dynamic-challenge") && !transientTransport {
-				removeProtectedTunnelFileIfCurrent(snapshot, watchguardCachePath(snapshot))
+				removeProtectedTunnelFileIfCurrent(snapshot, watchguardCachePath(snapshot, providerCacheIdentity(3, values)))
 				return errors.New("couldn't start the VPN tunnel: the cached WatchGuard profile was rejected and has been cleared; reconnect to download a fresh profile")
 			}
 		case 4:
@@ -872,7 +872,7 @@ func tunnelSidecarStartupFailure(
 			}
 		case 5:
 			if authFailure {
-				removeProtectedTunnelFileIfCurrent(snapshot, azureRefreshPath(snapshot))
+				removeProtectedTunnelFileIfCurrent(snapshot, azureRefreshPath(snapshot, providerCacheIdentity(5, values)))
 				return errors.New("couldn't start the VPN tunnel: Azure rejected the Microsoft access token; cached sign-in was cleared, so reconnect to authenticate again")
 			}
 		}

@@ -818,8 +818,8 @@ func TestElectronProviderCachesDoNotCollideWithWinUI(t *testing.T) {
 	}
 	pairs := [][2]string{
 		{stormshieldCachePath(snapshot, strings.Repeat("a", 64)), winUIStormshieldCachePath(snapshot)},
-		{watchguardCachePath(snapshot), winUIWatchguardCachePath(snapshot)},
-		{azureRefreshPath(snapshot), winUIAzureRefreshPath(snapshot)},
+		{watchguardCachePath(snapshot, providerCacheIdentity(3, nil)), winUIWatchguardCachePath(snapshot)},
+		{azureRefreshPath(snapshot, providerCacheIdentity(5, nil)), winUIAzureRefreshPath(snapshot)},
 	}
 	for _, pair := range pairs {
 		if filepath.Clean(pair[0]) == filepath.Clean(pair[1]) {
@@ -858,7 +858,7 @@ func TestTunnelSidecarStartupFailureInvalidatesOnlyActionableProviderCaches(t *t
 		id:           "11111111-2222-3333-4444-555555555555",
 		kind:         3,
 	}
-	watchguardPath := watchguardCachePath(snapshot)
+	watchguardPath := watchguardCachePath(snapshot, providerCacheIdentity(3, nil))
 	if err := os.MkdirAll(filepath.Dir(watchguardPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -892,7 +892,7 @@ func TestTunnelSidecarStartupFailureInvalidatesOnlyActionableProviderCaches(t *t
 	}
 
 	snapshot.kind = 5
-	azurePath := azureRefreshPath(snapshot)
+	azurePath := azureRefreshPath(snapshot, providerCacheIdentity(5, nil))
 	if err := os.MkdirAll(filepath.Dir(azurePath), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -279,63 +278,10 @@ func clearStormshieldOTPGuard(id string) {
 	stormshieldOTPGuard.Unlock()
 }
 
-// Only protected v3 records are read. The v2 ID-only slot cannot prove which
-// database and effective identity wrote it, so a v3 miss follows normal OTP download.
-func stormshieldCacheLocation(snapshot tunnelConfigSnapshot) (directory, scope string) {
-	id := normalizeTunnelID(snapshot.id)
-	if id == "" || snapshot.databasePath == "" {
-		return "", ""
-	}
-	database, err := filepath.Abs(snapshot.databasePath)
-	if err != nil {
-		return "", ""
-	}
-	root := filepath.Dir(database)
-	if runtime.GOOS == "windows" {
-		database = strings.ToLower(database)
-	}
-	digest := sha256.Sum256([]byte(database + "\x00" + id))
-	scope = hex.EncodeToString(digest[:])
-	return filepath.Join(root, "electron-stormshield-cache-v3", scope), scope
-}
-
-func validStormshieldCacheKey(value string) bool {
-	if len(value) != sha256.Size*2 || value != strings.ToLower(value) {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
-}
+var stormshieldCache = scopedProviderCache{"electron-stormshield-cache-v3", ".ovpncache"}
 
 func stormshieldCachePath(snapshot tunnelConfigSnapshot, settingsHash string) string {
-	directory, _ := stormshieldCacheLocation(snapshot)
-	if directory == "" || !validStormshieldCacheKey(settingsHash) {
-		return ""
-	}
-	return filepath.Join(directory, settingsHash+".ovpncache")
-}
-
-func clearStormshieldCachedProfiles(snapshot tunnelConfigSnapshot) {
-	directory, _ := stormshieldCacheLocation(snapshot)
-	if directory == "" {
-		return
-	}
-	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() {
-		return
-	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		name, match := strings.CutSuffix(entry.Name(), ".ovpncache")
-		if match && validStormshieldCacheKey(name) && !entry.IsDir() {
-			removeProtectedTunnelFile(filepath.Join(directory, entry.Name()))
-		}
-	}
-	// Do not recursively remove this directory or touch any other profile scope.
-	_ = os.Remove(directory)
+	return stormshieldCache.path(snapshot, settingsHash)
 }
 
 func winUIStormshieldCachePath(snapshot tunnelConfigSnapshot) string {
@@ -356,7 +302,7 @@ func readStormshieldCachedProfile(snapshot tunnelConfigSnapshot, settingsHash st
 		return nil
 	}
 	defer clearBytes(plaintext)
-	_, scope := stormshieldCacheLocation(snapshot)
+	_, scope := stormshieldCache.location(snapshot)
 	var record stormshieldCacheRecord
 	if json.Unmarshal(plaintext, &record) != nil || record.Version != stormshieldCacheVersion ||
 		record.Scope != scope || record.SettingsHash != settingsHash || record.Profile == "" ||
@@ -377,7 +323,7 @@ func writeStormshieldCachedProfile(
 	if path == "" {
 		return errors.New("Stormshield profile cache identity is invalid")
 	}
-	_, scope := stormshieldCacheLocation(snapshot)
+	_, scope := stormshieldCache.location(snapshot)
 	record := stormshieldCacheRecord{
 		Version: stormshieldCacheVersion, Scope: scope, SettingsHash: settingsHash,
 		ConfigHash: configHash, Profile: profile, CreatedAt: time.Now().UTC(),
@@ -407,7 +353,7 @@ func persistStormshieldTrustIfUnchanged(snapshot tunnelConfigSnapshot, original,
 		return
 	}
 	if protectFile(legacyTunnelSecretPath(snapshot.databasePath, snapshot.id), trusted) == nil {
-		clearStormshieldCachedProfiles(snapshot)
+		stormshieldCache.clear(snapshot)
 		clearStormshieldOTPGuard(snapshot.id)
 	}
 }

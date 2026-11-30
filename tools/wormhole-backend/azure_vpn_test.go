@@ -81,7 +81,7 @@ func TestPrepareAzureVPNUsesInteractiveCodeThenSilentRefresh(t *testing.T) {
 	if tunnelSettingString(settings, "Username") != "AzureAD" || tunnelSettingString(settings, "Password") != "access-one" {
 		t.Fatalf("interactive token was not routed: %s", prepared)
 	}
-	firstCacheBytes, err := unprotectFile(azureRefreshPath(snapshot))
+	firstCacheBytes, err := unprotectFile(azureRefreshPath(snapshot, providerCacheIdentity(5, settings)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestPrepareAzureVPNUsesInteractiveCodeThenSilentRefresh(t *testing.T) {
 	if tunnelSettingString(settings, "Password") != "access-two" || prompts != 1 || requests != 2 {
 		t.Fatalf("silent refresh failed: prepared=%s prompts=%d requests=%d", prepared, prompts, requests)
 	}
-	secondCacheBytes, err := unprotectFile(azureRefreshPath(snapshot))
+	secondCacheBytes, err := unprotectFile(azureRefreshPath(snapshot, providerCacheIdentity(5, settings)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -62,6 +62,7 @@ type azureTokenResult struct {
 
 type azureRefreshCache struct {
 	Version      int       `json:"version"`
+	Scope        string    `json:"scope"`
 	SettingsHash string    `json:"settingsHash"`
 	RefreshToken string    `json:"refreshToken"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -122,7 +123,7 @@ func prepareAzureVPN(
 					return writeAzureRefreshToken(snapshot, settingsHash, rotatedRefresh)
 				})
 			} else if strings.Contains(strings.ToLower(refreshErr.Error()), "rejected") {
-				removeProtectedTunnelFileIfCurrent(snapshot, azureRefreshPath(snapshot))
+				removeProtectedTunnelFileIfCurrent(snapshot, azureRefreshPath(snapshot, settingsHash))
 			}
 		}
 	}
@@ -314,8 +315,12 @@ func buildAzureVPNProfile(settings map[string]json.RawMessage) (string, error) {
 	return builder.String(), nil
 }
 
-func azureRefreshPath(snapshot tunnelConfigSnapshot) string {
-	return tunnelProviderCachePath(snapshot, "azure-token-cache", ".token")
+const azureCacheVersion = 2
+
+var azureCache = scopedProviderCache{"azure-token-cache-v2", ".token"}
+
+func azureRefreshPath(snapshot tunnelConfigSnapshot, settingsHash string) string {
+	return azureCache.path(snapshot, settingsHash)
 }
 
 func winUIAzureRefreshPath(snapshot tunnelConfigSnapshot) string {
@@ -323,9 +328,12 @@ func winUIAzureRefreshPath(snapshot tunnelConfigSnapshot) string {
 }
 
 func readAzureRefreshToken(snapshot tunnelConfigSnapshot, settingsHash string) string {
-	path := azureRefreshPath(snapshot)
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= 0 || info.Size() > azureTokenMaxBytes {
+	path := azureRefreshPath(snapshot, settingsHash)
+	if path == "" {
+		return ""
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > azureTokenMaxBytes {
 		return ""
 	}
 	plaintext, err := unprotectFile(path)
@@ -338,21 +346,28 @@ func readAzureRefreshToken(snapshot tunnelConfigSnapshot, settingsHash string) s
 	if json.Unmarshal(plaintext, &record) == nil {
 		age = time.Since(record.CreatedAt)
 	}
-	if record.Version != 1 || record.SettingsHash != settingsHash || record.RefreshToken == "" || age < 0 || age > azureRefreshMaxAge {
+	_, scope := azureCache.location(snapshot)
+	if record.Version != azureCacheVersion || record.Scope != scope || record.SettingsHash != settingsHash || record.RefreshToken == "" ||
+		record.CreatedAt.IsZero() || age < 0 || age > azureRefreshMaxAge {
 		return ""
 	}
 	return record.RefreshToken
 }
 
 func writeAzureRefreshToken(snapshot tunnelConfigSnapshot, settingsHash, token string) error {
+	path := azureRefreshPath(snapshot, settingsHash)
+	if path == "" {
+		return errors.New("VPN cache identity is invalid")
+	}
+	_, scope := azureCache.location(snapshot)
 	plaintext, err := json.Marshal(azureRefreshCache{
-		Version: 1, SettingsHash: settingsHash, RefreshToken: token, CreatedAt: time.Now().UTC(),
+		Version: azureCacheVersion, Scope: scope, SettingsHash: settingsHash, RefreshToken: token, CreatedAt: time.Now().UTC(),
 	})
 	if err != nil || len(plaintext) > azureTokenMaxBytes {
 		return errors.New("Azure refresh token cache is invalid")
 	}
 	defer clearBytes(plaintext)
-	return protectFile(azureRefreshPath(snapshot), plaintext)
+	return protectFile(path, plaintext)
 }
 
 func importAzureVPNFile(databasePath string, request azureImportRequest) (azureImportResult, error) {

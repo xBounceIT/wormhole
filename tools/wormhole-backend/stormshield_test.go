@@ -354,7 +354,7 @@ func TestStormshieldCacheV3NeverReadsUnboundLegacyProfile(t *testing.T) {
 	if cache := readStormshieldCachedProfile(snapshot, identity); cache != nil {
 		t.Fatal("unbound legacy cache was reused")
 	}
-	clearStormshieldCachedProfiles(snapshot)
+	stormshieldCache.clear(snapshot)
 	if _, err := os.Stat(legacy); err != nil {
 		t.Fatal("unbound legacy cache was modified during scoped cleanup")
 	}
@@ -521,7 +521,7 @@ func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
 			start(snapB, "profile-b", false)
 			start(snapA, "profile-a", false)
 			if snapA.id != snapB.id || snapA.databasePath != snapB.databasePath {
-				clearStormshieldCachedProfiles(snapB)
+				stormshieldCache.clear(snapB)
 				start(snapA, "profile-a", false)
 				start(snapB, "profile-b", true)
 			}
