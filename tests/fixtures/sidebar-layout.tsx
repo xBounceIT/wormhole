@@ -1240,6 +1240,19 @@ async function runAppIntegrationTests(handleOnly = false) {
     const connectionSearch = query('[aria-label="Search connections"]').getBoundingClientRect();
     assert.equal(canvas.top, connectionSearch.top, 'Canvas and connection search must align');
   }
+  function assertCanvasEdges() {
+    const frame = workspaceCanvas();
+    const bounds = frame.getBoundingClientRect();
+    const panel = query('[data-workspace-canvas]').getBoundingClientRect();
+    const style = getComputedStyle(frame);
+    assert.equal(style.borderTopLeftRadius, '12px');
+    assert.equal(style.borderTopRightRadius, '0px');
+    assert.equal(style.borderBottomLeftRadius, '0px');
+    assert.equal(style.borderBottomRightRadius, '0px');
+    for (const edge of ['left', 'right', 'bottom'] as const) {
+      assert.ok(Math.abs(bounds[edge] - panel[edge]) <= 0.5, `Canvas must meet the ${edge} edge`);
+    }
+  }
   async function assertTabSearchStartsAtCanvas() {
     await waitFor(() => {
       const popover = query('[data-session-tab-search]');
@@ -1607,10 +1620,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       assert.equal(getComputedStyle(sidebar).borderRightWidth, '0px');
       assert.equal(getComputedStyle(workspacePanel).borderLeftWidth, '0px');
       assert.notEqual(canvasStyle.backgroundColor, titlebarStyle.backgroundColor);
-      assert.equal(canvasStyle.borderTopLeftRadius, '12px');
-      assert.equal(canvasStyle.borderTopRightRadius, '12px');
-      assert.equal(canvasStyle.borderBottomLeftRadius, '12px');
-      assert.equal(canvasStyle.borderBottomRightRadius, '12px');
+      assertCanvasEdges();
       assert.equal(getComputedStyle(connection).borderTopLeftRadius, '8px');
       assert.ok(parseFloat(getComputedStyle(tab.parentElement!).borderTopLeftRadius) >= 17);
       const bounds = canvas.getBoundingClientRect();
@@ -1624,7 +1634,6 @@ async function runAppIntegrationTests(handleOnly = false) {
       assert.ok(tablist.contains(tab));
       assert.ok(!canvas.contains(tab));
       assert.ok(tablist.getBoundingClientRect().bottom < bounds.top);
-      assert.ok(bounds.right < innerWidth && bounds.bottom < innerHeight);
       await move(1000, 400);
       assert.equal(getComputedStyle(separator.firstElementChild!).opacity, '0');
       const activeNav = query('nav [aria-current="page"]');
@@ -1812,6 +1821,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         for (const page of ['Credentials', 'Tunnels', 'Sessions']) {
           await click(query(`nav [aria-label="${page}"]`));
           assertCanvasAlignedWithSearch();
+          assertCanvasEdges();
           assert.deepEqual(
             workspaceStyles(),
             sessionStyles,
@@ -1869,7 +1879,16 @@ async function runAppIntegrationTests(handleOnly = false) {
             );
           });
         await press(another, 'ArrowRight', { altKey: true, shiftKey: true });
-        assert.equal(document.querySelectorAll('[data-session-canvas]').length, 2);
+        const panes = [...document.querySelectorAll<HTMLElement>('[data-session-canvas]')];
+        assert.equal(panes.length, 2);
+        const [left, right] = panes.sort(
+          (a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left,
+        );
+        assert.equal(getComputedStyle(left).borderTopLeftRadius, '12px');
+        assert.equal(getComputedStyle(right).borderTopLeftRadius, '0px');
+        assert.ok(left.getBoundingClientRect().right < right.getBoundingClientRect().left);
+        assert.equal(left.getBoundingClientRect().left, bounds.left);
+        assert.equal(right.getBoundingClientRect().right, bounds.right);
 
         const nativeDialog = document.createElement('dialog');
         document.body.append(nativeDialog);
@@ -2119,7 +2138,7 @@ async function runAppIntegrationTests(handleOnly = false) {
     assert.equal(getComputedStyle(query('[data-sidebar-surface]')).opacity, '0');
     const canvas = query('[data-workspace-canvas] > div');
     assert.equal(canvas.getBoundingClientRect().left, 0);
-    assert.equal(getComputedStyle(query('[data-session-canvas]')).borderTopLeftRadius, '12px');
+    assertCanvasEdges();
     const buttons = [...nav.querySelectorAll<HTMLButtonElement>('button')];
     const iconCenter = (element: Element) => {
       const bounds = element.querySelector('svg')!.getBoundingClientRect();
@@ -2153,6 +2172,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         new RegExp(label === 'Sessions' ? 'No active sessions' : label, 'i'),
       );
       assertCanvasAlignedWithSearch();
+      assertCanvasEdges();
       assert.deepEqual(
         workspaceStyles(),
         sessionStyles,
@@ -2162,12 +2182,11 @@ async function runAppIntegrationTests(handleOnly = false) {
         await window.sidebarObserve(`workspace-${label.toLowerCase()}-dark`);
       await move(1000, 400);
       await shown(false);
-      const shellBounds = query('[data-workspace-shell]').getBoundingClientRect();
-      const canvasBounds = workspaceCanvas().getBoundingClientRect();
+      assertCanvasEdges();
       assert.equal(
-        canvasBounds.left - shellBounds.left,
-        shellBounds.right - canvasBounds.right,
-        `${label} must have equal side margins when the sidebar is closed`,
+        workspaceCanvas().getBoundingClientRect().left,
+        query('[data-workspace-shell]').getBoundingClientRect().left,
+        `${label} must extend to the window edge when the sidebar is closed`,
       );
     }
     const settingsButton = buttons[3];
