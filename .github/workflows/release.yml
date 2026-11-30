@@ -58,7 +58,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.nuget/packages
-          key: rdp-nuget-release-v1-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('tools/wormhole-rdp-host/**/*.csproj') }}
+          key: rdp-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/wormhole-rdp-host/**/*.csproj') }}
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -81,20 +81,15 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/AppData/Local/electron/Cache
-          key: electron-release-download-v1-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('package-lock.json') }}
-      - name: Install npm dependencies without downloading a host-architecture Electron
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          key: electron-download-v1-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('package-lock.json') }}
+      - name: Install npm dependencies
         run: npm ci
 
       - name: Fetch Electron runtime for ${{ matrix.platform }}
-        shell: pwsh
-        run: |
-          if ("${{ matrix.platform }}" -eq "arm64") {
-            $env:npm_config_arch = 'arm64'
-            $env:npm_config_platform = 'win32'
-          }
-          node node_modules/electron/install.js
+        env:
+          ELECTRON_INSTALL_ARCH: ${{ matrix.platform }}
+          ELECTRON_INSTALL_PLATFORM: win32
+        run: node node_modules/electron/install.js
 
       - name: Build renderer and Electron main
         run: npm run build:renderer && npm run build:electron

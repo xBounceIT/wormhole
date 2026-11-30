@@ -122,17 +122,26 @@ export function parseTestShard(value: string): Shard {
 // Relative Windows CI durations in seconds; unknown files still run, with a
 // conservative default weight. Keep each whole file on one serial runner.
 const integrationWeights: Readonly<Record<string, number>> = {
-  'sftp-pane.test.ts': 51,
+  'sftp-session.test.ts': 51,
   'sidebar-layout.test.ts': 50,
   'auth-prompt.test.ts': 48,
   'xterm-terminal.test.ts': 28,
   'settings-dialog.test.ts': 23,
   'rdp-canvas-surface.test.ts': 17,
   'tunnels-page.test.ts': 16,
-  'web-browser-native.test.ts': 15,
+  'web-surface.test.ts': 15,
   'web-browser-routing.test.ts': 15,
   'forcepoint-editor.test.ts': 14,
   'ssh-certificate-ui.test.ts': 12,
+};
+
+const unitWeights: Readonly<Record<string, number>> = {
+  'ovpn-mbedtls-compat.test.mjs': 75,
+  'dev-runtime-cache.test.ts': 35,
+  'release-packaging.test.mjs': 20,
+  'test-coverage.test.ts': 16,
+  'codeql-workflow.test.ts': 8,
+  'rdp-canvas-build.test.mjs': 8,
 };
 
 export function selectTestShard(
@@ -164,10 +173,11 @@ export function runTypeScriptTests(
   coverage = false,
   shard?: Shard,
 ): void {
-  if (shard && lane !== 'integration') throw new Error('Only Electron integration is sharded.');
   const discovered = partitionTypeScriptTests(repositoryRoot)[lane];
+  const weights = lane === 'integration' ? integrationWeights : unitWeights;
+  const defaultWeight = lane === 'integration' ? 5 : 1;
   const tests = shard
-    ? selectTestShard(discovered, shard, (path) => integrationWeights[basename(path)] ?? 5)
+    ? selectTestShard(discovered, shard, (path) => weights[basename(path)] ?? defaultWeight)
     : discovered;
   if (tests.length === 0) {
     if (lane === 'unit') throw new Error('No TypeScript or JavaScript unit tests were found.');
@@ -178,6 +188,7 @@ export function runTypeScriptTests(
   console.log(`
 ${lane === 'unit' ? 'Node unit' : 'Renderer and platform integration'}: ${tests.length} files`);
   if (instrument) console.log('TypeScript loaded-module coverage (unit tests only):');
+  if (shard) console.log(`Shard ${shard.index}/${shard.count}`);
   // Electron fixtures own real windows and, in some cases, a V8 profiler.
   // Never run those fixtures as instrumentation-side substitutes or in parallel.
   // Node propagates a parent's V8 coverage directory into spawned processes
@@ -277,7 +288,7 @@ const backendTestWeights: Readonly<Record<string, number>> = {
   TestOwnedHelperSurvivesOnlyWhileBackendIsAlive: 10,
 };
 
-type GoLane = 'backend' | 'sidecars';
+type GoLane = 'backend' | 'sidecars' | 'ipsec';
 
 export function runGoTests(
   repositoryRoot: string,
@@ -300,9 +311,12 @@ export function runGoTests(
     );
   }
   const backend = join(repositoryRoot, 'tools', 'wormhole-backend');
-  const selectedModules = lane
-    ? goModules.filter((path) => (path === backend) === (lane === 'backend'))
-    : goModules;
+  const selectedModules = goModules.filter((path) => {
+    if (lane === 'backend') return path === backend;
+    if (lane === 'ipsec') return path === ipsec;
+    if (lane === 'sidecars') return path !== backend && path !== ipsec;
+    return true;
+  });
   if (shard && lane !== 'backend') throw new Error('Only the backend Go lane is sharded.');
   if (lane && selectedModules.length === 0) throw new Error(`No Go modules in the ${lane} lane.`);
   const temporaryDirectory = coverage ? mkdtempSync(join(tmpdir(), 'wormhole-coverage-')) : null;
@@ -406,19 +420,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if ((option && option !== '--coverage') || extra.length)
       throw new Error('Unknown test option.');
     if (!lane && !option) main(root);
-    else if (lane === 'unit') runTypeScriptTests(root, lane, option === '--coverage');
-    else if (lane === 'integration' && !option) {
+    else if (lane === 'unit' || (lane === 'integration' && !option)) {
       const shard = process.env.WORMHOLE_TEST_SHARD;
       runTypeScriptTests(
         root,
         lane,
-        false,
+        option === '--coverage',
         shard === undefined ? undefined : parseTestShard(shard),
       );
     } else if (lane === 'go') {
       const group = process.env.WORMHOLE_GO_TEST_LANE;
-      if (group !== undefined && group !== 'backend' && group !== 'sidecars') {
-        throw new Error('Expected backend or sidecars for WORMHOLE_GO_TEST_LANE.');
+      if (group !== undefined && group !== 'backend' && group !== 'sidecars' && group !== 'ipsec') {
+        throw new Error('Expected backend, sidecars, or ipsec for WORMHOLE_GO_TEST_LANE.');
       }
       const shard = process.env.WORMHOLE_TEST_SHARD;
       runGoTests(

@@ -13,6 +13,7 @@ import {
   parseTestShard,
   partitionTypeScriptTests,
   runGoCoverage,
+  runGoTests,
   selectTestShard,
 } from '../scripts/test-coverage.ts';
 
@@ -167,6 +168,40 @@ test('the instrumented Go gate preserves separate vendored contracts without rep
       '-run',
       'TestWormhole',
     ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('split Go lanes preserve the sidecar, vendored IPsec, and SMB contracts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wormhole-go-test-lanes-'));
+  const backend = join(root, 'tools', 'wormhole-backend');
+  const sidecar = join(root, 'tools', 'wormhole-sidecar');
+  const ipsec = join(root, 'tools', 'vendor', 'go-ipsec');
+  function plan(lane: 'sidecars' | 'ipsec') {
+    const calls: [string, string][] = [];
+    runGoTests(
+      root,
+      false,
+      (command, args, cwd) => {
+        assert.equal(command, 'go');
+        assert.ok(args.includes('-count=1'));
+        calls.push([cwd, args[2]]);
+      },
+      lane,
+    );
+    return calls;
+  }
+  try {
+    for (const directory of [backend, sidecar, ipsec]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'go.mod'), 'module fixture');
+    }
+    assert.deepEqual(plan('sidecars'), [
+      [sidecar, './...'],
+      [backend, 'github.com/cloudsoda/go-smb2'],
+    ]);
+    assert.deepEqual(plan('ipsec'), [[ipsec, './...']]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -85,7 +85,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/wormhole-backend/go.mod
-          cache: false
+          cache-dependency-path: 'tools/**/go.sum'
       - uses: ./.github/actions/setup-macos-ovpn
       - name: Build and verify both native OpenVPN slices and universal binaries
         run: node scripts/Build-ElectronUniversalBackend.mjs
@@ -167,11 +167,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      # Don't launch Electron in this lane; the integration shards use the real runtime.
-      - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        run: npm ci
+      - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
@@ -179,8 +175,12 @@ jobs:
       - run: npm run build:renderer
 
   electron-unit:
-    name: Electron loaded-module unit coverage
+    name: Electron loaded-module unit coverage (${{ matrix.shard }}/3)
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -191,13 +191,11 @@ jobs:
         with:
           go-version-file: tools/wormhole-backend/go.mod
           cache: false
-      # Don't launch Electron in this lane; the integration shards use the real runtime.
-      - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        run: npm ci
+      - run: npm ci
       - run: npm run build:electron
-      - run: npm run test:unit -- --coverage
+      - env:
+          WORMHOLE_TEST_SHARD: ${{ matrix.shard }}/3
+        run: npm run test:unit -- --coverage
 
   electron-integration:
     name: Electron integration (${{ matrix.shard }}/6)
@@ -215,8 +213,10 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/AppData/Local/electron/Cache
-          key: electron-download-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          key: electron-download-v1-${{ runner.os }}-x64-${{ hashFiles('package-lock.json') }}
       - run: npm ci
+      - name: Install the pinned Electron runtime once per runner
+        run: node node_modules/electron/install.js
       - run: npm run build:electron
       - name: Run isolated Electron integration test shard
         env:
@@ -245,8 +245,12 @@ jobs:
         run: npm run test:go -- --coverage
 
   go-sidecars:
-    name: Windows sidecars and SMB coverage
+    name: Windows Go contracts (${{ matrix.lane }})
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [sidecars, ipsec]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -257,7 +261,7 @@ jobs:
           go-version-file: tools/wormhole-backend/go.mod
           cache-dependency-path: 'tools/**/go.sum'
       - env:
-          WORMHOLE_GO_TEST_LANE: sidecars
+          WORMHOLE_GO_TEST_LANE: ${{ matrix.lane }}
         run: npm run test:go -- --coverage
 
   go-build:
@@ -287,7 +291,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.nuget/packages
-          key: rdp-nuget-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/wormhole-rdp-host/**/*.csproj') }}
+          key: rdp-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/wormhole-rdp-host/**/*.csproj') }}
       - name: Check RDP helper formatting
         shell: pwsh
         run: |
