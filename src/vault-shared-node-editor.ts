@@ -129,8 +129,14 @@ function mountMovePicker(
   previous.type = next.type = 'button';
   previous.textContent = 'Previous page';
   next.textContent = 'Next page';
+  previous.className = next.className = 'startup-button startup-button-secondary';
   previous.hidden = next.hidden = true;
-  fields.replaceChildren(label, previous, next);
+  const pages = document.createElement('nav');
+  pages.className = 'shared-editor-page-actions';
+  pages.setAttribute('aria-label', 'Destination folder pages');
+  pages.hidden = true;
+  pages.append(previous, next);
+  fields.replaceChildren(label, pages);
   let path: readonly (SharedCatalogCursor | null)[] = [null];
   let cursor: SharedCatalogCursor | null = null;
   const choices = new Map<string, SharedMoveParent>();
@@ -171,13 +177,14 @@ function mountMovePicker(
       cursor = page.next;
       previous.hidden = history.length === 1;
       next.hidden = !cursor;
+      pages.hidden = previous.hidden && next.hidden;
       previous.disabled = next.disabled = false;
       folders.disabled = false;
       status.textContent = choices.size ? '' : 'No writable destinations on this page.';
       folders.focus();
     } catch {
       if (current()) {
-        previous.hidden = next.hidden = true;
+        previous.hidden = next.hidden = pages.hidden = true;
         status.textContent =
           'Could not load this catalog revision. Close the editor and refresh the catalog.';
       }

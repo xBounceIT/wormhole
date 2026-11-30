@@ -419,9 +419,12 @@ export function mountSharedSetup(card: HTMLElement, api: SharedSetupApi): void {
       const label = document.createElement('label');
       label.append('Where PostgreSQL runs', hosting);
       fields.append(label);
-      const host = input('host', 'PostgreSQL host', 'text', fields);
+      const endpoint = document.createElement('div');
+      endpoint.className = 'shared-setup-endpoint';
+      fields.append(endpoint);
+      const host = input('host', 'PostgreSQL host', 'text', endpoint);
       host.maxLength = 253;
-      const port = input('port', 'Port', 'number', fields);
+      const port = input('port', 'Port', 'number', endpoint);
       port.min = '1';
       port.max = '65535';
       port.value = '5432';

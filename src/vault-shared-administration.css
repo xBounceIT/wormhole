@@ -1,14 +1,48 @@
-@import '@fontsource-variable/geist';
-@import './workspace-palette.css';
+:root .vault-shared-dialog .shared-setup-card:not(.workspace-admin) {
+  width: min(36rem, 100%);
+}
 
-:root .startup-shell:has(.workspace-admin) {
-  background: var(--sidebar);
-  color: var(--foreground);
-  font:
-    14px/1.45 'Geist Variable',
-    'Segoe UI Variable',
-    'Segoe UI',
-    sans-serif;
+.vault-shared-dialog .shared-setup-card {
+  max-height: calc(100dvh - 2 * clamp(12px, 3vw, 24px));
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.vault-shared-dialog .shared-setup-card legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.shared-setup-endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5.5rem, 7rem);
+  gap: 10px;
+}
+
+@media (max-width: 365px) {
+  .shared-setup-endpoint {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.vault-shared-dialog .shared-setup-card :is(pre, .shared-setup-results:not(:empty)) {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--muted);
+}
+
+.vault-shared-dialog .shared-setup-results:not(:empty) {
+  padding-inline-start: 26px;
+}
+
+.workspace-admin-section:not([hidden]) {
+  display: grid;
+  gap: 5px;
+  margin-block: 14px 6px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 :root .startup-shell .workspace-admin {
@@ -20,6 +54,72 @@
   background: var(--popover);
   box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
   overflow-wrap: anywhere;
+}
+
+.workspace-admin-inline-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  margin-block: 10px;
+}
+
+.workspace-admin-inline-form > label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.workspace-admin .shared-administration-list {
+  display: grid;
+  gap: 6px;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.workspace-admin .shared-administration-list > li {
+  min-width: 0;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-admin .workspace-admin-grant-tabs [aria-pressed='true'] {
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.workspace-admin fieldset.workspace-admin-grant-card {
+  padding: 10px 12px 12px;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.workspace-admin .workspace-admin-grant-card legend {
+  padding-inline: 4px;
+}
+
+.workspace-admin-permissions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.workspace-admin-permissions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.workspace-admin-grant-card .shared-setup-actions {
+  justify-content: end;
+}
+
+.workspace-admin .startup-button.workspace-admin-revoke {
+  color: var(--destructive);
 }
 
 .workspace-admin-header {

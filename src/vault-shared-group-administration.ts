@@ -91,6 +91,7 @@ export function mountSharedGroupAdministration(
   };
   const input = (label: string, submit: string, run: (value: string) => void, initial = '') => {
     const form = document.createElement('form');
+    form.className = 'workspace-admin-inline-form';
     const field = document.createElement('input');
     field.setAttribute('aria-label', label);
     field.value = initial;
@@ -99,7 +100,9 @@ export function mountSharedGroupAdministration(
     const save = button(submit, () => {});
     save.type = 'submit';
     save.onclick = null;
-    form.append(field, save);
+    const caption = document.createElement('label');
+    caption.append(label, field);
+    form.append(caption, save);
     form.onsubmit = (event) => {
       event.preventDefault();
       const value = label === 'Account sign-in name' ? field.value : field.value.trim();

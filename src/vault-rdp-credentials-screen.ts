@@ -66,7 +66,7 @@ export function mountVaultRdpCredentialsScreen(card: HTMLElement, api: VaultRdpC
   status.className = 'startup-status';
   const actions = document.createElement('div');
   actions.className = 'vault-rdp-credentials-actions';
-  actions.append(submit, cancel);
+  actions.append(cancel, submit);
   form.append(usernameLabel, domainLabel, label, actions);
   card.replaceChildren(heading, target, explanation, form, status);
   if (!api.contentProtectionAvailable) {

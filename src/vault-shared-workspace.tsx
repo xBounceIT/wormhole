@@ -13,6 +13,8 @@ import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   Cable,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   Folder,
   FolderOpen,
@@ -537,6 +539,8 @@ const catalogIcons = {
   edit: <Pencil />,
   notes: <NotebookText />,
   refresh: <RefreshCw />,
+  previous: <ChevronLeft />,
+  next: <ChevronRight />,
 } satisfies Record<SharedCatalogIcon, ReactNode>;
 
 function SharedTitlebar() {

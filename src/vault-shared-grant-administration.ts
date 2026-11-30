@@ -256,7 +256,7 @@ export function mountSharedGrantAdministration(
       ? 'Folder grants apply to descendants. Changing where a credential is used requires Reveal on that credential.'
       : 'Direct grants are listed here. Folder grants apply to descendants. Write implies Reveal.';
     const tabs = document.createElement('div');
-    tabs.className = 'shared-setup-actions';
+    tabs.className = 'shared-setup-actions workspace-admin-grant-tabs';
     const accounts = button('Account grants', () => open(node, 'account'));
     const team = button('Group grants', () => open(node, 'group'));
     accounts.setAttribute('aria-pressed', String(kind === 'account'));
@@ -300,6 +300,7 @@ export function mountSharedGrantAdministration(
 
     const editor = (grant?: DirectNodeGrant) => {
       const editor = document.createElement('fieldset');
+      editor.className = 'workspace-admin-grant-card';
       const caption = document.createElement('legend');
       caption.textContent =
         grant?.label ?? (kind === 'account' ? 'New account grant' : 'New group grant');
@@ -312,37 +313,43 @@ export function mountSharedGrantAdministration(
         );
         editor.append(subject);
       }
+      const permissions = document.createElement('div');
+      permissions.className = 'workspace-admin-permissions';
       const options = workspacePermissionLabels.map((name, bit) => {
         const label = document.createElement('label');
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.checked = !!((grant?.mask ?? 0) & (1 << bit));
         label.append(input, name);
-        editor.append(label);
+        permissions.append(label);
         return input;
       });
-      editor.append(
-        button(grant ? 'Save permissions' : 'Add grant', () => {
-          const mask = options.reduce(
-            (mask, input, bit) => mask | (input.checked ? 1 << bit : 0),
-            0,
-          );
-          if (!mask) {
-            status.textContent = 'Choose at least one permission or revoke the grant.';
-            return;
-          }
-          const ref = grant
-            ? { subjectId: grant.subjectId }
-            : kind === 'group'
-              ? { subjectId: subject.value }
-              : { login: subject.value };
-          save(ref, grant?.revision ?? '0', mask);
-        }),
-      );
-      if (grant)
-        editor.append(
-          button('Revoke grant', () => save({ subjectId: grant.subjectId }, grant.revision, 0)),
+      editor.append(permissions);
+      const actions = document.createElement('div');
+      actions.className = 'shared-setup-actions';
+      const commit = button(grant ? 'Save permissions' : 'Add grant', () => {
+        const mask = options.reduce((mask, input, bit) => mask | (input.checked ? 1 << bit : 0), 0);
+        if (!mask) {
+          status.textContent = 'Choose at least one permission or revoke the grant.';
+          return;
+        }
+        const ref = grant
+          ? { subjectId: grant.subjectId }
+          : kind === 'group'
+            ? { subjectId: subject.value }
+            : { login: subject.value };
+        save(ref, grant?.revision ?? '0', mask);
+      });
+      commit.classList.remove('startup-button-secondary');
+      if (grant) {
+        const revoke = button('Revoke grant', () =>
+          save({ subjectId: grant.subjectId }, grant.revision, 0),
         );
+        revoke.classList.add('workspace-admin-revoke');
+        actions.append(revoke);
+      }
+      actions.append(commit);
+      editor.append(actions);
       controls.append(editor);
       return { editor, subject };
     };

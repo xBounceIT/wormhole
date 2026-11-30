@@ -93,6 +93,7 @@ export function mountSharedAdministration(
   location.className = 'workspace-admin-location';
   location.textContent = 'Credential slots';
   const sectionLabel = document.createElement('label');
+  sectionLabel.className = 'workspace-admin-section';
   sectionLabel.textContent = 'Section';
   const section = document.createElement('select');
   for (const [value, label] of Object.entries(sections))

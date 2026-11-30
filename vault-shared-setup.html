@@ -8,10 +8,11 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     />
     <link rel="stylesheet" href="/src/startup.css" />
+    <link rel="stylesheet" href="/src/vault-dialog.css" />
     <link rel="stylesheet" href="/src/vault-shared-administration.css" />
     <title>Create a shared workspace</title>
   </head>
-  <body>
+  <body class="vault-dialog vault-shared-dialog">
     <main class="startup-shell"><section class="startup-card shared-setup-card"></section></main>
     <script type="module" src="/src/vault-shared-setup.ts"></script>
   </body>

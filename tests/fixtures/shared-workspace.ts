@@ -1078,7 +1078,13 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
       pane + ' directory tree did not display the returned folders',
     );
   }
-  for (const button of card.querySelectorAll<HTMLButtonElement>('.shared-catalog-button')) {
+  check(
+    card.querySelector<HTMLElement>('.shared-catalog-pager')?.checkVisibility() === false,
+    'single-page catalog exposed inactive pagination controls',
+  );
+  for (const button of card.querySelectorAll<HTMLButtonElement>(
+    '.shared-catalog-button:not([hidden])',
+  )) {
     const glyph = button.querySelector('use')!;
     const id = glyph.getAttribute('href')!.slice(1);
     const bounds = button.getBoundingClientRect();

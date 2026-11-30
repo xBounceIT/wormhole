@@ -4,6 +4,7 @@
 :root .vault-dialog .startup-shell {
   min-height: 100%;
   height: auto;
+  padding: clamp(12px, 3vw, 24px);
   background: var(--sidebar);
   color: var(--foreground);
   font:
@@ -15,8 +16,9 @@
 :root .vault-dialog .startup-card {
   width: min(460px, 100%);
   min-width: 0;
-  padding: 24px;
+  padding: clamp(16px, 4vw, 24px);
   border-color: var(--border);
+  border-radius: 16px;
   background: var(--card);
   box-shadow: 0 8px 24px rgb(0 0 0 / 9%);
 }
@@ -41,6 +43,9 @@
 .vault-dialog .startup-status {
   font-size: 12px;
 }
+.vault-dialog .startup-card [hidden] {
+  display: none;
+}
 .vault-dialog :is(.startup-status, [role='status']):empty {
   display: none;
 }
@@ -63,10 +68,18 @@
   height: 32px;
   padding: 4px 10px;
   border: 1px solid var(--input);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
+}
+
+:root.dark .vault-dialog .startup-card :is(input:not([type='checkbox']), select, textarea) {
+  background: color-mix(in oklab, var(--input) 30%, transparent);
+}
+
+:root .vault-dialog .startup-password-field input {
+  padding-inline-end: 36px;
 }
 
 :root .vault-dialog .startup-card textarea {
@@ -85,17 +98,19 @@
 }
 
 :root .vault-dialog .startup-card :is(input, select, textarea, button):focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  border-color: var(--ring);
+  outline: 3px solid color-mix(in srgb, var(--ring) 48%, transparent);
+  outline-offset: 0;
   box-shadow: none;
 }
 
 .vault-dialog .startup-card .startup-button {
   width: auto;
-  min-height: 30px;
+  min-height: 32px;
   margin: 0;
   padding: 4px 11px;
   border: 1px solid transparent;
+  border-radius: 8px;
   background: var(--primary);
   color: var(--primary-foreground);
   font-size: 12px;
@@ -103,13 +118,16 @@
 }
 .vault-dialog .startup-card .startup-button-secondary {
   border-color: var(--border);
-  background: var(--card);
+  background: var(--background);
   color: var(--foreground);
 }
-.vault-dialog .startup-button-secondary:hover:not(:disabled) {
-  background: var(--accent);
+.vault-dialog .startup-card .startup-button:not(.startup-button-secondary):hover:not(:disabled) {
+  background: color-mix(in oklab, var(--primary) 80%, transparent);
 }
-.vault-dialog-actions {
+.vault-dialog .startup-card .startup-button-secondary:hover:not(:disabled) {
+  background: var(--muted);
+}
+.vault-dialog :is(.vault-dialog-actions, .vault-rdp-credentials-actions) {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;

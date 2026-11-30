@@ -27,7 +27,9 @@ export type SharedCatalogIcon =
   | 'credential'
   | 'edit'
   | 'notes'
-  | 'refresh';
+  | 'refresh'
+  | 'previous'
+  | 'next';
 
 function catalogIcon(name: SharedCatalogIcon) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -84,16 +86,14 @@ export function mountSharedCatalogScreen(
   const title = document.createElement('h2');
   title.textContent = 'Connections';
   header.append(title, refresh);
-  const pageButton = (label: string) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'startup-button startup-button-secondary';
-    button.textContent = label;
+  const pageButton = (icon: 'previous' | 'next', label: string) => {
+    const button = catalogButton(icon, label);
+    button.classList.add('shared-catalog-page-button');
     button.hidden = true;
     return button;
   };
-  const previous = pageButton('Previous page');
-  const next = pageButton('Next page');
+  const previous = pageButton('previous', 'Previous page');
+  const next = pageButton('next', 'Next page');
   const pager = document.createElement('nav');
   pager.className = 'shared-catalog-pager';
   pager.setAttribute('aria-label', 'Shared catalog pages');

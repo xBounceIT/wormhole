@@ -193,14 +193,42 @@
   min-height: 0;
   display: flex;
 }
-.shared-catalog-pager:not([hidden]) {
+.shared-catalog-pager:not([hidden]),
+.shared-editor-page-actions:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 6px;
 }
 
-.shared-catalog-pager [hidden] {
+.shared-catalog-pager [hidden],
+.shared-editor-page-actions [hidden] {
   display: none;
+}
+
+.shared-workspace .shared-catalog-page-button:not([hidden]) {
+  display: inline-flex;
+  width: auto;
+  height: 28px;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: 8px;
+}
+
+.shared-workspace .shared-catalog-page-button span {
+  display: inline;
+}
+
+.shared-catalog-pager button:last-child svg {
+  order: 1;
+}
+
+.shared-catalog-page-button:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: 1px;
+}
+
+.shared-editor-page-actions {
+  grid-column: 1 / -1;
 }
 
 .shared-catalog-actions {
