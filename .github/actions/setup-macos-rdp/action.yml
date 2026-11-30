@@ -11,8 +11,26 @@ runs:
         fetch-depth: 0
         path: obj/rdp-vcpkg
         persist-credentials: false
+    - name: Identify the macOS compiler and SDK
+      id: sdk
+      shell: bash
+      run: |
+        set -euo pipefail
+        fingerprint=$( { xcodebuild -version; xcrun --sdk macosx --show-sdk-version; } | shasum -a 256 | cut -d' ' -f1 )
+        echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+    - name: Restore vcpkg binary packages for pinned RDP dependencies
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/wormhole-rdp-vcpkg
+        key: macos-rdp-vcpkg-v1-${{ runner.arch }}-${{ steps.sdk.outputs.fingerprint }}-${{ hashFiles('.github/actions/setup-macos-rdp/action.yml', 'tools/macos-freerdp/**') }}
+        # vcpkg still validates each archived package by its compiler/triplet ABI hash.
     - shell: bash
       run: |
-        brew install cmake ninja pkgconf
+        set -euo pipefail
+        if ! command -v cmake >/dev/null || ! command -v ninja >/dev/null || ! command -v pkgconf >/dev/null; then
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake ninja pkgconf
+        fi
         "$GITHUB_WORKSPACE/obj/rdp-vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+        mkdir -p "$RUNNER_TEMP/wormhole-rdp-vcpkg"
+        echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/wormhole-rdp-vcpkg" >> "$GITHUB_ENV"
         echo "WORMHOLE_RDP_VCPKG_ROOT=$GITHUB_WORKSPACE/obj/rdp-vcpkg" >> "$GITHUB_ENV"

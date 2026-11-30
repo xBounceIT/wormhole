@@ -9,8 +9,11 @@ import {
   discoverGoModules,
   discoverTypeScriptTests,
   parseGoCoverage,
+  parseGoTestList,
+  parseTestShard,
   partitionTypeScriptTests,
   runGoCoverage,
+  selectTestShard,
 } from '../scripts/test-coverage.ts';
 
 test('Go coverage parsing is exact and fails closed', () => {
@@ -32,6 +35,29 @@ test('Go coverage parsing is exact and fails closed', () => {
   assert.throws(
     () => parseGoCoverage('mode: set\nexample.go:1.1,2.2 9007199254740992 1'),
     /invalid counters/,
+  );
+});
+
+test('shards are balanced and collectively run each discovered test exactly once', () => {
+  const tests = ['long.ts', 'medium.ts', 'short-a.ts', 'short-b.ts', 'short-c.ts'];
+  const times = new Map([
+    ['long.ts', 30],
+    ['medium.ts', 20],
+  ]);
+  const weight = (name: string) => times.get(name) ?? 5;
+  const first = selectTestShard(tests, parseTestShard('1/2'), weight);
+  const second = selectTestShard(tests, parseTestShard('2/2'), weight);
+  assert.deepEqual(first, ['long.ts', 'short-c.ts']);
+  assert.deepEqual(second, ['medium.ts', 'short-a.ts', 'short-b.ts']);
+  assert.deepEqual([...first, ...second].toSorted(), tests.toSorted());
+  for (const invalid of ['0/2', '3/2', '1/0', '1/33', 'a/b', '2']) {
+    assert.throws(() => parseTestShard(invalid), /shard/);
+  }
+  assert.deepEqual(
+    parseGoTestList(
+      'TestShared\r\nFuzzDecoder\r\nExampleConn_data\r\nok \texample.com/backend\t0.001s\r\n',
+    ),
+    ['TestShared', 'FuzzDecoder', 'ExampleConn_data'],
   );
 });
 

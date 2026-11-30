@@ -97,6 +97,59 @@ export function partitionTypeScriptTests(repositoryRoot: string) {
   return { unit, integration };
 }
 
+interface Shard {
+  index: number;
+  count: number;
+}
+
+export function parseTestShard(value: string): Shard {
+  const match = /^(\d+)\/(\d+)$/.exec(value);
+  if (!match) throw new Error('Expected a test shard in the form index/count.');
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  if (
+    !Number.isSafeInteger(index) ||
+    !Number.isSafeInteger(count) ||
+    index < 1 ||
+    index > count ||
+    count > 32
+  ) {
+    throw new Error('Test shard index must be between 1 and the shard count (max 32).');
+  }
+  return { index, count };
+}
+
+// Relative Windows CI durations in seconds; unknown files still run, with a
+// conservative default weight. Keep each whole file on one serial runner.
+const integrationWeights: Readonly<Record<string, number>> = {
+  'sftp-pane.test.ts': 51,
+  'sidebar-layout.test.ts': 50,
+  'auth-prompt.test.ts': 48,
+  'xterm-terminal.test.ts': 28,
+  'settings-dialog.test.ts': 23,
+  'rdp-canvas-surface.test.ts': 17,
+  'tunnels-page.test.ts': 16,
+  'web-browser-native.test.ts': 15,
+  'web-browser-routing.test.ts': 15,
+  'forcepoint-editor.test.ts': 14,
+  'ssh-certificate-ui.test.ts': 12,
+};
+
+export function selectTestShard(
+  tests: string[],
+  shard: Shard,
+  weight: (name: string) => number,
+): string[] {
+  const bins = Array.from({ length: shard.count }, () => ({ cost: 0, tests: [] as string[] }));
+  for (const name of tests.toSorted((a, b) => weight(b) - weight(a) || a.localeCompare(b))) {
+    const next = bins.reduce((lightest, bin) => (bin.cost < lightest.cost ? bin : lightest));
+    next.tests.push(name);
+    next.cost += weight(name);
+  }
+  const selected = new Set(bins[shard.index - 1]?.tests);
+  return tests.filter((name) => selected.has(name));
+}
+
 function run(command: string, args: string[], cwd: string, env = process.env): void {
   const result = spawnSync(command, args, { cwd, env, stdio: 'inherit' });
   if (result.error) throw result.error;
@@ -109,8 +162,13 @@ export function runTypeScriptTests(
   repositoryRoot: string,
   lane: 'unit' | 'integration',
   coverage = false,
+  shard?: Shard,
 ): void {
-  const tests = partitionTypeScriptTests(repositoryRoot)[lane];
+  if (shard && lane !== 'integration') throw new Error('Only Electron integration is sharded.');
+  const discovered = partitionTypeScriptTests(repositoryRoot)[lane];
+  const tests = shard
+    ? selectTestShard(discovered, shard, (path) => integrationWeights[basename(path)] ?? 5)
+    : discovered;
   if (tests.length === 0) {
     if (lane === 'unit') throw new Error('No TypeScript or JavaScript unit tests were found.');
     return;
@@ -124,7 +182,8 @@ ${lane === 'unit' ? 'Node unit' : 'Renderer and platform integration'}: ${tests.
   // Never run those fixtures as instrumentation-side substitutes or in parallel.
   // Node propagates a parent's V8 coverage directory into spawned processes
   // unless explicitly overridden. Own our report directory and always opt
-  // native fixtures out, including when invoked by another test runner.
+  // native fixtures out, including when invoked by another test runner. Each
+  // CI shard still runs one file at a time on its own isolated runner.
   const directory = instrument ? mkdtempSync(join(tmpdir(), 'wormhole-node-coverage-')) : null;
   try {
     run(
@@ -191,10 +250,41 @@ export function parseGoCoverage(contents: string): GoCoverage {
   return { covered, total };
 }
 
+export function parseGoTestList(output: string): string[] {
+  return output.split(/\r?\n/).filter((line) => /^(?:Test|Fuzz|Example)[A-Za-z0-9_]*$/.test(line));
+}
+
+function captureGo(cwd: string, args: string[]): string {
+  const result = spawnSync('go', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Go ${args[0]} failed with status ${result.status}.`);
+  return result.stdout.trim();
+}
+
+function goTestList(cwd: string, coverage: boolean): string[] {
+  const tests = parseGoTestList(
+    captureGo(cwd, ['test', '-list=.', ...(coverage ? ['-cover'] : []), '.']),
+  );
+  if (!tests.length) throw new Error('No backend Go tests discovered.');
+  return tests;
+}
+
+const backendTestWeights: Readonly<Record<string, number>> = {
+  TestOwnedHelperSurvivesOnlyWhileBackendIsAlive: 10,
+};
+
+type GoLane = 'backend' | 'sidecars';
+
 export function runGoTests(
   repositoryRoot: string,
   coverage = false,
   runCommand: typeof run = run,
+  lane?: GoLane,
+  shard?: Shard,
 ): void {
   const goModules = discoverGoModules(repositoryRoot);
   if (goModules.length === 0) throw new Error('No Go modules were found.');
@@ -209,19 +299,31 @@ export function runGoTests(
       'Windows credential reader: not executable on this host; Windows CI runs its tests.',
     );
   }
+  const backend = join(repositoryRoot, 'tools', 'wormhole-backend');
+  const selectedModules = lane
+    ? goModules.filter((path) => (path === backend) === (lane === 'backend'))
+    : goModules;
+  if (shard && lane !== 'backend') throw new Error('Only the backend Go lane is sharded.');
+  if (lane && selectedModules.length === 0) throw new Error(`No Go modules in the ${lane} lane.`);
   const temporaryDirectory = coverage ? mkdtempSync(join(tmpdir(), 'wormhole-coverage-')) : null;
   let covered = 0;
   let total = 0;
   let completeReport = true;
 
   console.log(`
-Go tests: ${goModules.length} modules plus the patched SMB contract when present`);
+Go tests: ${selectedModules.length} modules${shard ? `, shard ${shard.index}/${shard.count}` : ''}`);
   try {
-    for (const [index, modulePath] of goModules.entries()) {
-      const profile = temporaryDirectory && join(temporaryDirectory, `module-${index}.out`);
+    const check = (modulePath: string, args: string[], label: string) => {
+      const profile = temporaryDirectory && join(temporaryDirectory, `${label}.out`);
       runCommand(
         'go',
-        ['test', '-timeout=10m', './...', ...(profile ? [`-coverprofile=${profile}`] : [])],
+        [
+          'test',
+          '-timeout=10m',
+          ...args,
+          ...(lane ? ['-count=1'] : []),
+          ...(profile ? [`-coverprofile=${profile}`] : []),
+        ],
         modulePath,
       );
       if (profile) {
@@ -230,21 +332,50 @@ Go tests: ${goModules.length} modules plus the patched SMB contract when present
           covered += results.covered;
           total += results.total;
           console.log(
-            `  ${basename(modulePath)}: ${((100 * results.covered) / results.total).toFixed(2)}% ` +
+            `  ${label}: ${((100 * results.covered) / results.total).toFixed(2)}% ` +
               `(${results.covered}/${results.total})`,
           );
         } catch (error) {
           completeReport = false;
-          console.warn(`Coverage unavailable for ${basename(modulePath)}: ${String(error)}`);
+          console.warn(`Coverage unavailable for ${label}: ${String(error)}`);
         }
       }
+    };
+    for (const modulePath of selectedModules) {
+      const name = basename(modulePath);
+      if (!shard) {
+        check(modulePath, ['./...'], name);
+        continue;
+      }
+      const mainShard = selectTestShard(
+        goTestList(modulePath, coverage),
+        shard,
+        (name) => backendTestWeights[name] ?? 1,
+      );
+      if (!mainShard.length) throw new Error('Backend Go shard did not select tests.');
+      // Go’s test names are identifiers, so this exact regex needs no escaping.
+      check(modulePath, ['.', `-run=^(${mainShard.join('|')})$`], name);
+      if (shard.index === 1) {
+        // Keep subpackage names independent of the root-package filter.
+        const root = captureGo(modulePath, ['list', '.']);
+        const packages = captureGo(modulePath, ['list', './...'])
+          .split(/\r?\n/)
+          .filter((pkg) => pkg !== root);
+        if (packages.length) check(modulePath, packages, `${name}-subpackages`);
+      }
     }
-    const backend = join(repositoryRoot, 'tools', 'wormhole-backend');
-    if (goModules.includes(backend)) {
+    if ((!lane && goModules.includes(backend)) || lane === 'sidecars') {
       // The replacement module is outside ./...; run only its Wormhole contract tests.
       runCommand(
         'go',
-        ['test', '-timeout=10m', 'github.com/cloudsoda/go-smb2', '-run', 'TestWormhole'],
+        [
+          'test',
+          '-timeout=10m',
+          'github.com/cloudsoda/go-smb2',
+          '-run',
+          'TestWormhole',
+          ...(lane ? ['-count=1'] : []),
+        ],
         backend,
       );
     }
@@ -253,7 +384,7 @@ Go tests: ${goModules.length} modules plus the patched SMB contract when present
   }
 
   if (coverage && total > 0) {
-    const label = completeReport ? 'aggregate' : 'aggregate (partial)';
+    const label = shard ? 'current shard' : completeReport ? 'aggregate' : 'aggregate (partial)';
     console.log(`  ${label}: ${((100 * covered) / total).toFixed(2)}% (${covered}/${total})`);
   }
 }
@@ -276,9 +407,28 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       throw new Error('Unknown test option.');
     if (!lane && !option) main(root);
     else if (lane === 'unit') runTypeScriptTests(root, lane, option === '--coverage');
-    else if (lane === 'integration' && !option) runTypeScriptTests(root, lane);
-    else if (lane === 'go') runGoTests(root, option === '--coverage');
-    else throw new Error('Expected unit, integration, or go.');
+    else if (lane === 'integration' && !option) {
+      const shard = process.env.WORMHOLE_TEST_SHARD;
+      runTypeScriptTests(
+        root,
+        lane,
+        false,
+        shard === undefined ? undefined : parseTestShard(shard),
+      );
+    } else if (lane === 'go') {
+      const group = process.env.WORMHOLE_GO_TEST_LANE;
+      if (group !== undefined && group !== 'backend' && group !== 'sidecars') {
+        throw new Error('Expected backend or sidecars for WORMHOLE_GO_TEST_LANE.');
+      }
+      const shard = process.env.WORMHOLE_TEST_SHARD;
+      runGoTests(
+        root,
+        option === '--coverage',
+        run,
+        group,
+        shard === undefined ? undefined : parseTestShard(shard),
+      );
+    } else throw new Error('Expected unit, integration, or go.');
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Test execution failed.');
     process.exitCode = 1;
