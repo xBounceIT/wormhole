@@ -178,14 +178,23 @@ jobs:
           dotnet format tools/wormhole-rdp-host/Tests/Wormhole.RdpHost.Tests.csproj --verify-no-changes --severity warn
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Test Electron, backend, and sidecars
-        run: npm run test:electron
+      - name: Build Electron main and preload
+        run: npm run build:electron
 
-      - name: Report unit and backend coverage
-        run: npm run test:coverage
+      - name: Test Node units and report loaded-module coverage
+        run: npm run test:unit -- --coverage
 
-      - name: Build application
-        run: npm run build
+      - name: Test Electron and platform integration
+        run: npm run test:integration
+
+      - name: Test Go backend and sidecars and report statement coverage
+        run: npm run test:go -- --coverage
+
+      - name: Test Windows RDP helper
+        run: npm run test:rdp-host
+
+      - name: Build renderer and backend
+        run: npm run build:renderer && npm run build:backend
 
       - name: Build Windows RDP helper (x64 and arm64)
         run: npm run build:rdp-host && npm run build:rdp-host:arm64

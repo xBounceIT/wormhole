@@ -179,9 +179,30 @@ Build the renderer, Electron process, and current-host Go backend:
 
     npm run build
 
-Run the complete Electron, Go, and helper test suite:
+On Windows, run the complete Electron, Go, and helper test suite:
 
     npm run test:electron
+
+Windows CI executes the same Node and Go tests once, in separate stages:
+
+- `npm run test:unit -- --coverage`: fast Node tests with informational loaded-module coverage.
+- `npm run test:integration`: real renderer, window, and cross-process tests without Node coverage instrumentation. This retains native keyboard and focus, preference persistence, credential handling, and browser/session routing tests.
+- `npm run test:go -- --coverage`: all maintained Go modules, including the vendored IPsec engine and the dedicated SMB replacement regression check, plus per-module and aggregate statement coverage.
+- `npm run test:rdp-host`: unchanged Windows .NET helper tests. Native build and packaging checks for Windows, Linux and macOS remain separate.
+
+`npm run test:coverage` runs the Node and Go lanes above locally, without running
+the renderer tests a second time for reporting. The Windows-only Go credential
+reader is explicitly marked as not executable on other hosts. Coverage percentages
+are not test pass thresholds. Existing focused commands remain available. When adding a
+renderer or platform fixture that should not run under V8 instrumentation,
+list it in `scripts/test-coverage.ts`.
+
+The sidebar tests verify scaled layout and hit targets, keyboard/focus,
+dragging, and preference persistence rather than comparing compositor pixels.
+Set `WORMHOLE_TEST_SCREENSHOTS` to an existing directory for diagnostic captures,
+or `WORMHOLE_TEST_RENDERER_COVERAGE=1` to inspect V8 blocks in the sidebar fixture.
+`WORMHOLE_TEST_NATIVE_COVERAGE=1` opts into the GCC/gcov diagnostic for the
+OpenVPN factory fixture where that compiler is available.
 
 WireGuard tests use an in-memory transport while exercising device startup and
 cleanup. They do not open host UDP listeners, so Windows Firewall does not prompt
