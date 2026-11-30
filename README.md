@@ -3,10 +3,6 @@
 A modern, cross-platform, tabbed, multi-protocol connection manager inspired
 by [mRemoteNG](https://mremoteng.org).
 
-> Status: active development. The only product and release target is the
-> Electron application. The former .NET 10 / WinUI 3 application has been
-> removed from the repository.
-
 ## Architecture and development boundary
 
 Wormhole is intentionally split into a thin frontend and a native backend:
@@ -18,11 +14,6 @@ Wormhole is intentionally split into a thin frontend and a native backend:
 - Backend: native, cross-platform Go under tools/. Go owns SQLite, migrations,
   secrets, app authentication, connection inheritance, protocols, sessions,
   VPNs, imports, logging, and updates.
-
-In other words, all application behavior is implemented in native
-cross-platform Go except for the frontend. Electron is the desktop shell and
-bridge, not a second backend. New feature work must target Electron plus Go;
-do not reintroduce the removed WinUI application.
 
 The Go core is designed to run across supported Electron hosts. Unavoidable
 operating-system integrations are isolated in Go platform adapters or narrowly
@@ -228,10 +219,9 @@ artifacts:
     npm run build:installer
     npm run build:installer:arm64
 
-The Electron application is the only release workflow. Linux releases publish
-a portable AppImage plus installable DEB and RPM packages for x86-64 and ARM64.
-Windows releases publish the installer and portable ZIP, while macOS releases
-publish the DMG.
+Linux releases publish a portable AppImage plus installable DEB and RPM packages
+for x86-64 and ARM64. Windows releases publish the installer and portable ZIP,
+while macOS releases publish the DMG.
 
 Push a tag in the form `vX.Y.Z` to release the current commit.
 
