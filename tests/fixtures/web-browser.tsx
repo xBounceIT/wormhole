@@ -576,10 +576,19 @@ async function runWebBrowserTests() {
   assert.ok(loading.querySelector('.lucide-shield'));
   await render({ status: 'failed', error: 'Tunnel unavailable' });
   assert.equal(loadingOverlay(), null, 'failure must expose Retry immediately');
+  assert.equal(document.querySelector('.browser-tab-rail'), null, 'failure hides the tab rail');
+  assert.equal(document.querySelector('header'), null, 'failure hides the navigation toolbar');
+  assert.equal(
+    document.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby'),
+    null,
+    'the canvas must not reference an unmounted tab label',
+  );
   await textClick('Retry');
   assert.deepEqual(reconnects, ['browser']);
   await render({ status: 'failed', error: undefined });
   await render({ status: 'closed' });
+  assert.equal(document.querySelector('.browser-tab-rail'), null, 'closed hides the tab rail');
+  assert.equal(document.querySelector('header'), null, 'closed hides the navigation toolbar');
   await textClick('Reconnect');
   assert.deepEqual(reconnects, ['browser', 'browser']);
   await render({
@@ -601,6 +610,13 @@ async function runWebBrowserTests() {
       })),
     },
   });
+  assert.ok(document.querySelector('.browser-tab-rail'), 'a live session restores the tab rail');
+  assert.ok(document.querySelector('header'), 'a live session restores the navigation toolbar');
+  assert.equal(
+    document.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby'),
+    'web-tab-tab-31',
+    'a live session restores the tab label',
+  );
   assert.equal(loadingOverlay()?.dataset.connectionTransition, 'exit');
   assert.equal(nativeVisible, false, 'native browser must stay below the fade');
   await React.act(async () =>
@@ -655,9 +671,16 @@ async function runWebBrowserTests() {
     },
     { bitwardenOpen: false },
   );
-  const addressForm = input.form!;
-  const toolbar = input.closest('header')!;
+  // The failed/closed renders above unmounted the toolbar, so re-query its fresh nodes.
+  const addressInput = document.querySelector<HTMLInputElement>('input')!;
+  const addressForm = addressInput.form!;
+  const toolbar = addressInput.closest('header')!;
   const canvas = section.querySelector('[role="tabpanel"]')!;
+  assert.equal(
+    getComputedStyle(canvas).borderTopLeftRadius,
+    '0px',
+    'the browser page content keeps square corners',
+  );
   const activeTab = section.querySelector('[role="tab"][aria-selected="true"]')!.parentElement!;
   assert.equal(getComputedStyle(activeTab).borderTopLeftRadius, '9px');
   assert.equal(getComputedStyle(activeTab).borderBottomLeftRadius, '0px');

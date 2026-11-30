@@ -1200,13 +1200,13 @@ test('each browser owns its profile and one VPN lease shared by all its tabs', a
     visible: true,
   });
   assert.equal(first.visible, true);
-  assert.equal(first.borderRadius, 12);
+  assert.equal(first.borderRadius, 0, 'the browser page content keeps square corners');
   await h.command('new-tab');
   const secondTabId = record.tabs.activeId;
   const second = record.view;
   assert.equal(first.visible, false);
   assert.equal(second.visible, true);
-  assert.equal(second.borderRadius, 12);
+  assert.equal(second.borderRadius, 0, 'the browser page content keeps square corners');
   assert.equal(second.webContents.getURL(), 'about:blank');
   assert.equal(record.tabs.snapshot('vpn').tabs[1].url, 'about:blank');
   assert.equal(first.webContents.session, second.webContents.session);

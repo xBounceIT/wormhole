@@ -7210,7 +7210,6 @@ class WebSurfaceManager {
     tabId: string,
     view: WebContentsView,
   ): void {
-    view.setBorderRadius(12); // Match --workspace-canvas-radius in the renderer.
     const contents = view.webContents;
     this.observeBrowserHttpResponses(contents, record);
     let faviconRequest: AbortController | undefined;
