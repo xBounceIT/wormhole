@@ -7354,7 +7354,11 @@ class WebSurfaceManager {
     if (record.target.ignoreCertErrors) {
       const origin = new URL(record.navigation.navigateUrl).origin;
       contents.on('certificate-error', (event, url, _error, _certificate, callback) => {
-        if (URL.parse(url)?.origin !== origin) return;
+        const certificateUrl = URL.parse(url);
+        // Chromium reports secure WebSocket upgrades under wss:, even when the HTTPS
+        // page and its console use the same appliance and port through the VPN.
+        if (record.vpn && certificateUrl?.protocol === 'wss:') certificateUrl.protocol = 'https:';
+        if (certificateUrl?.origin !== origin) return;
         const epoch = authSession.authorizationEpoch;
         const leaseId = record.tunnelLeaseId;
         const canTrust = () =>
