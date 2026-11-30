@@ -54,17 +54,26 @@ export function mountSharedCertificateRenewal(
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const certificate = document.createElement('label');
-  certificate.textContent = 'Renewed server certificate (PEM)';
+  const certificateTitle = document.createTextNode('Renewed server certificate (PEM)');
   certificate.hidden = true;
   const output = document.createElement('textarea');
   output.readOnly = true;
   output.spellcheck = false;
   output.rows = 5;
-  certificate.append(output);
+  certificate.append(certificateTitle, output);
   form.append(label, submit, rotate, status, certificate, retire, saveBundle, refreshKit);
   details.append(title, form);
   container.append(details);
   let disposed = false;
+  let showingStaged = false;
+  const showCertificate = (pem = '', staged = false) => {
+    showingStaged = staged;
+    certificateTitle.data = staged
+      ? 'Staged server certificate (PEM)'
+      : 'Renewed server certificate (PEM)';
+    certificate.hidden = pem === '';
+    output.value = pem;
+  };
   const setBusy = (busy: boolean) => {
     submit.disabled =
       rotate.disabled =
@@ -86,10 +95,13 @@ export function mountSharedCertificateRenewal(
       retire.hidden = !staged;
       label.hidden = submit.hidden = staged;
       if (staged) {
-        certificate.hidden = false;
-        output.value = result.serverPem;
+        showCertificate(result.serverPem, true);
         status.textContent =
           'Both CAs are trusted. Let enrolled devices receive the update, or export it for offline devices. Then install this certificate and reload PostgreSQL.';
+      } else if (showingStaged) {
+        // Another administrator can finish rotation while this panel is closed.
+        showCertificate();
+        status.textContent = '';
       }
     } catch {
       if (!disposed) failed();
@@ -152,8 +164,7 @@ export function mountSharedCertificateRenewal(
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (disposed || submit.hidden || submit.disabled) return;
-    certificate.hidden = true;
-    output.value = '';
+    showCertificate();
     const request = parseSharedCertificateRenewalRequest({ csr: input.value.trim() });
     if (!request) {
       input.value = '';
@@ -178,8 +189,7 @@ export function mountSharedCertificateRenewal(
       const result = await renew(request);
       if (disposed) return;
       if (result.status === 'issued') {
-        output.value = result.serverPem;
-        certificate.hidden = false;
+        showCertificate(result.serverPem);
         status.textContent =
           'Install this certificate on PostgreSQL and reload its TLS configuration.';
       } else if (result.status === 'invalid-csr') {

@@ -312,6 +312,30 @@ test('shared input and startup screens consume factors and keep admission separa
       }
       {
         const card=document.createElement('section');document.body.append(card);
+        let phase='staged',reads=0;
+        const clean=mountSharedCertificateRenewal(card,async()=>({status:'issued',serverPem:'fresh renewed certificate'}),()=>{throw Error('certificate panel was retired')},{
+          request:async()=>{reads++;return phase==='staged'?{status:'staged',serverPem:'previously staged certificate'}:{status:phase};},reconnect:()=>{},
+        });
+        const details=card.querySelector('details'),form=details.querySelector('form'),[input,output]=form.querySelectorAll('textarea');
+        const openState=async(open)=>{const changed=new Promise(resolve=>details.addEventListener('toggle',resolve,{once:true}));details.open=open;await changed;await tick();};
+        const status=form.querySelector('[role=status]');
+        await openState(true);
+        check(output.value==='previously staged certificate'&&!output.parentElement.hidden&&output.parentElement.textContent.includes('Staged server certificate')&&status.textContent.includes('Both CAs are trusted'),'initial staged certificate not shown');
+        await openState(false);phase='ready';await openState(true);
+        check(reads===2&&!output.value&&output.parentElement.hidden&&!status.textContent.includes('Both CAs are trusted'),'retired CA still showed stale staged material');
+        input.value='-----BEGIN CERTIFICATE REQUEST-----\\nAAAA\\n-----END CERTIFICATE REQUEST-----';
+        form.dispatchEvent(new Event('submit',{cancelable:true}));await tick();
+        check(output.value==='fresh renewed certificate'&&!output.parentElement.hidden&&output.parentElement.textContent.includes('Renewed server certificate')&&status.textContent.includes('Install this certificate'),'ordinary renewal no longer displayed');
+        await openState(false);await openState(true);
+        check(output.value==='fresh renewed certificate'&&!output.parentElement.hidden,'fresh renewal lost when the ready panel reopened');
+        await openState(false);phase='staged';await openState(true);
+        check(output.value==='previously staged certificate'&&!output.parentElement.hidden,'authoritative staged response did not replace renewal output');
+        await openState(false);phase='unavailable';await openState(true);
+        check(!output.value&&output.parentElement.hidden&&!status.textContent.includes('Both CAs are trusted'),'unavailable status retained a staged certificate');
+        clean();card.remove();
+      }
+      {
+        const card=document.createElement('section');document.body.append(card);
         const csr='-----BEGIN CERTIFICATE REQUEST-----\\nAAAA\\n-----END CERTIFICATE REQUEST-----';
         let locks=0,staged=false,stageOutcome='invalid-csr',canRetire=false,saved=null,kitResult=null;
         const dispose=mountSharedStartup(card,metadata(),{
