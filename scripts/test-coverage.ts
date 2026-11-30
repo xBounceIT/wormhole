@@ -122,17 +122,23 @@ export function parseTestShard(value: string): Shard {
 // Relative Windows CI durations in seconds; unknown files still run, with a
 // conservative default weight. Keep each whole file on one serial runner.
 const integrationWeights: Readonly<Record<string, number>> = {
-  'sftp-session.test.ts': 51,
+  'sftp-session.test.ts': 50,
   'sidebar-layout.test.ts': 50,
-  'auth-prompt.test.ts': 48,
-  'xterm-terminal.test.ts': 28,
-  'settings-dialog.test.ts': 23,
-  'rdp-canvas-surface.test.ts': 17,
-  'tunnels-page.test.ts': 16,
-  'web-surface.test.ts': 15,
-  'web-browser-routing.test.ts': 15,
+  'auth-prompt.test.ts': 43,
+  'web-browser-routing.test.ts': 28,
+  'settings-dialog.test.ts': 25,
+  'rdp-canvas-surface.test.ts': 16,
+  'xterm-terminal.test.ts': 16,
   'forcepoint-editor.test.ts': 14,
-  'ssh-certificate-ui.test.ts': 12,
+  'tree-tooltip.test.ts': 13,
+  'web-surface.test.ts': 13,
+  'ssh-certificate-ui.test.ts': 13,
+  'tunnels-page.test.ts': 10,
+  'bitwarden-operation-dialog.test.ts': 7,
+  'quick-connect-state.test.ts': 6,
+  'terminal-clipboard.test.ts': 3,
+  'update-notification.test.ts': 3,
+  'sftp-pane.test.ts': 3,
 };
 
 const unitWeights: Readonly<Record<string, number>> = {
@@ -175,7 +181,7 @@ export function runTypeScriptTests(
 ): void {
   const discovered = partitionTypeScriptTests(repositoryRoot)[lane];
   const weights = lane === 'integration' ? integrationWeights : unitWeights;
-  const defaultWeight = lane === 'integration' ? 5 : 1;
+  const defaultWeight = lane === 'integration' ? 2 : 1;
   const tests = shard
     ? selectTestShard(discovered, shard, (path) => weights[basename(path)] ?? defaultWeight)
     : discovered;
@@ -336,6 +342,7 @@ Go tests: ${selectedModules.length} modules${shard ? `, shard ${shard.index}/${s
           '-timeout=10m',
           ...args,
           ...(lane ? ['-count=1'] : []),
+          ...(lane === 'backend' ? ['-v'] : []),
           ...(profile ? [`-coverprofile=${profile}`] : []),
         ],
         modulePath,
