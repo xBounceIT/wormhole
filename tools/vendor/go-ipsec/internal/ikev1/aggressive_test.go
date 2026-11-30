@@ -27,6 +27,9 @@ type pair struct {
 	settled chan struct{}
 	closed  bool
 
+	bothFinished chan struct{}
+	finishedOnce sync.Once
+
 	// tap, when set, sees a copy of every message the initiator sends, so a
 	// test can replay or tamper with a real one.
 	tap atomic.Pointer[func([]byte)]
@@ -60,17 +63,21 @@ func (h sideHandler) Failed(err error) {
 	h.p.mu.Unlock()
 }
 
-// settle closes the completion channel once, with the pair's lock held.
+// settle notifies waiters with the pair's lock held. Some exchanges legitimately
+// fail on only one side; tests needing both outcomes wait on bothFinished.
 func (p *pair) settle(now bool) {
 	if now && !p.closed {
 		p.closed = true
 		close(p.settled)
 	}
+	if (p.initErr != nil || p.initRes != nil) && (p.respErr != nil || p.respRes != nil) {
+		p.finishedOnce.Do(func() { close(p.bothFinished) })
+	}
 }
 
 func newPair(t *testing.T, initCfg, respCfg Config) *pair {
 	t.Helper()
-	p := &pair{settled: make(chan struct{})}
+	p := &pair{settled: make(chan struct{}), bothFinished: make(chan struct{})}
 	logger := vlog.Plain(testWriter{t})
 
 	initCfg.Role = Initiator
@@ -108,11 +115,16 @@ func (w testWriter) Write(b []byte) (int, error) {
 
 func (p *pair) run(t *testing.T) {
 	t.Helper()
+	p.runUntil(t, p.settled)
+}
+
+func (p *pair) runUntil(t *testing.T, done <-chan struct{}) {
+	t.Helper()
 	p.initiator.Start()
 	select {
-	case <-p.settled:
+	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the exchange neither completed nor failed")
+		t.Fatal("the exchange did not reach the expected terminal outcome")
 	}
 }
 
@@ -226,15 +238,17 @@ func TestAggressiveModeWrongGroupKey(t *testing.T) {
 func TestAggressiveModeWrongPassword(t *testing.T) {
 	initCfg, respCfg := remoteAccessConfigs("alice", "wrong", []byte("group-secret"))
 	p := newPair(t, initCfg, respCfg)
-	p.run(t)
+	// The responder sends the rejection before publishing its local failure.
+	// The initiator may therefore report failure first on the in-memory transport.
+	p.runUntil(t, p.bothFinished)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !errors.Is(p.respErr, ErrAuth) {
-		t.Fatalf("responder failed with %v, want ErrAuth", p.respErr)
+	if !errors.Is(p.respErr, ErrAuth) || !errors.Is(p.initErr, ErrAuth) {
+		t.Errorf("want ErrAuth on both peers; responder=%v initiator=%v", p.respErr, p.initErr)
 	}
-	if p.respRes != nil {
-		t.Error("the responder established an SA for a rejected password")
+	if p.respRes != nil || p.initRes != nil {
+		t.Error("an SA was established for a rejected password")
 	}
 }
 
