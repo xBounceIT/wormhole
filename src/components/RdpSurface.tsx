@@ -57,6 +57,7 @@ export function RdpSurface({
             port={port}
             protocol="RDP"
             status={waitingForFrame ? 'Waiting for the remote desktop…' : 'Connecting to RDP…'}
+            waitingForDesktop={waitingForFrame}
             tunnelProgress={waitingForFrame ? undefined : tunnelProgress}
           />
         ) : null
@@ -88,6 +89,7 @@ function RdpSurfaceContent({
   const nativeSurfaceVisible = useRef(false);
   const boundsSignature = useRef('');
   const isConnected = status === 'connected';
+  const needsSurfaceBounds = isConnected || status === 'starting';
   const canvasEnabled = isConnected && !external && isActive && isAuthorized;
   // FreeRDP paints into the canvas. Only the Windows native window would cover the fade.
   const shouldShowNativeSurface =
@@ -103,7 +105,7 @@ function RdpSurfaceContent({
       void api?.commandRdpSession({ sessionId, operation: 'hide' }).catch(() => undefined);
     };
 
-    if (!surface || !api || !isActive || !isAuthorized) {
+    if (!surface || !api || !isActive || !isAuthorized || !needsSurfaceBounds) {
       hideNativeSurface();
       return;
     }
@@ -142,7 +144,7 @@ function RdpSurfaceContent({
       window.removeEventListener('resize', reportBounds);
       hideNativeSurface();
     };
-  }, [isActive, isAuthorized, sessionId, shouldShowNativeSurface]);
+  }, [isActive, isAuthorized, needsSurfaceBounds, sessionId, shouldShowNativeSurface]);
 
   const isFailed = status === 'failed';
 

@@ -7457,7 +7457,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
             </SidebarProvider>
           }
         >
-          <SidebarInset className="h-full min-h-0 min-w-0 bg-transparent pr-2 pb-2 in-[[data-sidebar-layout][data-revealed=false]]:pl-2">
+          <SidebarInset className="h-full min-h-0 min-w-0 bg-transparent">
             <div className="order-last shrink-0" data-sftp-recovery-notice="">
               <SftpRecoveryNotice />
             </div>
@@ -7528,7 +7528,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 />
               </SshCertificateEditorContext>
             ) : (
-              <div className="workspace-page-canvas min-h-0 flex-1 overflow-hidden">
+              <div className="workspace-canvas-frame workspace-page-canvas min-h-0 flex-1 overflow-hidden">
                 {activePage === 'credentials' ? (
                   <CredentialsPage
                     initialCredentials={credentials}
@@ -10477,7 +10477,7 @@ function SessionsPage({
       ) : null}
       {panes.length === 0 ? (
         <section
-          className="session-canvas flex flex-col items-center justify-center overflow-auto p-8 text-center"
+          className="workspace-canvas-frame session-canvas flex flex-col items-center justify-center overflow-auto p-8 text-center"
           data-session-canvas=""
         >
           <h2 className="text-lg font-semibold tracking-tight">No active sessions</h2>
@@ -10798,18 +10798,31 @@ function sessionSurfaceStyle(
       pointerEvents: 'none',
     };
   }
-  const gutter = 'var(--workspace-canvas-gutter)';
+  const { left, right, bottom, borderTopLeftRadius } = sessionCanvasEdges(rect);
   const canvasOffset = 'var(--workspace-canvas-offset)';
-  // Browser views clip their own corners. Keep the inset for the other surfaces.
+  // The browser and terminal fill the canvas; other session panels retain their own inset.
   const inset = protocol === 'ssh' || protocol === 'http' || protocol === 'https' ? 0 : 4;
   return {
-    left: `calc(${rect.x}% + ${gutter} + ${inset}px)`,
+    left: `calc(${rect.x}% + ${left} + ${inset}px)`,
     top: `calc(${rect.y}% + ${canvasOffset} + ${inset}px)`,
-    width: `max(0px, calc(${rect.width}% - 2 * (${gutter} + ${inset}px)))`,
-    height: `max(0px, calc(${rect.height}% - ${canvasOffset} - ${gutter} - ${inset * 2}px))`,
+    width: `max(0px, calc(${rect.width}% - ${left} - ${right} - ${inset * 2}px))`,
+    height: `max(0px, calc(${rect.height}% - ${canvasOffset} - ${bottom} - ${inset * 2}px))`,
+    borderRadius: inset ? 'var(--workspace-canvas-radius)' : borderTopLeftRadius,
     visibility: active ? 'visible' : 'hidden',
     pointerEvents: active ? 'auto' : 'none',
     zIndex: active ? 10 : 0,
+  };
+}
+
+function sessionCanvasEdges(rect: SessionPaneRect) {
+  const gutter = 'var(--workspace-canvas-gutter)';
+  // Leave room for internal split handles, but not at the window edges. Percentages
+  // are calculated recursively, so allow for rounding when checking the far edges.
+  return {
+    left: rect.x > 0 ? gutter : '0px',
+    right: rect.x + rect.width < 100 - 1e-6 ? gutter : '0px',
+    bottom: rect.y + rect.height < 100 - 1e-6 ? gutter : '0px',
+    borderTopLeftRadius: rect.x > 0 || rect.y > 0 ? '0px' : undefined,
   };
 }
 
@@ -10840,7 +10853,11 @@ function SessionPaneChrome({
         height: `${rect.height}%`,
       }}
     >
-      <div className="session-canvas overflow-hidden" data-session-canvas="">
+      <div
+        className="workspace-canvas-frame session-canvas overflow-hidden"
+        data-session-canvas=""
+        style={sessionCanvasEdges(rect)}
+      >
         {dropEdge ? <SessionDropPreview edge={dropEdge} /> : null}
       </div>
       <div

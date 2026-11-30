@@ -34,6 +34,8 @@ const (
 
 var rdpDisconnectGrace = 10 * time.Second
 
+const rdpTerminalExitGrace = 2 * time.Second
+
 type rdpBounds struct {
 	X      int `json:"x"`
 	Y      int `json:"y"`
@@ -170,6 +172,7 @@ type rdpProcess struct {
 	disconnectRequestID string
 	disconnectSettled   bool
 	nativeEventsDone    chan struct{}
+	nativeExitDone      chan struct{}
 	terminal            bool
 	disconnectRequested bool
 	external            bool
@@ -307,7 +310,7 @@ func (c *rdpController) start(command rdpCommand) {
 	}
 	c.mu.Unlock()
 	if existing != nil {
-		stopRdpProcess(existing)
+		existing.stopOnce.Do(func() { stopRdpProcess(existing) })
 	}
 	// Establish only after every validation/duplicate-session return above. From this point the
 	// selected launcher owns command.tunnel/forwarder and closes them on every failure path.
@@ -598,7 +601,7 @@ func (c *rdpController) startNative(command rdpCommand) {
 
 	running := &rdpProcess{
 		sessionID: command.SessionID, lifecycleID: command.LifecycleID, backend: "activex", process: cmd, stdin: process,
-		startRequestID: command.RequestID, nativeEventsDone: make(chan struct{}),
+		startRequestID: command.RequestID, nativeEventsDone: make(chan struct{}), nativeExitDone: make(chan struct{}),
 		lifecycleGeneration: command.LifecycleGeneration, tunnel: command.tunnel, forwarder: command.forwarder,
 	}
 	c.mu.Lock()
@@ -683,7 +686,13 @@ func (c *rdpController) readNativeEvents(process *rdpProcess, stdout io.ReadClos
 			continue
 		}
 		if isRdpTerminalLifecycleEvent(event) {
-			c.markProcessTerminal(process)
+			if !c.markProcessTerminal(process) {
+				continue
+			}
+			if event.Type == "disconnected" {
+				logInfo("RDP native disconnect (reason=%d, extended=%d)", nativeEvent.Code, nativeEvent.ExtendedDisconnectReason)
+			}
+			scheduleRdpTerminalCleanup(process, rdpTerminalExitGrace)
 		}
 		// The helper may include a request id for command acknowledgements, but it must never
 		// echo profile or password fields across this boundary.
@@ -695,7 +704,21 @@ func (c *rdpController) readNativeEvents(process *rdpProcess, stdout io.ReadClos
 }
 
 func isRdpTerminalLifecycleEvent(event rdpEvent) bool {
-	return event.RequestID == "" && (event.Type == "disconnected" || event.Type == "fatalError")
+	return event.RequestID == "" && (event.Type == "disconnected" || event.Type == "fatalError" || event.Type == "error")
+}
+
+func scheduleRdpTerminalCleanup(process *rdpProcess, grace time.Duration) {
+	go func() {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-process.nativeExitDone:
+		case <-timer.C:
+			// Close the retired helper even if ActiveX teardown stalls on its STA. Only
+			// this process is affected; a replacement session may already have started.
+			process.stopOnce.Do(func() { stopRdpProcess(process) })
+		}
+	}()
 }
 
 func (process *rdpProcess) recordStartResponse(event rdpEvent) {
@@ -871,12 +894,16 @@ func (c *rdpController) startFreeRdp(command rdpCommand) {
 
 func (c *rdpController) waitForExit(process *rdpProcess) {
 	err := process.process.Wait()
+	if process.nativeExitDone != nil {
+		close(process.nativeExitDone)
+	}
 	if process.nativeEventsDone != nil {
 		<-process.nativeEventsDone
 	}
 	c.mu.Lock()
 	wasCurrent := false
 	disconnectRequested := process.disconnectRequested
+	terminal := process.terminal
 	if current, ok := c.processes[process.sessionID]; ok && current == process {
 		delete(c.processes, process.sessionID)
 		wasCurrent = true
@@ -887,9 +914,9 @@ func (c *rdpController) waitForExit(process *rdpProcess) {
 	}
 	process.forwarder.close()
 	process.tunnel.close()
-	if !wasCurrent {
-		// A terminal native event may have been replaced by a fast Retry. Do not emit a stale
-		// exited event that could overwrite the new attempt's UI state.
+	if !wasCurrent || (terminal && !disconnectRequested) {
+		// The native terminal event already reported the reason. A later process exit
+		// (including a forced cleanup) must not overwrite it or a fast replacement.
 		return
 	}
 	unansweredStart := process.unansweredStartRequestID()
@@ -931,8 +958,9 @@ func rdpProcessExitCode(err error, disconnectRequested bool) int {
 func (c *rdpController) forward(command rdpCommand) {
 	c.mu.Lock()
 	process := c.processes[command.SessionID]
+	terminal := process != nil && process.terminal
 	c.mu.Unlock()
-	if process == nil {
+	if process == nil || terminal {
 		if isRdpNoopWithoutProcess(command.Op) {
 			writeRdpEvent(rdpEvent{Type: "ack", RequestID: command.RequestID, SessionID: command.SessionID, LifecycleID: command.LifecycleID})
 			return
@@ -995,12 +1023,14 @@ func (c *rdpController) forward(command rdpCommand) {
 	writeRdpEvent(rdpEvent{Type: "ack", RequestID: command.RequestID, SessionID: command.SessionID, LifecycleID: command.LifecycleID, Backend: process.backend})
 }
 
-func (c *rdpController) markProcessTerminal(process *rdpProcess) {
+func (c *rdpController) markProcessTerminal(process *rdpProcess) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current, ok := c.processes[process.sessionID]; ok && current == process {
-		process.terminal = true
+	if c.processes[process.sessionID] != process || process.terminal {
+		return false
 	}
+	process.terminal = true
+	return true
 }
 
 func (c *rdpController) markProcessDisconnectRequested(process *rdpProcess) {

@@ -97,17 +97,15 @@ export function applyRdpBackendEvent<T extends RdpSessionState>(
     };
   }
   if (event.type === 'exited') {
-    const failed = session.rdpStatus === 'failed' || (event.code ?? 0) !== 0;
+    if (session.rdpStatus === 'failed' || session.rdpStatus === 'disconnected') return session;
+    const failed = (event.code ?? 0) !== 0;
     return {
       ...session,
       rdpStatus: failed ? 'failed' : 'disconnected',
       rdpBackend: backend,
       rdpExternal: false,
-      rdpError: failed
-        ? event.code && event.code !== 0
-          ? `The RDP client exited with code ${event.code}.`
-          : session.rdpError
-        : undefined,
+      rdpError:
+        event.message || (failed ? `The RDP client exited with code ${event.code}.` : undefined),
     };
   }
   return session;
