@@ -327,6 +327,14 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             await manager.command(owner, { sessionId, operation: 'back' });
             await waitFor(() => !guest.isLoading() && guest.getTitle() === 'New authentication source');
             await changeDraft();
+            let unloadBlocked = false;
+            guest.once('will-prevent-unload', () => { unloadBlocked = true; });
+            mcpApprovalWindowCoordinator.hasPendingApprovals = true;
+            await addressBar(address + '/help');
+            await waitFor(() => unloadBlocked && !snapshot().isLoading, 'Keep draft while MCP approval is pending');
+            assert.equal(unloadPrompts.length, initialPrompts, 'A page must not cover an MCP approval with a native dialog');
+            assert.equal(await guest.executeJavaScript("document.querySelector('#draft').value"), 'unsaved');
+            mcpApprovalWindowCoordinator.hasPendingApprovals = false;
             unloadChoices.push(0);
             await addressBar(address + '/help');
             await waitFor(() => unloadPrompts.length === initialPrompts + 1, 'Leave/Stay prompt');
