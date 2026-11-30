@@ -7488,6 +7488,13 @@ class WebSurfaceManager {
       const request = new AbortController();
       faviconRequest = request;
       const pageUrl = contents.getURL();
+      const epoch = authSession.authorizationEpoch;
+      const isCurrent = () =>
+        !request.signal.aborted &&
+        isAuthorizationEpochCurrent(epoch) &&
+        !record.disposed &&
+        !contents.isDestroyed() &&
+        contents.getURL() === pageUrl;
       const timeout = setTimeout(() => request.abort(), 5_000);
       timeout.unref();
       const client: Parameters<typeof fetchWebBrowserFavicon>[0] = {
@@ -7501,31 +7508,32 @@ class WebSurfaceManager {
             redirect: 'follow',
           });
           // Native favicon requests use the partition but have no guest WebContents id.
+          let responseUrl = url;
+          nativeRequest.on('redirect', (_statusCode, _method, redirectUrl) => {
+            responseUrl = redirectUrl;
+          });
           nativeRequest.once('response', ({ statusCode }) => {
-            if (request.signal.aborted || record.disposed || !authSession.isAccessAllowed) return;
-            const details = browserHttpFailure(statusCode, 'GET', url, 'favicon');
+            if (!isCurrent()) return;
+            const details = browserHttpFailure(statusCode, 'GET', responseUrl, 'favicon');
             if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
           });
           return nativeRequest;
         },
       };
       void (async () => {
+        let favicon: string | undefined;
         for (const url of candidates) {
-          if (request.signal.aborted) return;
-          const favicon = await fetchWebBrowserFavicon(
+          if (!isCurrent()) return;
+          favicon = await fetchWebBrowserFavicon(
             client,
             pageUrl,
             url,
             routeNavigation,
             request.signal,
           ).catch(() => undefined);
-          if (favicon) {
-            if (!request.signal.aborted && contents.getURL() === pageUrl) update({ favicon });
-            return;
-          }
+          if (favicon) break;
         }
-        if (!request.signal.aborted && contents.getURL() === pageUrl)
-          update({ favicon: undefined });
+        if (isCurrent()) update({ favicon });
       })()
         .catch(() => undefined)
         .finally(() => clearTimeout(timeout));

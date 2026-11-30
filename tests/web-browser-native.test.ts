@@ -743,6 +743,11 @@ test('browser favicons use the owning session, reject route escapes and cancel s
   finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
   await settle();
   assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
+  icon(['https://router.internal/before-lock.png']);
+  h.authSession.authorizationEpoch += 2; // A lock and unlock do not grant old requests new access.
+  finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  await settle();
+  assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
   icon(['data:image/png;base64,AQID']);
   assert.equal(requests.at(-1).url, 'data:image/png;base64,AQID');
   const finishing = finish;

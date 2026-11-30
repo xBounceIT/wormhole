@@ -172,6 +172,10 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             if (request.url === '/aa-missing-icon.svg') {
               response.writeHead(404); response.end(); return;
             }
+            if (request.url === '/icon-redirect-error') {
+              response.writeHead(302, { Location: 'http://gateway.internal:' + server.address().port + '/http-status/502/fixture-secret?token=fixture-secret' });
+              response.end(); return;
+            }
             if (request.url === '/icon-redirect') {
               response.writeHead(302, { Location: 'http://gateway.internal:' + server.address().port + '/icon.svg?probe=redirect' });
               response.end(); return;
@@ -461,6 +465,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.match(await iconRequest('http://switch.internal:' + targetPort + '/icon.svg?probe=same', '/icon.svg?probe=same'), /strictSwitch=synthetic/);
           assert.equal(await iconRequest('http://switch.internal:' + targetPort + '/icon-redirect', '/icon.svg?probe=redirect'), '', 'Redirects must not widen favicon credential authority');
           assert.match(cookieRequests.get('/icon-redirect'), /strictSwitch=synthetic/);
+          const beforeRedirectError = httpFailures().length;
+          const redirectErrorPath = '/http-status/502/fixture-secret?token=fixture-secret';
+          assert.equal(await iconRequest('http://switch.internal:' + targetPort + '/icon-redirect-error', redirectErrorPath), '');
+          await waitFor(() => httpFailures().length > beforeRedirectError, 'Final favicon HTTP failure');
+          assert.deepEqual(httpFailures().slice(beforeRedirectError), [
+            { status: 502, method: 'GET', origin: 'http://gateway.internal:' + targetPort, resource: 'favicon' },
+          ]);
           second.openDevTools({ mode: 'right', activate: false });
           await new Promise(resolve => setImmediate(resolve));
           assert.equal(second.isDevToolsOpened(), false);
