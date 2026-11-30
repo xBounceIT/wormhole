@@ -1682,6 +1682,9 @@ async function runAppIntegrationTests(handleOnly = false) {
         separator.contains(document.elementFromPoint(seamX, seamY)),
         'The sidebar resize handle stays hit-testable across themes and display scales',
       );
+      // The full focus, search, drag and persistence flow runs at the default
+      // scale. Additional native scales only repeat the layout/hit-test smoke.
+      if (handleOnly) continue;
       await move(1000, 400);
 
       const tablistBounds = tablist.getBoundingClientRect();
