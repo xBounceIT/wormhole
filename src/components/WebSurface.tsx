@@ -312,6 +312,8 @@ function WebSurfaceContent({
   };
   const tabs = browser?.tabs ?? [];
   const panelId = `web-browser-${session.id}`;
+  // A failed or closed session has no live browser surface, so its toolbar is dead chrome.
+  const chromeHidden = session.status === 'failed' || session.status === 'closed';
 
   return (
     <section
@@ -337,203 +339,212 @@ function WebSurfaceContent({
         }
       }}
     >
-      <div className="browser-tab-rail flex h-10 shrink-0 items-center gap-0.5 px-2.5">
-        <div
-          aria-label="Browser tabs"
-          className="browser-tab-list flex min-w-0 items-start self-stretch overflow-x-auto overflow-y-hidden pt-1"
-          ref={tabListRef}
-          role="tablist"
-        >
-          {tabs.map((item, index) => (
+      {!chromeHidden ? (
+        <>
+          <div className="browser-tab-rail flex h-10 shrink-0 items-center gap-0.5 px-2.5">
             <div
-              className={`flex h-8 w-[clamp(4rem,30cqw,11rem)] shrink-0 items-center rounded-t-[9px] border-t ${item.id === tab?.id ? 'browser-tab-active relative border-t-foreground/20 bg-[var(--browser-toolbar)] text-foreground' : 'border-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground motion-safe:transition-colors'}`}
-              key={item.id}
+              aria-label="Browser tabs"
+              className="browser-tab-list flex min-w-0 items-start self-stretch overflow-x-auto overflow-y-hidden pt-1"
+              ref={tabListRef}
+              role="tablist"
             >
-              <TextTooltip text={item.title}>
-                <button
-                  aria-controls={panelId}
-                  aria-selected={item.id === tab?.id}
-                  className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-t-lg pr-1 pl-3 text-xs font-medium outline-none aria-selected:font-semibold focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
-                  disabled={!ready}
-                  id={`web-tab-${item.id}`}
-                  onClick={() => command('select-tab', { tabId: item.id })}
-                  onKeyDown={(event) => {
-                    const next =
-                      event.key === 'ArrowRight'
-                        ? (index + 1) % tabs.length
-                        : event.key === 'ArrowLeft'
-                          ? (index - 1 + tabs.length) % tabs.length
-                          : event.key === 'Home'
-                            ? 0
-                            : event.key === 'End'
-                              ? tabs.length - 1
-                              : -1;
-                    if (next < 0) return;
-                    event.preventDefault();
-                    command('select-tab', { tabId: tabs[next].id });
-                    document.getElementById(`web-tab-${tabs[next].id}`)?.focus();
-                  }}
-                  role="tab"
-                  tabIndex={item.id === tab?.id ? 0 : -1}
-                  type="button"
+              {tabs.map((item, index) => (
+                <div
+                  className={`flex h-8 w-[clamp(4rem,30cqw,11rem)] shrink-0 items-center rounded-t-[9px] border-t ${item.id === tab?.id ? 'browser-tab-active relative border-t-foreground/20 bg-[var(--browser-toolbar)] text-foreground' : 'border-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground motion-safe:transition-colors'}`}
+                  key={item.id}
                 >
-                  {item.isLoading ? (
-                    <LoaderCircle className="size-3 shrink-0 animate-spin" />
-                  ) : item.error ? (
-                    <AlertCircle className="size-3 shrink-0 text-destructive" />
-                  ) : (
-                    <WebTabFavicon favicon={item.favicon} />
-                  )}
-                  <span className="truncate">{item.title}</span>
-                </button>
-              </TextTooltip>
-              <button
-                aria-label={`Close ${item.title}`}
-                className="mr-0.5 grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground outline-none enabled:hover:bg-foreground/10 enabled:hover:text-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:opacity-30"
-                disabled={!ready || tabs.length === 1}
-                onClick={() => command('close-tab', { tabId: item.id })}
-                type="button"
-              >
-                <X className="size-3" />
-              </button>
+                  <TextTooltip text={item.title}>
+                    <button
+                      aria-controls={panelId}
+                      aria-selected={item.id === tab?.id}
+                      className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-t-lg pr-1 pl-3 text-xs font-medium outline-none aria-selected:font-semibold focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
+                      disabled={!ready}
+                      id={`web-tab-${item.id}`}
+                      onClick={() => command('select-tab', { tabId: item.id })}
+                      onKeyDown={(event) => {
+                        const next =
+                          event.key === 'ArrowRight'
+                            ? (index + 1) % tabs.length
+                            : event.key === 'ArrowLeft'
+                              ? (index - 1 + tabs.length) % tabs.length
+                              : event.key === 'Home'
+                                ? 0
+                                : event.key === 'End'
+                                  ? tabs.length - 1
+                                  : -1;
+                        if (next < 0) return;
+                        event.preventDefault();
+                        command('select-tab', { tabId: tabs[next].id });
+                        document.getElementById(`web-tab-${tabs[next].id}`)?.focus();
+                      }}
+                      role="tab"
+                      tabIndex={item.id === tab?.id ? 0 : -1}
+                      type="button"
+                    >
+                      {item.isLoading ? (
+                        <LoaderCircle className="size-3 shrink-0 animate-spin" />
+                      ) : item.error ? (
+                        <AlertCircle className="size-3 shrink-0 text-destructive" />
+                      ) : (
+                        <WebTabFavicon favicon={item.favicon} />
+                      )}
+                      <span className="truncate">{item.title}</span>
+                    </button>
+                  </TextTooltip>
+                  <button
+                    aria-label={`Close ${item.title}`}
+                    className="mr-0.5 grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground outline-none enabled:hover:bg-foreground/10 enabled:hover:text-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:opacity-30"
+                    disabled={!ready || tabs.length === 1}
+                    onClick={() => command('close-tab', { tabId: item.id })}
+                    type="button"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <ToolbarButton
-          disabled={!ready || tabs.length >= 32}
-          label="New tab"
-          onClick={() => command('new-tab')}
-        >
-          <Plus />
-        </ToolbarButton>
-        <TextTooltip text={vpnDetails}>
-          <div aria-live="polite" className="ml-auto min-w-0 max-w-[36%] shrink-0">
-            {vpnInterrupted ? (
-              <button
-                aria-label={vpnRecoveryLabel}
-                className="flex h-6 max-w-full items-center gap-1.5 rounded-full bg-red-700 px-2.5 text-[11px] font-medium text-white enabled:cursor-pointer enabled:hover:bg-red-800"
-                disabled={!ready || vpnReconnecting}
-                onClick={() => command('reconnect-vpn')}
-                type="button"
+            <ToolbarButton
+              disabled={!ready || tabs.length >= 32}
+              label="New tab"
+              onClick={() => command('new-tab')}
+            >
+              <Plus />
+            </ToolbarButton>
+            <TextTooltip text={vpnDetails}>
+              <div aria-live="polite" className="ml-auto min-w-0 max-w-[36%] shrink-0">
+                {vpnInterrupted ? (
+                  <button
+                    aria-label={vpnRecoveryLabel}
+                    className="flex h-6 max-w-full items-center gap-1.5 rounded-full bg-red-700 px-2.5 text-[11px] font-medium text-white enabled:cursor-pointer enabled:hover:bg-red-800"
+                    disabled={!ready || vpnReconnecting}
+                    onClick={() => command('reconnect-vpn')}
+                    type="button"
+                  >
+                    {vpnReconnecting ? (
+                      <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">{vpnRecoveryLabel}</span>
+                  </button>
+                ) : (
+                  <span className="flex h-6 items-center gap-1.5 rounded-full bg-[var(--browser-toolbar)] px-2.5 text-[11px] font-medium text-muted-foreground">
+                    {browser?.route === 'vpn' ? (
+                      <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Globe className="size-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {browser?.route === 'vpn' ? vpnLabel : 'No VPN'}
+                    </span>
+                  </span>
+                )}
+              </div>
+            </TextTooltip>
+          </div>
+          <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:flex-wrap @max-[340px]:py-1.5">
+            <div className="flex shrink-0 items-center gap-0.5 @max-[340px]:mr-auto">
+              <ToolbarButton
+                disabled={!ready || !(tab?.canGoBack ?? session.webCanGoBack)}
+                label="Back"
+                onClick={() => command('back')}
               >
-                {vpnReconnecting ? (
-                  <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
-                )}
-                <span className="truncate">{vpnRecoveryLabel}</span>
-              </button>
-            ) : (
-              <span className="flex h-6 items-center gap-1.5 rounded-full bg-[var(--browser-toolbar)] px-2.5 text-[11px] font-medium text-muted-foreground">
-                {browser?.route === 'vpn' ? (
-                  <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <Globe className="size-3.5 shrink-0" />
-                )}
-                <span className="truncate">{browser?.route === 'vpn' ? vpnLabel : 'No VPN'}</span>
-              </span>
-            )}
-          </div>
-        </TextTooltip>
-      </div>
-      <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:flex-wrap @max-[340px]:py-1.5">
-        <div className="flex shrink-0 items-center gap-0.5 @max-[340px]:mr-auto">
-          <ToolbarButton
-            disabled={!ready || !(tab?.canGoBack ?? session.webCanGoBack)}
-            label="Back"
-            onClick={() => command('back')}
-          >
-            <ArrowLeft />
-          </ToolbarButton>
-          <ToolbarButton
-            disabled={!ready || !(tab?.canGoForward ?? session.webCanGoForward)}
-            label="Forward"
-            onClick={() => command('forward')}
-          >
-            <ArrowRight />
-          </ToolbarButton>
-          <ToolbarButton
-            disabled={!ready || blank}
-            label={tab?.isLoading ? 'Stop loading' : 'Reload'}
-            onClick={() => command(tab?.isLoading ? 'stop' : 'reload')}
-          >
-            {tab?.isLoading ? <X /> : <RefreshCcw />}
-          </ToolbarButton>
-        </div>
-        <form
-          className="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-full border border-transparent bg-[var(--browser-address)] px-3 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring @max-[340px]:order-last @max-[340px]:basis-full"
-          onSubmit={(event) => {
-            event.preventDefault();
-            command('navigate', { url: address });
-          }}
-        >
-          {currentAddress.startsWith('https:') ? (
-            <LockKeyhole aria-label="HTTPS" className="size-3.5 shrink-0 text-muted-foreground" />
-          ) : (
-            <Globe aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          <input
-            aria-label="Website address"
-            autoCapitalize="none"
-            autoComplete="off"
-            className="h-full w-full min-w-0 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
-            disabled={!ready}
-            maxLength={8192}
-            onChange={(event) => setAddress(event.target.value)}
-            onFocus={(event) => event.target.select()}
-            placeholder="Enter a website address"
-            ref={addressRef}
-            spellCheck={false}
-            type="text"
-            value={address}
-          />
-        </form>
-        {session.protocol === 'https' ? (
-          <div className="flex shrink-0 items-center gap-0.5">
-            <ToolbarButton
-              disabled={!visible}
-              label="Decrease text size"
-              onClick={() => command('zoom-out')}
+                <ArrowLeft />
+              </ToolbarButton>
+              <ToolbarButton
+                disabled={!ready || !(tab?.canGoForward ?? session.webCanGoForward)}
+                label="Forward"
+                onClick={() => command('forward')}
+              >
+                <ArrowRight />
+              </ToolbarButton>
+              <ToolbarButton
+                disabled={!ready || blank}
+                label={tab?.isLoading ? 'Stop loading' : 'Reload'}
+                onClick={() => command(tab?.isLoading ? 'stop' : 'reload')}
+              >
+                {tab?.isLoading ? <X /> : <RefreshCcw />}
+              </ToolbarButton>
+            </div>
+            <form
+              className="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-full border border-transparent bg-[var(--browser-address)] px-3 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring @max-[340px]:order-last @max-[340px]:basis-full"
+              onSubmit={(event) => {
+                event.preventDefault();
+                command('navigate', { url: address });
+              }}
             >
-              <span aria-hidden="true" className="text-xs font-semibold">
-                A−
-              </span>
-            </ToolbarButton>
-            <ToolbarButton
-              disabled={!visible}
-              label="Increase text size"
-              onClick={() => command('zoom-in')}
+              {currentAddress.startsWith('https:') ? (
+                <LockKeyhole
+                  aria-label="HTTPS"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+              ) : (
+                <Globe aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <input
+                aria-label="Website address"
+                autoCapitalize="none"
+                autoComplete="off"
+                className="h-full w-full min-w-0 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+                disabled={!ready}
+                maxLength={8192}
+                onChange={(event) => setAddress(event.target.value)}
+                onFocus={(event) => event.target.select()}
+                placeholder="Enter a website address"
+                ref={addressRef}
+                spellCheck={false}
+                type="text"
+                value={address}
+              />
+            </form>
+            {session.protocol === 'https' ? (
+              <div className="flex shrink-0 items-center gap-0.5">
+                <ToolbarButton
+                  disabled={!visible}
+                  label="Decrease text size"
+                  onClick={() => command('zoom-out')}
+                >
+                  <span aria-hidden="true" className="text-xs font-semibold">
+                    A−
+                  </span>
+                </ToolbarButton>
+                <ToolbarButton
+                  disabled={!visible}
+                  label="Increase text size"
+                  onClick={() => command('zoom-in')}
+                >
+                  <span aria-hidden="true" className="text-xs font-semibold">
+                    A+
+                  </span>
+                </ToolbarButton>
+              </div>
+            ) : null}
+            {session.bitwardenPopupUrl ? (
+              <ToolbarButton
+                buttonRef={bitwardenButtonRef}
+                disabled={!visible}
+                label={bitwardenOpen ? 'Close Bitwarden' : 'Open Bitwarden'}
+                onClick={() => toggleBitwarden()}
+              >
+                <img alt="" className="size-4" src={bitwardenIcon} />
+              </ToolbarButton>
+            ) : null}
+          </header>
+          {commandError ? (
+            <p
+              className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive"
+              role="alert"
             >
-              <span aria-hidden="true" className="text-xs font-semibold">
-                A+
-              </span>
-            </ToolbarButton>
-          </div>
-        ) : null}
-        {session.bitwardenPopupUrl ? (
-          <ToolbarButton
-            buttonRef={bitwardenButtonRef}
-            disabled={!visible}
-            label={bitwardenOpen ? 'Close Bitwarden' : 'Open Bitwarden'}
-            onClick={() => toggleBitwarden()}
-          >
-            <img alt="" className="size-4" src={bitwardenIcon} />
-          </ToolbarButton>
-        ) : null}
-      </header>
-      {commandError ? (
-        <p
-          className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive"
-          role="alert"
-        >
-          {commandError}
-        </p>
+              {commandError}
+            </p>
+          ) : null}
+        </>
       ) : null}
 
       <div
         aria-label="Web browser canvas"
-        aria-labelledby={tab ? `web-tab-${tab.id}` : undefined}
-        className="relative min-h-0 flex-1 overflow-hidden rounded-[var(--workspace-canvas-radius)]"
+        aria-labelledby={tab && !chromeHidden ? `web-tab-${tab.id}` : undefined}
+        className="relative min-h-0 flex-1 overflow-hidden"
         id={panelId}
         ref={surfaceRef}
         role="tabpanel"

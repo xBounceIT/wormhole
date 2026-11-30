@@ -97,6 +97,14 @@ export async function runWebSurfaceTests() {
   await render();
   assert.equal(button('Decrease text size').disabled, false);
   assert.equal(button('Increase text size').disabled, false);
+  const pageCanvas = document.querySelector<HTMLElement>('[aria-label="Web browser canvas"]');
+  assert.ok(pageCanvas);
+  assert.equal(
+    getComputedStyle(pageCanvas).borderTopLeftRadius,
+    '0px',
+    'the browser page content keeps square corners',
+  );
+  assert.equal(getComputedStyle(pageCanvas).borderBottomRightRadius, '0px');
   await click('Decrease text size');
   assert.equal((await readWebZoom()).pageFactor, 0.9);
   await click('Increase text size');
@@ -116,7 +124,7 @@ export async function runWebSurfaceTests() {
   for (const props of [
     { isActive: false },
     { isAuthorized: false },
-    ...(['connecting', 'failed', 'closed', 'placeholder'] as const).map((status) => ({
+    ...(['connecting', 'placeholder'] as const).map((status) => ({
       session: { ...session, status },
     })),
   ]) {
@@ -127,6 +135,23 @@ export async function runWebSurfaceTests() {
     await click('Increase text size');
   }
   assert.equal(commands.length, 3, 'disabled controls must not send zoom commands');
+
+  // A failed or closed session has no live page, so the toolbar must stay out of the way.
+  for (const status of ['failed', 'closed'] as const) {
+    await render({ session: { ...session, status, error: 'VPN tunnel failed' } });
+    assert.equal(button('Reload'), null, `${status}: no navigation toolbar`);
+    assert.equal(button('Decrease text size'), null, `${status}: no zoom controls`);
+    assert.equal(document.querySelector('.browser-tab-rail'), null, `${status}: no tab rail`);
+    assert.equal(document.querySelector('header'), null, `${status}: no address header`);
+    const canvas = document.querySelector('[aria-label="Web browser canvas"]');
+    assert.ok(canvas, `${status}: the status surface stays mounted`);
+    assert.match(canvas.textContent, status === 'failed' ? /Connection failed/ : /Disconnected/);
+    assert.equal(
+      canvas.getAttribute('aria-labelledby'),
+      null,
+      `${status}: no dangling tab label without the toolbar`,
+    );
+  }
 
   await render({ session: { ...session, protocol: 'http' } });
   await act(async () => {
