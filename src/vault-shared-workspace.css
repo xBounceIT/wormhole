@@ -1,12 +1,11 @@
+@import './vault-field-controls.css';
+
 :root .startup-shell:has(> .shared-workspace) {
   display: block;
   padding: 0;
   background: var(--sidebar);
   color: var(--sidebar-foreground);
-  font:
-    13px/1.45 'Geist Variable',
-    'Segoe UI',
-    sans-serif;
+  font: 0.875rem/1.25rem var(--wormhole-font-sans);
 }
 :root .startup-shell > .shared-workspace {
   display: flex;
@@ -207,6 +206,8 @@
 
 .shared-workspace .shared-catalog-page-button:not([hidden]) {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: auto;
   height: 28px;
   gap: 4px;
@@ -216,6 +217,13 @@
 
 .shared-workspace .shared-catalog-page-button span {
   display: inline;
+  line-height: 1rem;
+}
+
+.shared-workspace .shared-catalog-page-button svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
 }
 
 .shared-catalog-pager button:last-child svg {
@@ -344,7 +352,7 @@
 .shared-slot-manual {
   padding-top: 6px;
 }
-.shared-workspace .shared-node-editor fieldset :is(input:not([type='checkbox']), select) {
+.shared-workspace .shared-node-editor fieldset input:not([type='checkbox']) {
   min-height: 32px;
   padding: 4px 8px;
   border: 1px solid var(--input);
@@ -352,11 +360,11 @@
   background: var(--background);
   color: var(--foreground);
 }
-.shared-node-editor :is(input, select):focus-visible {
+.shared-node-editor input:not([type='checkbox']):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
-.shared-node-editor :is(input, select):disabled {
+.shared-node-editor input:not([type='checkbox']):disabled {
   opacity: 0.6;
 }
 .shared-workspace .shared-editor-actions {
@@ -482,7 +490,7 @@
   flex-shrink: 0;
 }
 .shared-session-route code {
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--wormhole-font-mono);
   color: var(--foreground);
   white-space: nowrap;
   overflow: hidden;

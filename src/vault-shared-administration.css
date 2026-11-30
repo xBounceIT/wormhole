@@ -41,8 +41,9 @@
   display: grid;
   gap: 5px;
   margin-block: 14px 6px;
-  font-size: 12px;
+  font-size: 0.875rem;
   font-weight: 500;
+  line-height: 1.125rem;
 }
 
 :root .startup-shell .workspace-admin {
@@ -111,7 +112,9 @@
   align-items: center;
   gap: 8px;
   min-height: 24px;
-  font-size: 12px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.125rem;
 }
 
 .workspace-admin-grant-card .shared-setup-actions {
@@ -150,12 +153,12 @@
 .workspace-admin-location::before {
   content: '';
   display: inline-block;
-  width: 5px;
-  height: 5px;
-  margin: 0 12px 2px 0;
-  border: solid currentColor;
-  border-width: 1px 1px 0 0;
-  transform: rotate(45deg);
+  width: 1rem;
+  height: 1rem;
+  margin-inline-end: 0.5rem;
+  vertical-align: middle;
+  background: currentColor;
+  clip-path: polygon(41% 20%, 71% 50%, 41% 80%, 35% 74%, 59% 50%, 35% 26%);
 }
 
 .workspace-admin-close {
@@ -335,14 +338,9 @@
   align-items: center;
   gap: 8px;
   padding-block: 4px;
-}
-
-.member-invitation-groups input[type='checkbox'] {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--primary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.125rem;
 }
 
 .member-invitation-delivery textarea {
@@ -350,5 +348,5 @@
   width: 100%;
   margin-block: 8px;
   resize: vertical;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--wormhole-font-mono);
 }

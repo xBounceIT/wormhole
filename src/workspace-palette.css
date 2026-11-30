@@ -1,4 +1,6 @@
 :root {
+  --wormhole-font-sans: 'Geist Variable', 'Segoe UI Variable', 'Segoe UI', sans-serif;
+  --wormhole-font-mono: 'Geist Mono', 'Cascadia Mono', Consolas, monospace;
   color-scheme: light;
   --background: oklch(1 0 0);
   --canvas: var(--background);

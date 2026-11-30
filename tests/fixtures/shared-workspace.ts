@@ -116,6 +116,7 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
   };
   let failOpen = false,
     denyUse = false,
+    showPager = false,
     resolveOpen: ((value: any) => void) | undefined;
   const record = (name: string, ...args: any[]) => {
     calls.push({ name, args });
@@ -362,7 +363,7 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
           canUse: false,
         },
       ],
-      next: null,
+      next: showPager ? { after: node.id, epoch: '1', changeSeq: '1' } : null,
     }),
     authenticateSharedVault: async () => ({
       admitted: true,
@@ -1109,6 +1110,9 @@ export async function runSharedWorkspaceTests(tls: 'off' | 'verified' = 'off') {
     deny: () => {
       denyUse = true;
     },
+    setPager: (open: boolean) => {
+      showPager = open;
+    },
     dispose,
     check,
     until,
@@ -1128,6 +1132,25 @@ export async function waitForNavigation(expanded: boolean) {
       !!sidebar.getClientRects().length === expanded,
     'the connection catalog did not reach the requested layout',
   );
+}
+export async function setCatalogPager(open: boolean) {
+  const card = document.querySelector<HTMLElement>('.shared-workspace')!;
+  (globalThis as any).sharedUI.setPager(open);
+  card.querySelector<HTMLButtonElement>('[aria-label="Refresh catalog"]')!.click();
+  const next = card.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!;
+  await until(() => next.checkVisibility() === open, 'catalog pager visibility did not update');
+  if (open) {
+    const button = next.getBoundingClientRect();
+    const icon = next.querySelector('svg')!.getBoundingClientRect();
+    check(
+      icon.width === 16 && Math.abs(icon.y + icon.height / 2 - button.y - button.height / 2) < 0.5,
+      'catalog chevron is off-center',
+    );
+    check(
+      getComputedStyle(next.querySelector('span')!).fontFamily.includes('Geist'),
+      'catalog pager lost Wormhole typography',
+    );
+  }
 }
 export async function showSharedSlotChoice() {
   const edit = document.querySelector<HTMLButtonElement>('[aria-label="Edit Windows desktop"]')!;
@@ -1153,6 +1176,8 @@ export async function showSharedSlotChoice() {
   check(
     !save.disabled &&
       list.selectedOptions[0]?.text === 'Operations remote desktop · RDP' &&
+      getComputedStyle(list).appearance === 'base-select' &&
+      getComputedStyle(list).fontSize === '14px' &&
       !dialog.querySelector('details')!.open &&
       box.left >= 0 &&
       box.right <= innerWidth &&

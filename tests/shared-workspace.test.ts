@@ -121,6 +121,9 @@ test('shared catalog mounts real terminals and file tabs with owned reconnect an
  )});assert.equal(result.sessions,2);assert.equal(result.opens,4);
  const shellBounds=await window.webContents.executeJavaScript('(()=>{const card=document.querySelector(".shared-workspace").getBoundingClientRect();const sidebar=document.querySelector(".shared-workspace-sidebar").getBoundingClientRect();const signOut=[...document.querySelectorAll("button")].find(b=>b.textContent==="Sign out").getBoundingClientRect();return [card.x,card.y,card.width===innerWidth,signOut.width<sidebar.width/2]})()');assert.deepEqual(shellBounds,[0,0,true,true]);
  await capture('shared-connect-workspace.png');
+ await window.webContents.executeJavaScript('SharedWorkspaceTests.setCatalogPager(true)');
+ await capture('shared-catalog-pager.png');
+ await window.webContents.executeJavaScript('SharedWorkspaceTests.setCatalogPager(false)');
  await window.webContents.executeJavaScript('SharedWorkspaceTests.showSharedSlotChoice()');
  if(process.env.WORMHOLE_TEST_SCREENSHOTS){
    const probe = await window.webContents.executeJavaScript('document.fonts.ready.then(()=>{const r=document.querySelector(".shared-node-editor button[type=submit]").getBoundingClientRect();return {x:Math.floor(r.left+6),y:Math.floor(r.top+r.height/2),width:1,height:1}})');
