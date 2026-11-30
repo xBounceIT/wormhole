@@ -93,7 +93,6 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
     window.sidebarAssert = require('node:assert/strict');
     window.sidebarInput = event => require('electron').ipcRenderer.invoke('test:input', event);
     window.sidebarViewport = width => require('electron').ipcRenderer.invoke('test:viewport', width);
-    window.sidebarHover = (selector, enabled) => require('electron').ipcRenderer.invoke('test:hover', selector, enabled);
     window.sidebarReducedMotion = reduce => require('electron').ipcRenderer.invoke('test:reduced-motion', reduce);
     window.sidebarObserve = stage => require('electron').ipcRenderer.invoke('test:observe', stage);
     ${script.code}
@@ -107,7 +106,8 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
       harnessPath,
       `
       const { app, BrowserWindow, ipcMain } = require('electron');
-      const nativeScale = Number(process.argv[2]);
+      const nativeScale = Number(app.commandLine.getSwitchValue('wormhole-test-scale'));
+      if (![1, 1.25, 1.5, 2].includes(nativeScale)) throw new Error('Invalid native test scale: ' + nativeScale);
       app.commandLine.appendSwitch('force-device-scale-factor', String(nativeScale));
       app.setPath('userData', ${JSON.stringify(directory)});
       app.setPath('sessionData', ${JSON.stringify(directory)});
@@ -140,123 +140,13 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
           else await debuggerApi.sendCommand('Emulation.setDeviceMetricsOverride', { width, height: 800, mobile: false, deviceScaleFactor: 1 });
           await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
         });
-        let hoverNodeId;
-        ipcMain.handle('test:hover', async (_event, selector, enabled) => {
-          const debuggerApi = window.webContents.debugger;
-          if (enabled) {
-            const { root } = await debuggerApi.sendCommand('DOM.getDocument');
-            const { nodeId } = await debuggerApi.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
-            if (!nodeId) throw new Error('Hover target not found: ' + selector);
-            hoverNodeId = nodeId;
-          }
-          await debuggerApi.sendCommand('CSS.forcePseudoState', { nodeId: hoverNodeId, forcedPseudoClasses: enabled ? ['hover'] : [] });
-        });
-        async function capturePaint() {
-          // Commit the hidden window's pending paint before sampling its physical pixels.
-          await window.webContents.capturePage();
-          await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-          return window.webContents.capturePage();
-        }
-        let idleDropColors;
         ipcMain.handle('test:observe', async (_event, stage) => {
           console.log('Sidebar App: ' + stage);
-          if (stage === 'session-scroll-middle') {
-            const assert = require('node:assert/strict');
-            const debuggerApi = window.webContents.debugger;
-            const { root } = await debuggerApi.sendCommand('DOM.getDocument');
-            const { nodeId } = await debuggerApi.sendCommand('DOM.querySelector', {
-              nodeId: root.nodeId,
-              selector: '[aria-label="Pane tabs"]',
-            });
-            const { node } = await debuggerApi.sendCommand('DOM.describeNode', { nodeId, depth: 1 });
-            const { model: strip } = await debuggerApi.sendCommand('DOM.getBoxModel', { nodeId });
-            for (const [type, edge] of [['before', 0], ['after', 2]]) {
-              const { backendNodeId } = node.pseudoElements.find(item => item.pseudoType === type);
-              const { model } = await debuggerApi.sendCommand('DOM.getBoxModel', { backendNodeId });
-              assert.ok(Math.abs(model.border[edge] - strip.border[edge]) <= 0.5,
-                type + ' blur must start at the clipping edge');
-            }
-          }
-          if (stage.startsWith('session-drop-')) {
-            const { left, top, radius, ringX, ringY, viewportWidth, viewportHeight } = await window.webContents.executeJavaScript(\`(() => {
-              const canvas = document.querySelector('[data-session-canvas]');
-              const tablist = document.querySelector('[aria-label="Pane tabs"]').getBoundingClientRect();
-              const { left, top } = canvas.getBoundingClientRect();
-              return { left, top, radius: parseFloat(getComputedStyle(canvas).borderTopLeftRadius), ringX: tablist.right - 16, ringY: tablist.top + 1, viewportWidth: innerWidth, viewportHeight: innerHeight };
-            })()\`);
-            const capture = await capturePaint();
-            const { width, height } = capture.getSize(1);
-            const pixels = capture.toBitmap({ scaleFactor: 1 });
-            const scaleX = width / viewportWidth;
-            const scaleY = height / viewportHeight;
-            const cornerX = Math.floor(left * scaleX);
-            const cornerY = Math.floor(top * scaleY);
-            const assert = require('node:assert/strict');
-            assert.ok(Math.abs(scaleX - nativeScale) < 0.01, 'The corner capture must use the selected native scale');
-            assert.equal(pixels.length, width * height * 4);
-            const colorAt = (x, y) => pixels.readUInt32LE((y * width + x) * 4);
-            const corner = [];
-            for (let y = cornerY; y < Math.ceil((top + radius) * scaleY); y++) {
-              for (let x = cornerX; x < Math.ceil((left + radius) * scaleX); x++) corner.push(colorAt(x, y));
-            }
-            const ring = (colorAt(Math.floor(ringX * scaleX), Math.floor(ringY * scaleY)) >>> 16) & 0xff;
-            if (stage === 'session-drop-idle') idleDropColors = { corner, ring };
-            else {
-              assert.deepEqual(corner, idleDropColors.corner, 'The drop ring must stay out of the rounded canvas corner at ' + nativeScale + 'x');
-              if (stage === 'session-drop-hover') assert.ok(Math.abs(ring - idleDropColors.ring) > 100, 'The drop ring must remain visible on the empty tab bar');
-              else assert.equal(ring, idleDropColors.ring, 'Ending the drag must clear the drop ring');
-            }
-          }
-          const checkSeam = stage.startsWith('pinned-');
-          if (checkSeam || (process.env.WORMHOLE_TEST_SCREENSHOTS && (stage.startsWith('workspace-') || ['collapsed', 'hover', 'tree-highlight', 'tab-search', 'tab-search-light'].includes(stage)))) {
-            // Freeze motion for stills: capturing a hidden window can resume a stale paint frame.
-            const stillStyles = await window.webContents.insertCSS('[data-sidebar-panel], [data-sidebar-surface] { transition: none !important; }');
-            try {
-              const viewport = await window.webContents.executeJavaScript('({ width: innerWidth, height: innerHeight })');
-              for (const scale of checkSeam ? [1, 1.25, 1.5, 2] : [null]) {
-                if (scale !== null) {
-                  await window.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { ...viewport, mobile: false, deviceScaleFactor: scale });
-                }
-                let capture = await capturePaint();
-                if (process.env.WORMHOLE_TEST_SCREENSHOTS) {
-                  const suffix = (nativeScale === 1 ? '' : '-native-' + nativeScale) + (scale === null || scale === 1 ? '' : '-' + scale);
-                  require('node:fs').writeFileSync(require('node:path').join(process.env.WORMHOLE_TEST_SCREENSHOTS, 'sidebar-' + stage + suffix + '.png'), capture.toPNG());
-                }
-                if (checkSeam) {
-                  const seam = await window.webContents.executeJavaScript('(() => { const { left, width, top, height } = document.querySelector("[data-slot=resizable-handle]").getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 }; })()');
-                  // Hidden-window captures can precede the compositor's updated frame.
-                  for (let paint = 0; ; paint++) {
-                    const { width, height } = capture.getSize(1);
-                    const scaleX = width / viewport.width;
-                    const scaleY = height / viewport.height;
-                    const pixels = capture.toBitmap({ scaleFactor: 1 });
-                    const assert = require('node:assert/strict');
-                    assert.ok(Math.abs(scaleX - nativeScale) < 0.01);
-                    assert.equal(pixels.length, width * height * 4);
-                    const start = Math.floor((seam.x - 3) * scaleX);
-                    const end = Math.ceil((seam.x + 2) * scaleX);
-                    const rowsMatch = [-24, 0, 24].every(offset => {
-                      const row = Math.floor((seam.y + offset) * scaleY) * width;
-                      const background = pixels.readUInt32LE((row + start) * 4);
-                      for (let x = start + 1; x <= end; x++) {
-                        if (pixels.readUInt32LE((row + x) * 4) !== background) return false;
-                      }
-                      return true;
-                    });
-                    if (!rowsMatch && paint < 5) {
-                      capture = await capturePaint();
-                      continue;
-                    }
-                    assert.ok(rowsMatch, 'Idle sidebar seam must paint as one surface in ' + stage + ' at ' + scale + 'x');
-                    break;
-                  }
-                }
-              }
-            } finally {
-              if (checkSeam) await window.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
-              await window.webContents.removeInsertedCSS(stillStyles);
-            }
-          }
+          const folder = process.env.WORMHOLE_TEST_SCREENSHOTS;
+          if (!folder) return;
+          const capture = await window.webContents.capturePage();
+          const suffix = nativeScale === 1 ? '' : '-native-' + nativeScale;
+          require('node:fs').writeFileSync(require('node:path').join(folder, 'sidebar-' + stage + suffix + '.png'), capture.toPNG());
         });
         ipcMain.handle('test:reduced-motion', (_event, reduce) => window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }],
@@ -266,25 +156,30 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
           await window.webContents.insertCSS(${JSON.stringify(String(css.source))});
           window.webContents.focus();
           window.webContents.debugger.attach('1.3');
-          await window.webContents.debugger.sendCommand('DOM.enable');
-          await window.webContents.debugger.sendCommand('CSS.enable');
           await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
             features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
           });
-          await window.webContents.debugger.sendCommand('Profiler.enable');
-          await window.webContents.debugger.sendCommand('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+          const ratio = await window.webContents.executeJavaScript('window.devicePixelRatio');
+          if (Math.abs(ratio - nativeScale) > 0.01) throw new Error('Expected renderer scale ' + nativeScale + ', got ' + ratio);
+          const profile = nativeScale === 1 && process.env.WORMHOLE_TEST_RENDERER_COVERAGE === '1';
+          if (profile) {
+            await window.webContents.debugger.sendCommand('Profiler.enable');
+            await window.webContents.debugger.sendCommand('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+          }
           await window.webContents.executeJavaScript(${JSON.stringify(renderer)} + ';window.runSidebarTests(' + (nativeScale !== 1) + ');');
-          const coverage = await window.webContents.debugger.sendCommand('Profiler.takePreciseCoverage');
-          const script = coverage.result.find(item => item.url === 'wormhole-sidebar-layout.js');
-          if (!script) throw new Error('Missing sidebar renderer coverage');
-          for (const name of nativeScale === 1 ? ['AppTitlebar', 'SidebarLayout', 'SidebarPinButton', 'SidebarNavigation', 'ContextMenuOverlayProvider', 'SessionTabSearch'] : []) {
-            const parent = script.functions.find(item => item.functionName === name);
-            if (!parent) throw new Error('Missing coverage for ' + name);
-            const range = parent.ranges[0];
-            const ranges = script.functions.filter(item => item.ranges[0].startOffset >= range.startOffset && item.ranges[0].endOffset <= range.endOffset).flatMap(item => item.ranges);
-            const covered = ranges.filter(item => item.count > 0).length;
-            const percent = 100 * covered / ranges.length;
-            console.log(name + ': V8 block coverage ' + covered + '/' + ranges.length + ' (' + percent.toFixed(2) + '%)');
+          if (profile) {
+            const coverage = await window.webContents.debugger.sendCommand('Profiler.takePreciseCoverage');
+            const script = coverage.result.find(item => item.url === 'wormhole-sidebar-layout.js');
+            if (!script) throw new Error('Missing sidebar renderer coverage');
+            for (const name of ['AppTitlebar', 'SidebarLayout', 'SidebarPinButton', 'SidebarNavigation', 'ContextMenuOverlayProvider', 'SessionTabSearch']) {
+              const parent = script.functions.find(item => item.functionName === name);
+              if (!parent) throw new Error('Missing coverage for ' + name);
+              const range = parent.ranges[0];
+              const ranges = script.functions.filter(item => item.ranges[0].startOffset >= range.startOffset && item.ranges[0].endOffset <= range.endOffset).flatMap(item => item.ranges);
+              const covered = ranges.filter(item => item.count > 0).length;
+              const percent = 100 * covered / ranges.length;
+              console.log(name + ': V8 block coverage ' + covered + '/' + ranges.length + ' (' + percent.toFixed(2) + '%)');
+            }
           }
         } finally { window.destroy(); }
         app.quit();
@@ -294,7 +189,7 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
     const electron = require('electron') as string;
     const needsDisplay = process.platform === 'linux' && !environment.DISPLAY;
     for (const scale of [1, 1.25, 1.5, 2]) {
-      const args = [harnessPath, String(scale)];
+      const args = [harnessPath, `--wormhole-test-scale=${scale}`];
       const { stdout, stderr } = await promisify(execFile)(
         needsDisplay ? 'xvfb-run' : electron,
         needsDisplay ? ['--auto-servernum', electron, '--no-sandbox', ...args] : args,

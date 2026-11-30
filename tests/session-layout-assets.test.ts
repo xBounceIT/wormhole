@@ -400,19 +400,6 @@ test('native overlays hide during drag or resize and return when resizing ends',
   assert.match(appSource, /isFileBrowserProtocol\(session\.protocol\)/);
   assert.match(appSource, /return \(\s*<SftpBrowserSurface/);
 
-  // Browser views clip their own canvas corners. Other native views keep the additional inset.
-  const surfaceStyle = sourceBetween(
-    appSource,
-    'function sessionSurfaceStyle',
-    'function SessionPaneChrome',
-  );
-  assert.match(
-    surfaceStyle,
-    /const inset = protocol === 'ssh' \|\| protocol === 'http' \|\| protocol === 'https' \? 0 : 4/,
-  );
-  assert.match(surfaceStyle, /left: `calc\(\$\{rect\.x\}% \+ \$\{gutter\} \+ \$\{inset\}px\)`/);
-  assert.match(surfaceStyle, /width: .*rect\.width.*2 \* \(\$\{gutter\} \+ \$\{inset\}px\)/);
-
   const handleMount = sourceBetween(appSource, '<SessionSplitHandle', '/>');
   assert.match(handleMount, /onResizeStart=\{\(\) => setResizingSplitId\(divider\.splitId\)\}/);
   assert.match(handleMount, /onResizeEnd=\{\(\) => setResizingSplitId\(''\)\}/);

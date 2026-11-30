@@ -214,7 +214,12 @@ export class RdpBackendClient {
       return response;
     } catch (error) {
       const child = this.process;
-      if (child && !child.killed && child.stdin.writable) {
+      if (
+        this.lifecycleIds.has(request.sessionId) &&
+        child &&
+        !child.killed &&
+        child.stdin.writable
+      ) {
         await this.sendToProcess(child, {
           op: 'disconnect',
           requestId: randomUUID(),
@@ -301,10 +306,14 @@ export class RdpBackendClient {
     expectedLifecycleId?: string,
   ): Promise<RdpBackendEvent> {
     const child = this.process;
-    const lifecycleId = expectedLifecycleId ?? this.lifecycleIds.get(sessionId);
+    const currentLifecycleId = this.lifecycleIds.get(sessionId);
+    const lifecycleId = expectedLifecycleId ?? currentLifecycleId;
     if (
-      (op === 'hide' || op === 'disconnect') &&
-      (!child || child.killed || !child.stdin.writable)
+      (!currentLifecycleId && !this.sessionIds.has(sessionId)) ||
+      (op !== 'disconnect' && currentLifecycleId !== lifecycleId) ||
+      !child ||
+      child.killed ||
+      !child.stdin.writable
     ) {
       if (op === 'disconnect') {
         if (lifecycleId) this.cancelStart(sessionId, lifecycleId);
@@ -313,7 +322,6 @@ export class RdpBackendClient {
       return { type: 'ack', sessionId, lifecycleId };
     }
     if (bounds) this.rememberBounds(sessionId, bounds);
-    await this.ensureProcess();
     try {
       return await this.send({
         op,
@@ -555,7 +563,9 @@ export class RdpBackendClient {
         event.type === 'exited' ||
         event.type === 'error')
     ) {
+      const lifecycleId = event.lifecycleId ?? this.lifecycleIds.get(event.sessionId);
       this.forgetSession(event.sessionId);
+      this.finishTerminalRequests(event.sessionId, lifecycleId, event.message);
     }
     for (const listener of this.listeners) listener(event);
   }
@@ -584,6 +594,23 @@ export class RdpBackendClient {
       }
       if (line) this.handleLine(line);
       if (this.process !== child) return;
+    }
+  }
+
+  private finishTerminalRequests(
+    sessionId: string,
+    lifecycleId: string | undefined,
+    message = 'The RDP session ended.',
+  ): void {
+    for (const [requestId, request] of this.pending) {
+      if (request.sessionId !== sessionId || request.lifecycleId !== lifecycleId) continue;
+      clearTimeout(request.timer);
+      this.pending.delete(requestId);
+      if (request.op === 'disconnect' || request.op === 'hide') {
+        request.resolve({ type: 'ack', sessionId, lifecycleId });
+      } else {
+        request.reject(new Error(message || 'The RDP session ended.'));
+      }
     }
   }
 

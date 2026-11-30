@@ -109,6 +109,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       function WebContentsView(options) {
         return new NativeWebContentsView({ ...options, webPreferences: { ...options.webPreferences, offscreen: true } });
       }
+      app.commandLine.appendSwitch('disable-background-networking');
       app.setPath('userData', ${JSON.stringify(directory)});
       app.setPath('sessionData', ${JSON.stringify(directory)});
       const authSession = { authorizationEpoch: 1, isAccessAllowed: true };
@@ -213,11 +214,16 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             const packetLength = hostStart + hostLength + 2;
             if (buffer.length < packetLength) return;
             const host = type === 3 ? buffer.subarray(hostStart, hostStart + hostLength).toString() : [...buffer.subarray(hostStart, hostStart + hostLength)].join('.');
-            proxied.push(host);
             const port = buffer.readUInt16BE(packetLength - 2);
             // Serve the same certificate on a second port of the test appliance.
             const otherTlsOrigin = host === 'appliance.test' && port === 443;
-            assert.ok(port === targetPort || port === tlsPort || otherTlsOrigin);
+            if (port !== targetPort && port !== tlsPort && !otherTlsOrigin) {
+              // Chromium may make unrelated background requests. Never route those to a fixture.
+              client.off('data', receive);
+              client.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
+              return;
+            }
+            proxied.push(host);
             const leftover = buffer.subarray(packetLength);
             client.pause();
             client.off('data', receive);
@@ -262,6 +268,16 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               // The title arrives before did-finish-load. Let the first navigation finish
               // before observing the native failure for the other origin.
               await waitFor(() => contents.getTitle() === 'HTTPS appliance' && !contents.isLoading(), 'Opted-in TLS navigation');
+              const opened = await contents.executeJavaScript("Boolean(window.open('/console', '_blank'))", true);
+              assert.equal(opened, true, 'The console should open in a sibling tab');
+              await waitFor(() => tlsBrowser.tabs.size === 2, 'Console tab');
+              assert.equal(tlsBrowser.view.webContents.session, contents.session);
+              await waitFor(
+                () => ['Console connected', 'Console upgrade failed'].includes(tlsBrowser.view.webContents.getTitle()),
+                'Console WebSocket upgrade',
+              );
+              assert.equal(tlsBrowser.view.webContents.getTitle(), 'Console connected');
+              await waitFor(() => !tlsBrowser.view.webContents.isLoading(), 'Console navigation finished');
               const otherOrigin = 'https://appliance.test/';
               let rejectedOrigin = false;
               contents.on('did-fail-load', (_event, _code, description, url, mainFrame) => {

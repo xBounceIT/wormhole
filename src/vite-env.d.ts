@@ -1035,12 +1035,8 @@ interface Window {
     commandWebSession(
       request: import('../electron/web-browser-tabs').WebBrowserCommand,
     ): Promise<void>;
-    showTreeTooltip(request: {
-      text: string;
-      anchor: { x: number; y: number; width: number; height: number };
-      width: number;
-    }): Promise<void>;
-    hideTreeTooltip(): Promise<void>;
+    showTreeTooltip(request: import('../electron/tree-tooltip').TreeTooltipRequest): Promise<void>;
+    hideTreeTooltip(placement?: 'session-tab'): Promise<void>;
     closeWebSession(sessionId: string): Promise<void>;
     onWebEvent(listener: (event: WormholeWebEvent) => void): () => void;
     updateWorkspaceNodeTunnelSettings(

@@ -34,6 +34,7 @@ const (
 
 type watchguardCacheRecord struct {
 	Version      int       `json:"version"`
+	Scope        string    `json:"scope"`
 	SettingsHash string    `json:"settingsHash"`
 	Profile      string    `json:"profile"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -679,8 +680,12 @@ func buildWatchguardProfile(settings map[string]json.RawMessage) (string, error)
 	return normalizeStormshieldProfile(builder.String())
 }
 
-func watchguardCachePath(snapshot tunnelConfigSnapshot) string {
-	return tunnelProviderCachePath(snapshot, "electron-watchguard-cache", ".ovpncache")
+const watchguardCacheVersion = 2
+
+var watchguardCache = scopedProviderCache{"electron-watchguard-cache-v2", ".ovpncache"}
+
+func watchguardCachePath(snapshot tunnelConfigSnapshot, settingsHash string) string {
+	return watchguardCache.path(snapshot, settingsHash)
 }
 
 func winUIWatchguardCachePath(snapshot tunnelConfigSnapshot) string {
@@ -688,9 +693,12 @@ func winUIWatchguardCachePath(snapshot tunnelConfigSnapshot) string {
 }
 
 func readWatchguardCachedProfile(snapshot tunnelConfigSnapshot, settingsHash string) string {
-	path := watchguardCachePath(snapshot)
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= 0 || info.Size() > watchguardCacheMaxBytes {
+	path := watchguardCachePath(snapshot, settingsHash)
+	if path == "" {
+		return ""
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > watchguardCacheMaxBytes {
 		return ""
 	}
 	plaintext, err := unprotectFile(path)
@@ -703,7 +711,8 @@ func readWatchguardCachedProfile(snapshot tunnelConfigSnapshot, settingsHash str
 	if json.Unmarshal(plaintext, &record) == nil {
 		age = time.Since(record.CreatedAt)
 	}
-	if record.Version != 1 || record.SettingsHash != settingsHash || record.Profile == "" ||
+	_, scope := watchguardCache.location(snapshot)
+	if record.Version != watchguardCacheVersion || record.Scope != scope || record.SettingsHash != settingsHash || record.Profile == "" ||
 		record.CreatedAt.IsZero() || age < 0 || age > watchguardCacheMaxAge {
 		return ""
 	}
@@ -711,12 +720,17 @@ func readWatchguardCachedProfile(snapshot tunnelConfigSnapshot, settingsHash str
 }
 
 func writeWatchguardCachedProfile(snapshot tunnelConfigSnapshot, settingsHash, profile string) error {
+	path := watchguardCachePath(snapshot, settingsHash)
+	if path == "" {
+		return errors.New("VPN cache identity is invalid")
+	}
+	_, scope := watchguardCache.location(snapshot)
 	plaintext, err := json.Marshal(watchguardCacheRecord{
-		Version: 1, SettingsHash: settingsHash, Profile: profile, CreatedAt: time.Now().UTC(),
+		Version: watchguardCacheVersion, Scope: scope, SettingsHash: settingsHash, Profile: profile, CreatedAt: time.Now().UTC(),
 	})
 	if err != nil || len(plaintext) > watchguardCacheMaxBytes {
 		return errors.New("WatchGuard profile cache is invalid")
 	}
 	defer clearBytes(plaintext)
-	return protectFile(watchguardCachePath(snapshot), plaintext)
+	return protectFile(path, plaintext)
 }

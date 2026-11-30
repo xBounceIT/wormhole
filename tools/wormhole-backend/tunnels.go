@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -510,12 +511,12 @@ func deleteTunnel(databasePath string, request tunnelDeleteRequest) error {
 		deleteFileProtectionKey(secretPath)
 	}
 	snapshot := tunnelConfigSnapshot{databasePath: databasePath, id: id}
-	removeProtectedTunnelFile(stormshieldCachePath(snapshot))
+	stormshieldCache.clear(snapshot)
 	removeProtectedTunnelFile(winUIStormshieldCachePath(snapshot))
 	clearStormshieldOTPGuard(id)
-	removeProtectedTunnelFile(watchguardCachePath(snapshot))
+	watchguardCache.clear(snapshot)
 	removeProtectedTunnelFile(winUIWatchguardCachePath(snapshot))
-	removeProtectedTunnelFile(azureRefreshPath(snapshot))
+	azureCache.clear(snapshot)
 	removeProtectedTunnelFile(winUIAzureRefreshPath(snapshot))
 	return nil
 }
@@ -527,6 +528,9 @@ func removeProtectedTunnelFile(path string) {
 }
 
 func removeProtectedTunnelFileIfCurrent(snapshot tunnelConfigSnapshot, path string) {
+	if path == "" {
+		return
+	}
 	tunnelMutationMu.Lock()
 	defer tunnelMutationMu.Unlock()
 	if snapshot.updatedAt != "" {
@@ -536,6 +540,70 @@ func removeProtectedTunnelFileIfCurrent(snapshot tunnelConfigSnapshot, path stri
 		}
 	}
 	removeProtectedTunnelFile(path)
+}
+
+// Only protected, scoped cache namespaces are read. Older ID-only slots
+// cannot prove which database and effective identity wrote them.
+type scopedProviderCache struct {
+	directory string
+	suffix    string
+}
+
+func (cache scopedProviderCache) location(snapshot tunnelConfigSnapshot) (directory, scope string) {
+	id := normalizeTunnelID(snapshot.id)
+	if id == "" || snapshot.databasePath == "" {
+		return "", ""
+	}
+	database, err := filepath.Abs(snapshot.databasePath)
+	if err != nil {
+		return "", ""
+	}
+	root := filepath.Dir(database)
+	if runtime.GOOS == "windows" {
+		database = strings.ToLower(database)
+	}
+	digest := sha256.Sum256([]byte(database + "\x00" + id))
+	scope = hex.EncodeToString(digest[:])
+	return filepath.Join(root, cache.directory, scope), scope
+}
+
+func validProviderCacheKey(value string) bool {
+	if len(value) != sha256.Size*2 || value != strings.ToLower(value) {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func (cache scopedProviderCache) path(snapshot tunnelConfigSnapshot, settingsHash string) string {
+	directory, _ := cache.location(snapshot)
+	if directory == "" || !validProviderCacheKey(settingsHash) {
+		return ""
+	}
+	return filepath.Join(directory, settingsHash+cache.suffix)
+}
+
+func (cache scopedProviderCache) clear(snapshot tunnelConfigSnapshot) {
+	directory, _ := cache.location(snapshot)
+	if directory == "" {
+		return
+	}
+	info, err := os.Lstat(directory)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name, match := strings.CutSuffix(entry.Name(), cache.suffix)
+		if match && validProviderCacheKey(name) && !entry.IsDir() {
+			removeProtectedTunnelFile(filepath.Join(directory, entry.Name()))
+		}
+	}
+	// Do not recursively remove this directory or touch any other profile scope.
+	_ = os.Remove(directory)
 }
 
 func tunnelProviderCachePath(snapshot tunnelConfigSnapshot, directory, suffix string) string {
@@ -553,12 +621,12 @@ func clearTunnelProviderCaches(databasePath, id string, kinds ...int64) {
 		seen[kind] = true
 		switch kind {
 		case 3:
-			removeProtectedTunnelFile(watchguardCachePath(snapshot))
+			watchguardCache.clear(snapshot)
 		case 4:
-			removeProtectedTunnelFile(stormshieldCachePath(snapshot))
+			stormshieldCache.clear(snapshot)
 			clearStormshieldOTPGuard(id)
 		case 5:
-			removeProtectedTunnelFile(azureRefreshPath(snapshot))
+			azureCache.clear(snapshot)
 		}
 	}
 }
@@ -643,7 +711,9 @@ func providerCacheIdentity(kind int64, settings map[string]json.RawMessage) stri
 		}
 		material = []string{
 			tunnelSettingString(settings, "Server"), fmt.Sprint(port), tunnelSettingString(settings, "Username"),
-			appToken, boolText("TrustServerCertificate"), tunnelSettingString(settings, "CaPem"),
+			appToken, strings.TrimSpace(tunnelSettingString(settings, "Domain")),
+			strings.TrimSpace(tunnelSettingString(settings, "Realm")),
+			boolText("TrustServerCertificate"), tunnelSettingString(settings, "CaPem"),
 		}
 	case 5:
 		applicationID := strings.TrimSpace(tunnelSettingString(settings, "ApplicationId"))
@@ -656,7 +726,9 @@ func providerCacheIdentity(kind int64, settings map[string]json.RawMessage) stri
 	default:
 		return ""
 	}
-	digest := sha256.Sum256([]byte(strings.Join(material, "\n")))
+	// Use a structured tuple; one field cannot be confused with several fields.
+	encoded, _ := json.Marshal(material)
+	digest := sha256.Sum256(encoded)
 	return hex.EncodeToString(digest[:])
 }
 

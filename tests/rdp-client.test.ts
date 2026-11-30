@@ -425,6 +425,76 @@ test('terminal RDP lifecycle events make the tab immediately reconnectable', () 
   assert.equal(internals.bounds.has('session-1'), false);
 });
 
+test(
+  'a terminal native event drains only its own lifecycle and permits Retry',
+  { timeout: 5000 },
+  async () => {
+    const fixture = `
+    const {createInterface} = require('node:readline');
+    let ended=false, staleCommands=0, otherShow;
+    const emit = event => process.stdout.write(JSON.stringify(event)+'\\n');
+    const reply = (command,type='ack') => emit({...command,type});
+    createInterface({input:process.stdin}).on('line', line => {
+      const c=JSON.parse(line);
+      if(c.op==='shutdown') return reply(c);
+      if(c.op==='start'){
+        if(ended && c.sessionId==='desktop' && staleCommands) {
+          return emit({...c,type:'error',message:'A dead lifecycle received another command'});
+        }
+        ended=false;
+        return reply(c,'ready');
+      }
+      if(c.sessionId==='other') {
+        otherShow=c;
+        return;
+      }
+      if(ended) { staleCommands++; return reply(c); }
+      if(c.op==='focus') {
+        ended=true;
+        emit({type:'disconnected',sessionId:c.sessionId,lifecycleId:c.lifecycleId,
+          code:2308,message:'Synthetic connection closed.'});
+        if(otherShow) reply(otherShow);
+      }
+    });
+  `;
+    const client = new RdpBackendClient({ executable: process.execPath, args: ['-e', fixture] });
+    try {
+      const profile = { host: 'desktop.example.test', port: 3389 };
+      const start = (sessionId: string) =>
+        client.start({ sessionId, profile } as Parameters<typeof client.start>[0], 'window');
+      await start('desktop');
+      await start('other');
+      const old = client.currentLifecycleId('desktop')!;
+      const bounds = { x: 20, y: 30, width: 800, height: 600 };
+      const other = client.command('show', 'other', 'window', bounds);
+      const pending = [
+        client.input('desktop', old, { kind: 'release' }),
+        client.resize({ sessionId: 'desktop', bounds }, 'window'),
+        client.command('show', 'desktop', 'window', bounds),
+        client.command('focus', 'desktop', 'window'),
+      ];
+      for (const result of await Promise.allSettled(pending)) {
+        assert.equal(result.status, 'rejected');
+        assert.match(String(result.reason), /Synthetic connection closed/);
+      }
+      assert.equal((await other).type, 'ack');
+      assert.equal(client.currentLifecycleId('desktop'), undefined);
+      assert.ok(client.hasSession('other'));
+
+      assert.equal((await client.command('show', 'desktop', 'window', bounds)).type, 'ack');
+      await client.resize({ sessionId: 'desktop', bounds }, 'window');
+      await client.input('desktop', old, { kind: 'release' });
+      await client.command('hide', 'desktop', 'window');
+      await client.command('disconnect', 'desktop', 'window');
+      assert.equal((await start('desktop')).type, 'ready');
+      assert.notEqual(client.currentLifecycleId('desktop'), old);
+      assert.ok(client.hasSession('desktop'));
+    } finally {
+      await client.dispose();
+    }
+  },
+);
+
 test('RDP request responses retain their lifecycle generation', async () => {
   const client = new RdpBackendClient({ executable: 'unused', args: [] });
   const events: Array<Record<string, unknown>> = [];

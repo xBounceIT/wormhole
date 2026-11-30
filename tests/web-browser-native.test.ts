@@ -2178,6 +2178,7 @@ test('production navigation errors retain diagnostic codes without copying sensi
 test('browser certificate exceptions resolve after native dispatch and belong to the live tab and origin', async () => {
   const h = browserHarness();
   const url = 'https://router.internal/admin';
+  const socketUrl = 'wss://router.internal/console/socket';
   const verify = (contents: EventEmitter, requestUrl: string) => {
     const { promise, resolve } = Promise.withResolvers<boolean>();
     let prevented = false;
@@ -2206,7 +2207,12 @@ test('browser certificate exceptions resolve after native dispatch and belong to
   assert.equal(await verify(contents, url), true);
   assert.equal(await verify(contents, 'https://router.internal:8443/admin'), false);
   assert.equal(await verify(contents, 'https://other.internal/'), false);
+  assert.equal(await verify(contents, socketUrl), true);
+  assert.equal(await verify(contents, 'wss://router.internal:8443/console/socket'), false);
+  assert.equal(await verify(contents, 'wss://other.internal/console/socket'), false);
+  assert.equal(await verify(contents, 'ws://router.internal/console/socket'), false);
   assert.equal(await verify(strict, url), false);
+  assert.equal(await verify(strict, socketUrl), false);
 
   const duringLockRequest = verify(contents, url);
   h.sandbox.authLockRequested = true;
@@ -2219,10 +2225,10 @@ test('browser certificate exceptions resolve after native dispatch and belong to
   const beforeLock = verify(contents, url);
   h.authSession.authorizationEpoch++;
   assert.equal(await beforeLock, false);
-  const beforeRouteChange = verify(contents, url);
+  const beforeRouteChange = verify(contents, socketUrl);
   const { onExit } = h.acquisitions.at(-1) as { onExit(): void };
   onExit();
-  const whileDisconnected = verify(contents, url);
+  const whileDisconnected = verify(contents, socketUrl);
   assert.equal(await h.command('reconnect-vpn'), true);
   assert.equal(await beforeRouteChange, false);
   assert.equal(await whileDisconnected, false);
@@ -2245,6 +2251,7 @@ test('browser certificate exceptions resolve after native dispatch and belong to
   await h.open('direct', '', { ignoreCertErrors: true });
   const direct = h.manager.surfaces.get('direct').view.webContents;
   assert.equal(await verify(direct, url), true);
+  assert.equal(await verify(direct, socketUrl), false);
 });
 
 test('navigation restrictions, cancellations and tab limits fail closed', async () => {

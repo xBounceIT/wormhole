@@ -131,10 +131,15 @@ export async function runRdpCanvasTests() {
   await render({ isAuthorized: false });
   assert.equal(canvas.style.visibility, 'hidden');
   await render({ backend: 'freerdp', status: 'starting' });
-  await render({ backend: 'freerdp' });
   const loading = document.querySelector<HTMLElement>('[data-connection-transition]')!;
+  const status = loading.querySelector('[role="status"]')!;
+  const connecting = status.firstElementChild;
+  assert.equal(status.textContent, 'Connecting to RDP…');
+  await render({ backend: 'freerdp' });
   assert.equal(loading.dataset.connectionTransition, 'pending');
-  assert.match(loading.textContent!, /Waiting for the remote desktop/);
+  assert.equal(loading.querySelector('[role="status"]'), status);
+  assert.notEqual(status.firstElementChild, connecting);
+  assert.equal(status.textContent, 'Waiting for the remote desktop…');
   assert.equal(commands.at(-1).operation, 'show', 'FreeRDP must send pixels during loading');
   assert.equal(canvas.tabIndex, -1);
   await act(async () => {

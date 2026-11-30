@@ -703,6 +703,7 @@ export function VncSurface({
               viewStatus === 'connected' ? 'Waiting for the remote desktop…' : 'Connecting to VNC…'
             }
             tunnelProgress={viewStatus === 'connecting' ? tunnelProgress : undefined}
+            waitingForDesktop={viewStatus === 'connected'}
           />
         ) : null
       }

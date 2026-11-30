@@ -171,23 +171,21 @@
   height: var(--workspace-sidebar-heading-height);
 }
 
-:is(.session-canvas, .session-surface, .workspace-page-canvas) {
-  border-radius: var(--workspace-canvas-radius);
+.workspace-canvas-frame {
+  background: var(--canvas);
 }
 
-:is(.session-canvas, .workspace-page-canvas) {
-  background: var(--canvas);
+:is(.workspace-canvas-frame, .session-surface) {
+  border-top-left-radius: var(--workspace-canvas-radius);
 }
 
 .session-canvas {
   position: absolute;
-  inset: var(--workspace-canvas-offset) var(--workspace-canvas-gutter)
-    var(--workspace-canvas-gutter);
+  inset: var(--workspace-canvas-offset) 0 0;
 }
 
 .workspace-page-canvas {
-  margin: var(--workspace-canvas-offset) var(--workspace-canvas-gutter)
-    var(--workspace-canvas-gutter);
+  margin-top: var(--workspace-canvas-offset);
 }
 
 .session-tab-strip {

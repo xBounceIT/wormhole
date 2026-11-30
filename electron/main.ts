@@ -1691,6 +1691,7 @@ function isTreeTooltipRequest(value: unknown): value is TreeTooltipRequest {
   const anchor = value.anchor;
   return (
     value.text.length > 0 &&
+    (value.placement === undefined || value.placement === 'session-tab') &&
     typeof value.width === 'number' &&
     Number.isFinite(value.width) &&
     value.width >= 48 &&
@@ -8633,7 +8634,11 @@ class WebSurfaceManager {
     if (record.target.ignoreCertErrors) {
       const origin = new URL(record.navigation.navigateUrl).origin;
       contents.on('certificate-error', (event, url, _error, _certificate, callback) => {
-        if (URL.parse(url)?.origin !== origin) return;
+        const certificateUrl = URL.parse(url);
+        // Chromium reports secure WebSocket upgrades under wss:, even when the HTTPS
+        // page and its console use the same appliance and port through the VPN.
+        if (record.vpn && certificateUrl?.protocol === 'wss:') certificateUrl.protocol = 'https:';
+        if (certificateUrl?.origin !== origin) return;
         const epoch = authSession.authorizationEpoch;
         const leaseId = record.tunnelLeaseId;
         const canTrust = () =>
@@ -13132,10 +13137,11 @@ function registerIpcHandlers(
     if (!ownerWindow || ownerWindow.isDestroyed()) return;
     treeTooltips.show(ownerWindow, request);
   });
-  ipcMain.handle('tree-tooltip:hide', (event) => {
+  ipcMain.handle('tree-tooltip:hide', (event, placement: unknown) => {
+    if (placement !== undefined && placement !== 'session-tab') return;
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     if (!ownerWindow || ownerWindow.isDestroyed()) return;
-    treeTooltips.hide(ownerWindow);
+    treeTooltips.hide(ownerWindow, placement ?? 'tree');
   });
   ipcMain.handle('web:open', async (event, request: unknown, ...extra: unknown[]) => {
     if (vaultBackend.isVaultWorkspace && (extra.length !== 0 || !isTrustedVaultSender(event)))
@@ -14027,10 +14033,14 @@ function registerIpcHandlers(
     await ensureAuthSession();
     authSession.requireUnlocked();
     const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner || rdpSurfacePlacements.get(request.sessionId)?.owner !== owner) {
+    const placement = rdpSurfacePlacements.get(request.sessionId);
+    // A final input can already be in flight when the terminal event clears the placement.
+    // It must not start a controller or target a different window's active session.
+    if (owner && !placement && !rdpClient?.hasSession(request.sessionId)) return;
+    if (!owner || placement?.owner !== owner) {
       throw new Error('RDP session belongs to another window.');
     }
-    await getRdpClient().input(request.sessionId, lifecycleId, input);
+    await rdpClient?.input(request.sessionId, lifecycleId, input);
   });
 
   ipcMain.handle('rdp:resize', async (event, value: unknown, ...extra: unknown[]) => {
@@ -14041,14 +14051,17 @@ function registerIpcHandlers(
     const request = parseRdpCommandRequest(value);
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     if (!ownerWindow) throw new Error('RDP owner window is unavailable.');
-    assertRdpSurfaceOwner(ownerWindow, rdpSurfacePlacements.get(request.sessionId)?.owner);
+    const placement = rdpSurfacePlacements.get(request.sessionId);
+    assertRdpSurfaceOwner(ownerWindow, placement?.owner);
+    const lifecycleId = rdpClient?.currentLifecycleId(request.sessionId);
     // Geometry is high-frequency, non-secret state. Checking the current auth snapshot keeps it
     // off the global auth-operation queue, where native resize acknowledgements would otherwise
     // serialize every animation frame and make the overlay trail the BrowserWindow.
     await ensureAuthSession();
     authSession.requireUnlocked();
-    if (request.bounds) rememberRdpSurfacePlacement(ownerWindow, request.sessionId, request.bounds);
     const client = getRdpClient();
+    if (lifecycleId && client.currentLifecycleId(request.sessionId) !== lifecycleId) return;
+    if (request.bounds) rememberRdpSurfacePlacement(ownerWindow, request.sessionId, request.bounds);
     const bounds = request.bounds ? toScreenBounds(ownerWindow, request.bounds) : undefined;
     return client.resize({ ...request, bounds }, nativeWindowHandle(ownerWindow));
   });
@@ -14071,13 +14084,15 @@ function registerIpcHandlers(
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     if (!ownerWindow) throw new Error('RDP owner window is unavailable.');
     assertRdpSurfaceOwner(ownerWindow, rdpSurfacePlacements.get(request.sessionId)?.owner);
-    if (request.bounds) rememberRdpSurfacePlacement(ownerWindow, request.sessionId, request.bounds);
-    const placement = rdpSurfacePlacements.get(request.sessionId);
     const client = getRdpClient();
+    const lifecycleId = client.currentLifecycleId(request.sessionId);
+    if (request.bounds && lifecycleId) {
+      rememberRdpSurfacePlacement(ownerWindow, request.sessionId, request.bounds);
+    }
+    const placement = rdpSurfacePlacements.get(request.sessionId);
     if (operation === 'show') {
       const showRequest = Symbol();
       if (placement) placement.showRequest = showRequest;
-      const lifecycleId = client.currentLifecycleId(request.sessionId);
       const authorizationEpoch = authSession.authorizationEpoch;
       return serializeAuthOperation(async () => {
         await requireWorkspaceAuth();
@@ -14102,8 +14117,6 @@ function registerIpcHandlers(
       });
     }
     if (placement && operation !== 'focus') placement.showRequest = undefined;
-    const lifecycleId =
-      operation === 'disconnect' ? client.currentLifecycleId(request.sessionId) : undefined;
     let resumeStarts: (() => void) | undefined;
     if (operation === 'disconnect') {
       resumeStarts = rdpStartOperations.suspend(request.sessionId);
@@ -14136,6 +14149,7 @@ function registerIpcHandlers(
     }
     return serializeAuthOperation(async () => {
       await requireWorkspaceAuth();
+      if (!lifecycleId || client.currentLifecycleId(request.sessionId) !== lifecycleId) return;
       return command();
     });
   });

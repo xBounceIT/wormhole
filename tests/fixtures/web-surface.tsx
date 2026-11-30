@@ -155,7 +155,92 @@ export async function runWebSurfaceTests() {
   assert.match(document.querySelector('[role="alert"]').textContent, /Browser command unavailable/);
   assert.equal((await readWebZoom()).pageFactor, 1.1, 'failed commands preserve native zoom');
 
-  await act(async () => root.unmount());
+  const container = document.getElementById('root');
+  const originalStyle = container.style.cssText;
+  container.style.cssText = 'width: 720px; height: 420px';
+  const loadingSession = {
+    ...session,
+    status: 'connecting' as const,
+    title: 'Produzione Europa occidentale: gestione remota delle infrastrutture',
+    host: 'management-gateway.primary.western-europe.production.example.test',
+    port: 8443,
+  };
+  const progress = {
+    phase: 'authenticating',
+    detail: 'Authenticating with the corporate VPN gateway before opening the remote browser…',
+  };
+  const lines = (element: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set(Array.from(range.getClientRects(), ({ top }) => top)).size;
+  };
+  try {
+    await render({ session: { ...loadingSession, tunnelProgress: progress } });
+    await document.fonts.ready;
+    const overlay = container.querySelector<HTMLElement>('[data-connection-transition="pending"]');
+    const heading = overlay.querySelector('h3');
+    const destination = heading.nextElementSibling;
+    const status = overlay.querySelector('[role="status"]');
+    const activity = () => status.firstElementChild;
+    const vpnActivity = activity();
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    assert.equal(getComputedStyle(vpnActivity).animationName, reducedMotion ? 'none' : 'enter');
+    if (!reducedMotion) assert.equal(getComputedStyle(vpnActivity).animationDuration, '0.15s');
+    const headingTop = heading.getBoundingClientRect().top;
+    for (const [label, element] of [
+      ['title', heading],
+      ['destination', destination],
+      ['VPN status', activity().lastElementChild],
+    ] as const) {
+      assert.equal(lines(element), 1, `a wide pane should not wrap the ${label}`);
+    }
+
+    const updated = { ...progress, detail: 'Checking the VPN credentials…' };
+    await render({ session: { ...loadingSession, tunnelProgress: updated } });
+    assert.equal(activity(), vpnActivity, 'details within a VPN phase must not restart the motion');
+    assert.equal(status.textContent, updated.detail);
+
+    await render({ session: { ...loadingSession, tunnelProgress: { phase: 'ready' } } });
+    const readyActivity = activity();
+    assert.notEqual(
+      readyActivity,
+      vpnActivity,
+      'a new VPN phase transitions to the updated status',
+    );
+    assert.equal(status.textContent, 'VPN tunnel ready. Opening browser…');
+
+    await render({ session: loadingSession });
+    assert.notEqual(activity(), readyActivity, 'entering the target phase transitions once');
+    assert.equal(getComputedStyle(activity()).animationName, reducedMotion ? 'none' : 'enter');
+    assert.equal(overlay.querySelector('[role="status"]'), status, 'the live region stays mounted');
+    assert.equal(status.childElementCount, 1);
+    assert.equal(status.textContent, 'Opening browser…');
+    assert.equal(
+      heading.getBoundingClientRect().top,
+      headingTop,
+      'a phase change cannot shift the heading',
+    );
+
+    container.style.width = '220px';
+    await render({
+      session: {
+        ...loadingSession,
+        host: `${'unbroken'.repeat(20)}.example.test`,
+        tunnelProgress: progress,
+      },
+    });
+    assert.ok(lines(heading) > 1);
+    assert.ok(lines(destination) > 1);
+    assert.ok(lines(activity().lastElementChild) > 1);
+    assert.equal(
+      overlay.scrollWidth,
+      overlay.clientWidth,
+      'a narrow pane cannot overflow sideways',
+    );
+  } finally {
+    container.style.cssText = originalStyle;
+    await act(async () => root.unmount());
+  }
 }
 
 function DialogOverlayHarness({ mounted = true, revision = 0 }) {

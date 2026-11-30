@@ -223,9 +223,10 @@ test('one tooltip window is reused and host text is assigned safely as text', as
   assert.equal(options.length, 1);
   assert.equal(popup.shown, 2);
   assert.equal(popup.hidden, 1);
-  assert.equal(
-    popup.scripts[1],
-    `document.documentElement.classList.toggle('app-dark', false); document.getElementById('tooltip-text').textContent = ${JSON.stringify('<img src=x onerror=alert(1)>"\\\n')}`,
+  assert.ok(
+    popup.scripts[1].includes(
+      `document.getElementById('tooltip-text').textContent = ${JSON.stringify('<img src=x onerror=alert(1)>"\\\n')}`,
+    ),
   );
 });
 
@@ -271,6 +272,23 @@ test('hide and owner-window changes cancel a pending tooltip without disconnecti
     assert.equal(popup.hidden, 1, event);
     assert.equal(owner.destroyed, false);
   }
+});
+
+test('tree and session tab dismissal do not cancel a tooltip from the other source', async () => {
+  const { owner, popup, manager, request, show } = harness();
+  show({ ...request, placement: 'session-tab' });
+  manager.hide(owner.asBrowserWindow(), 'tree');
+  await settle();
+  assert.equal(popup.visible, true);
+  manager.hide(owner.asBrowserWindow(), 'session-tab');
+  assert.equal(popup.visible, false);
+
+  show();
+  manager.hide(owner.asBrowserWindow(), 'session-tab');
+  await settle();
+  assert.equal(popup.visible, true);
+  manager.hide(owner.asBrowserWindow(), 'tree');
+  assert.equal(popup.visible, false);
 });
 
 test('destroyed, hidden, or minimized owners never present a tooltip', async () => {
@@ -565,6 +583,24 @@ test('real Electron tooltip stays owned, unfocused, and reusable over session vi
           view.setBounds({ x: 200, y: 0, width: 400, height: 300 });
           await view.webContents.loadURL('data:text/html,<body style="background:red">Session</body>');
           assert.equal(popup.isVisible(), true);
+
+          const tabText = ${JSON.stringify('Demo remote desktop\nDrag to another tab bar to move, or to a pane edge to split. Alt+Shift+Arrow also splits.')};
+          const tabRequest = {
+            text: tabText, placement: 'session-tab', width: 328,
+            anchor: { x: content.width - 60, y: 40, width: 60, height: 28 },
+          };
+          manager.hide(owner);
+          manager.show(owner, tabRequest);
+          await waitUntil(() => popup.isVisible());
+          assert.equal(popup.isFocusable(), false);
+          assert.equal(await popup.webContents.executeJavaScript("document.getElementById('tooltip-text').textContent"), tabText);
+          assert.equal(await popup.webContents.executeJavaScript("getComputedStyle(document.querySelector('.tooltip')).whiteSpace"), 'pre-line');
+          const tabBounds = popup.getBounds();
+          assert.equal(tabBounds.x + tabBounds.width, content.x + content.width, 'Clamp the tab tooltip at the right edge');
+          assert.equal(tabBounds.y, content.y + 72, 'Place tab tooltip just below its anchor');
+          assert.ok(tabBounds.height > 40, 'Include the full multiline hint');
+          assert.equal(BrowserWindow.getFocusedWindow(), focusBefore);
+
           if (${process.platform === 'win32'}) {
             nativeRdp = new BrowserWindow({ parent: owner, show: false, frame: false, x: content.x + 200, y: content.y, width: 300, height: 300 });
             await nativeRdp.loadURL('data:text/html,<body style="background:red">Native RDP sibling</body>');
@@ -578,6 +614,14 @@ test('real Electron tooltip stays owned, unfocused, and reusable over session vi
           }
           manager.hide(owner);
           assert.equal(popup.isVisible(), false);
+          const bottomAnchor = { ...tabRequest.anchor, y: content.height - tabRequest.anchor.height - 2 };
+          manager.show(owner, { ...tabRequest, anchor: bottomAnchor });
+          await waitUntil(() => popup.isVisible());
+          const aboveBounds = popup.getBounds();
+          assert.equal(aboveBounds.y + aboveBounds.height, content.y + bottomAnchor.y - 4);
+          owner.emit('resize');
+          assert.equal(popup.isVisible(), false);
+
           manager.show(owner, { ...request, text: '192.0.2.20' });
           await waitUntil(() => popup.isVisible());
           assert.equal(windows.length, 1);
