@@ -5,6 +5,7 @@ import type { MRemoteImportOptions } from './mremote-import-contract.js';
 import type { WebBrowserCommand, WebBrowserState } from './web-browser-tabs.js';
 import type { FortinetIPsecEditableSecret } from './fortinet-ipsec-secret.js';
 import type { TunnelWriteRequest } from './tunnel-test-contract.js';
+import type { TreeTooltipRequest } from './tree-tooltip.js';
 import type {
   RdpBackendEvent,
   RdpCommandRequest,
@@ -241,12 +242,10 @@ const wormholeBridge = {
     previewId?: string;
   }) => ipcRenderer.invoke('web:set-bounds', request),
   commandWebSession: (request: WebBrowserCommand) => ipcRenderer.invoke('web:command', request),
-  showTreeTooltip: (request: {
-    text: string;
-    anchor: { x: number; y: number; width: number; height: number };
-    width: number;
-  }) => ipcRenderer.invoke('tree-tooltip:show', request),
-  hideTreeTooltip: () => ipcRenderer.invoke('tree-tooltip:hide'),
+  showTreeTooltip: (request: TreeTooltipRequest) =>
+    ipcRenderer.invoke('tree-tooltip:show', request),
+  hideTreeTooltip: (placement?: 'session-tab') =>
+    ipcRenderer.invoke('tree-tooltip:hide', placement),
   closeWebSession: (sessionId: string) => ipcRenderer.invoke('web:close', sessionId),
   onWebEvent: (
     listener: (event: {

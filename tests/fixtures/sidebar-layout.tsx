@@ -1387,6 +1387,80 @@ async function runAppIntegrationTests(handleOnly = false) {
     );
     await tick();
   };
+  const checkNativeRdpTabTooltip = async () => {
+    const showRequests: Parameters<NonNullable<Window['wormhole']>['showTreeTooltip']>[0][] = [];
+    let tabDismissals = 0;
+    const rdpCommands: string[] = [];
+    const rdpListeners = new Set<Parameters<NonNullable<Window['wormhole']>['onRdpEvent']>[0]>();
+    window.wormhole = new Proxy(
+      {
+        platform: 'win32',
+        onRdpEvent: (listener: Parameters<NonNullable<Window['wormhole']>['onRdpEvent']>[0]) => {
+          rdpListeners.add(listener);
+          return () => rdpListeners.delete(listener);
+        },
+        getRdpSystemClientCapability: async () => ({ supported: false }),
+        startRdpSession: async ({ sessionId }: { sessionId: string }) => {
+          for (const onRdp of rdpListeners)
+            onRdp({ type: 'connected', sessionId, backend: 'activex', external: false });
+        },
+        commandRdpSession: async ({ operation }: { operation: string }) => {
+          rdpCommands.push(operation);
+        },
+        showTreeTooltip: async (request: (typeof showRequests)[number]) => {
+          showRequests.push(request);
+        },
+        hideTreeTooltip: async (placement?: 'session-tab') => {
+          if (placement === 'session-tab') tabDismissals++;
+        },
+      },
+      {
+        get(target, key) {
+          if (key in target) return Reflect.get(target, key);
+          return typeof key === 'string' && key.startsWith('on')
+            ? () => () => {}
+            : async () => undefined;
+        },
+      },
+    ) as unknown as Window['wormhole'];
+    try {
+      await mount(
+        [{ id: 'fixture-rdp', kind: 'connection', name: 'Demo RDP', protocol: 'rdp' }],
+        294,
+        true,
+      );
+      await React.act(async () =>
+        query('[data-connection-tree] button[draggable]').dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true }),
+        ),
+      );
+      await waitFor(() => rdpCommands.includes('show'), 'The synthetic RDP surface did not open');
+      const tab = query('[data-session-tab-id="session-fixture-rdp"]');
+      const { x, y, width, height } = tab.getBoundingClientRect();
+      await move(Math.round(x + width / 2), Math.round(y + height / 2));
+      await waitFor(
+        () => showRequests.length === 1,
+        'RDP tab hover did not request a native tooltip',
+      );
+      assert.equal(showRequests[0].placement, 'session-tab');
+      assert.match(showRequests[0].text, /Demo RDP.*Drag to another tab/s);
+      assert.deepEqual(showRequests[0].anchor, { x, y, width, height });
+      assert.ok(document.getElementById(tab.getAttribute('aria-describedby')!));
+      await move(1000, 400);
+      await waitFor(() => tabDismissals === 1, 'Pointer leave did not dismiss the native tooltip');
+      await React.act(async () => tab.focus());
+      await waitFor(() => showRequests.length === 2, 'Tab focus did not request a native tooltip');
+      await keypress('Escape');
+      await waitFor(() => tabDismissals === 2, 'Escape did not dismiss the native tooltip');
+      assert.equal(document.activeElement, tab);
+      assert.ok(
+        !rdpCommands.includes('hide'),
+        'The tooltip must not hide the embedded RDP surface',
+      );
+    } finally {
+      window.wormhole = undefined;
+    }
+  };
   const checkSessionTabContextTooltip = async () => {
     await mount(
       [
@@ -2525,6 +2599,7 @@ async function runAppIntegrationTests(handleOnly = false) {
 
     await checkPinnedHandle();
     await checkOverflowingTabs();
+    await checkNativeRdpTabTooltip();
   } catch (error) {
     if (error instanceof AggregateError) throw new Error(error.errors.map(String).join(' / '));
     throw error;
