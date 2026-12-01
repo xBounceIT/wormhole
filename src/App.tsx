@@ -10445,7 +10445,7 @@ function SessionsPage({
     >
       {isAuthorized ? (
         <div
-          className="absolute top-0 left-[var(--workspace-canvas-gutter)] z-40 flex h-[var(--workspace-sidebar-heading-height)] items-center"
+          className="absolute top-0 left-0 z-40 flex h-[var(--workspace-sidebar-heading-height)] items-center pl-[var(--workspace-canvas-gutter)]"
           data-session-tab-bar=""
         >
           <SessionTabSearch
@@ -10823,6 +10823,29 @@ function SessionPaneChrome({
   rect: SessionPaneRect;
   reserveSearchSpace?: boolean;
 }) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    const list = listRef.current;
+    if (!strip || !list) return;
+    const syncFade = () => {
+      const remaining = strip.scrollWidth - strip.clientWidth - strip.scrollLeft;
+      strip.toggleAttribute('data-fade-left', strip.scrollLeft > 1);
+      strip.toggleAttribute('data-fade-right', remaining > 1);
+    };
+    syncFade();
+    strip.addEventListener('scroll', syncFade, { passive: true });
+    const resize = new ResizeObserver(syncFade);
+    resize.observe(strip);
+    resize.observe(list);
+    return () => {
+      strip.removeEventListener('scroll', syncFade);
+      resize.disconnect();
+    };
+  }, []);
+
   return (
     <div
       aria-label={`Session pane ${rect.paneId}`}
@@ -10848,9 +10871,10 @@ function SessionPaneChrome({
         data-session-tab-bar=""
         onFocusCapture={onActivate}
         onPointerDown={onActivate}
+        ref={stripRef}
         role="tablist"
       >
-        <div className="session-tab-list flex shrink-0" role="presentation">
+        <div className="session-tab-list flex shrink-0" ref={listRef} role="presentation">
           {children}
         </div>
       </div>
@@ -13245,23 +13269,22 @@ function TunnelEditorDialog({
             {value.kind === 2 ? (
               <>
                 <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <TunnelSection title="Credentials">
-                  {rows('Credentials', {
-                    disabled: (field) => field.key !== 'Realm' && useFortinetSso,
-                  })}
-                </TunnelSection>
                 <div className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
-                  {rows('Single sign-on', {
-                    hidden: (field) => field.key === 'UseSamlCallback' && !useFortinetSso,
-                  })}
+                  {rows('Single sign-on')}
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    SAML authentication opens in a dedicated window with a fresh, temporary browser
-                    profile for each sign-in, keeping different accounts separate.
+                    {useFortinetSso
+                      ? String(value.settings.Realm ?? '').trim()
+                        ? 'SAML opens in a fresh browser session. This profile uses realm sign-in.'
+                        : 'SAML opens in a fresh browser session and uses the FortiGate callback.'
+                      : 'Off: sign in with a username and password.'}
                   </p>
                 </div>
+                {!useFortinetSso ? (
+                  <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
+                ) : null}
                 <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
                   {rows('Advanced', {
-                    disabled: (field) => field.key === 'TotpSecret' && useFortinetSso,
+                    hidden: (field) => useFortinetSso && field.key === 'TotpSecret',
                   })}
                 </TunnelAdvanced>
               </>

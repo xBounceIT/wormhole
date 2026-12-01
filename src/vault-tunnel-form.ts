@@ -193,6 +193,7 @@ export function consumeVaultTunnelProjection(bytes: Uint8Array): VaultTunnelProj
     const known = new Set(vaultTunnelFields(kind).map((field) => field.key));
     // Legacy compatibility fields have no editable control but remain native.
     if (kind === 2) {
+      known.add('UseSamlCallback');
       known.add('UseExternalBrowser');
       known.add('SamlRedirectPort');
     }

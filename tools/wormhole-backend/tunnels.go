@@ -857,10 +857,11 @@ func validateTunnelSettings(kind int64, settings map[string]json.RawMessage) err
 	if kind == 2 {
 		delete(settings, "UseExternalBrowser")
 		delete(settings, "SamlRedirectPort")
+		delete(settings, "UseSamlCallback")
 		clearFortinetSSLCredentials(settings)
 	}
 	boolFields := map[int64][]string{
-		2: {"UseSingleSignOn", "UseSamlCallback", "TrustServerCertificate"},
+		2: {"UseSingleSignOn", "TrustServerCertificate"},
 		3: {"UseSingleSignOn", "TrustServerCertificate"},
 		4: {"UseSingleSignOn", "UseOtp", "TrustServerCertificate"},
 		6: {"TrustServerCertificate"},
@@ -903,11 +904,7 @@ func validateTunnelSettings(kind int64, settings map[string]json.RawMessage) err
 		}
 		useSSO := tunnelSettingBool(settings, "UseSingleSignOn")
 		if !useSSO {
-			delete(settings, "UseSamlCallback")
 			return required("Username", "Password")
-		}
-		if tunnelSettingBool(settings, "UseSamlCallback") && strings.TrimSpace(tunnelSettingString(settings, "Realm")) != "" {
-			return errors.New("Fortinet SAML callback requires a tunnel without a realm")
 		}
 		if strings.TrimSpace(tunnelSettingString(settings, "ServerCertSha256Pin")) != "" {
 			return errors.New("dedicated-browser Fortinet single sign-on cannot enforce a server certificate pin")

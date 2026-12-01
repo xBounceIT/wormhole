@@ -138,6 +138,12 @@ test('shared schema retains all provider labels, control types, defaults and ind
   assert.equal(ssh.find((f) => f.key === 'JumpConnectionId')!.reference, 'connection');
   assert.equal(ssh.find((f) => f.key === 'CredentialId')!.reference, 'credential');
   assert.ok(!ssh.some((f) => f.key === 'HostKeySha256'));
+  const fortinet = vaultTunnelFields(2);
+  assert.deepEqual(
+    fortinet.filter((field) => field.section === 'Single sign-on').map((field) => field.key),
+    ['UseSingleSignOn'],
+  );
+  assert.equal(fortinet.find((field) => field.key === 'Realm')?.section, 'Gateway');
   assert.deepEqual(tunnelDefaultSettings(2), { Port: 443 });
   const ipsecDefaults = tunnelDefaultSettings(9);
   assert.deepEqual(ipsecDefaults, fortinetIPsecDefaults);

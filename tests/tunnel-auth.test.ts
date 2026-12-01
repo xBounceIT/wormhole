@@ -10,6 +10,7 @@ import { TunnelFailureRegistry } from '../electron/tunnel-failure.ts';
 import {
   encodeTunnelOAuthCallback,
   isFortinetIPsecRedirect,
+  isFortinetHostCheckDenial,
   fortinetIPsecCallbackToken,
   fortinetSSLCallbackAuthId,
   fortinetSSLLoopback,
@@ -270,6 +271,7 @@ function browserAuthHarness(
       isMatchingOAuthRedirect,
       encodeTunnelOAuthCallback,
       isFortinetIPsecRedirect,
+      isFortinetHostCheckDenial,
       fortinetIPsecCallbackToken,
       fortinetSSLCallbackAuthId,
       fortinetSSLLoopback,
@@ -1048,38 +1050,78 @@ test('Fortinet reports a host-check 403 only from the configured gateway and pat
   await auth.finished;
 });
 
-test('Fortinet rechecks for the VPN cookie after a host-check 403 overlaps polling', async (t) => {
+test('Fortinet recognises a gateway 403 before Chromium commits its error page', async (t) => {
+  const gateway = 'https://vpn.example.test:10443';
+  for (const completion of ['cookie', 'fortinet-ssl']) {
+    await t.test(completion, async (t) => {
+      const auth = browserAuthHarness(t, {
+        ...fortinetEvent,
+        completion,
+        urls: [`${gateway}/remote/saml/start`],
+      });
+      await setImmediate();
+      const url = `${gateway}/remote/hostcheck_install/?token=private-value`;
+      const denial = { url, statusCode: 403, responseHeaders: {} };
+      for (const override of [
+        { url: 'https://other.example.test:10443/remote/hostcheck_install' },
+        { url: 'https://vpn.example.test/remote/hostcheck_install' },
+        { url: `${gateway}/remote/hostcheck_install_more` },
+        { webContentsId: auth.window.webContents.id + 1 },
+        { resourceType: 'subFrame' },
+        { statusCode: 401 },
+      ]) {
+        assert.equal(auth.receiveHeaders({ ...denial, ...override }), false);
+      }
+      assert.equal(auth.responses.length, 0);
+      assert.equal(auth.receiveHeaders(denial), false);
+      // Chromium may report the cancelled navigation or never commit a page.
+      auth.window.webContents.emit('did-fail-load', {}, -3, '', url, true);
+      await setImmediate();
+      assert.equal(auth.responses.length, 1);
+      await auth.finished;
+      assert.equal(auth.responses[0].browserFailure, 'fortinet-hostcheck-forbidden');
+      assert.equal(auth.responses[0].value, '');
+      assert.equal(auth.responses[0].cancelled, false);
+      assert.doesNotMatch(JSON.stringify([auth.responses, auth.diagnostics]), /private-value/);
+    });
+  }
+});
+
+test('Fortinet does not consume a cookie that arrives after a gateway denial', async (t) => {
   const gateway = 'https://vpn.example.test';
   let resolvePoll!: (cookies: BrowserCookie[]) => void;
   let reads = 0;
   const auth = browserAuthHarness(
     t,
-    { ...fortinetEvent, urls: [`${gateway}/remote/saml/start`] },
     {
-      get: async () => {
-        if (++reads === 1) return [];
-        if (reads === 2) {
-          return new Promise<BrowserCookie[]>((resolve) => {
-            resolvePoll = resolve;
-          });
-        }
-        return [{ name: 'SVPNCOOKIE', value: 'issued-cookie', httpOnly: true }];
-      },
+      ...fortinetEvent,
+      urls: [`${gateway}/remote/saml/start`],
+    },
+    {
+      get: async () =>
+        ++reads === 2
+          ? new Promise<BrowserCookie[]>((resolve) => {
+              resolvePoll = resolve;
+            })
+          : [],
       remove: async () => {},
     },
   );
   await setImmediate();
   await auth.tick();
-  auth.window.webContents.emit('did-navigate', {}, `${gateway}/remote/hostcheck_install`, 403);
-  resolvePoll([]);
-  await setImmediate();
-  assert.deepEqual(auth.responses, []);
-
-  await auth.tick();
-  assert.equal(auth.responses.length, 1);
-  assert.equal(auth.responses[0].value, 'issued-cookie');
-  assert.equal(auth.responses[0].browserFailure, undefined);
+  assert.equal(
+    auth.receiveHeaders({
+      url: `${gateway}/remote/hostcheck_install`,
+      statusCode: 403,
+      responseHeaders: {},
+    }),
+    false,
+  );
+  resolvePoll([{ name: 'SVPNCOOKIE', value: 'must-not-be-used', httpOnly: true }]);
   await auth.finished;
+  assert.equal(auth.responses.length, 1);
+  assert.equal(auth.responses[0].value, '');
+  assert.equal(auth.responses[0].browserFailure, 'fortinet-hostcheck-forbidden');
 });
 
 const fortinetSSLCallbackEvent = {

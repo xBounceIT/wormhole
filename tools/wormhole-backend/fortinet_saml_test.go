@@ -63,33 +63,37 @@ func TestPrepareFortinetAuthenticationUsesEmbeddedBrowserCookie(t *testing.T) {
 }
 
 func TestFortinetSAMLCallbackPassesOnlyTheFreshAuthID(t *testing.T) {
-	raw := json.RawMessage(`{
-		"Host":"vpn.example.test","Port":10443,"UseSingleSignOn":true,
-		"UseSamlCallback":true,"SamlAuthId":"old-id","SvpnCookie":"old-cookie"
-	}`)
-	ctx := withTunnelPromptHandler(context.Background(), func(_ context.Context, prompt tunnelPrompt) (string, error) {
-		if !prompt.Browser || prompt.Completion != "fortinet-ssl" || prompt.CookieName != "" || prompt.RequireHTTPOnly {
-			t.Fatalf("unexpected callback prompt: %#v", prompt)
-		}
-		if len(prompt.URLs) != 1 || prompt.URLs[0] != "https://vpn.example.test:10443/remote/saml/start?redirect=1" {
-			t.Fatalf("unexpected SAML URL: %#v", prompt.URLs)
-		}
-		return "one-shot+id", nil
-	})
-	prepared, err := prepareTunnelAuthentication(ctx, 2, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	executable, payload, err := tunnelSidecarCommand(2, prepared)
-	if err != nil || executable != "wormhole-fortiproxy" {
-		t.Fatalf("sidecar: %v, %v", executable, err)
-	}
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &config); err != nil {
-		t.Fatal(err)
-	}
-	if tunnelSettingString(config, "saml_auth_id") != "one-shot+id" || tunnelSettingString(config, "svpn_cookie") != "" {
-		t.Fatal("sidecar did not receive only the fresh SAML authentication ID")
+	for _, legacy := range []string{"", `,"UseSamlCallback":false`, `,"UseSamlCallback":true`} {
+		t.Run(legacy, func(t *testing.T) {
+			raw := json.RawMessage(`{
+				"Host":"vpn.example.test","Port":10443,"UseSingleSignOn":true,"Realm":" ",
+				"SamlAuthId":"old-id","SvpnCookie":"old-cookie"` + legacy + `
+			}`)
+			ctx := withTunnelPromptHandler(context.Background(), func(_ context.Context, prompt tunnelPrompt) (string, error) {
+				if !prompt.Browser || prompt.Completion != "fortinet-ssl" || prompt.CookieName != "" || prompt.RequireHTTPOnly {
+					t.Fatalf("unexpected callback prompt: %#v", prompt)
+				}
+				if len(prompt.URLs) != 1 || prompt.URLs[0] != "https://vpn.example.test:10443/remote/saml/start?redirect=1" {
+					t.Fatalf("unexpected SAML URL: %#v", prompt.URLs)
+				}
+				return "one-shot+id", nil
+			})
+			prepared, err := prepareTunnelAuthentication(ctx, 2, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			executable, payload, err := tunnelSidecarCommand(2, prepared)
+			if err != nil || executable != "wormhole-fortiproxy" {
+				t.Fatalf("sidecar: %v, %v", executable, err)
+			}
+			var config map[string]json.RawMessage
+			if err := json.Unmarshal(payload, &config); err != nil {
+				t.Fatal(err)
+			}
+			if tunnelSettingString(config, "saml_auth_id") != "one-shot+id" || tunnelSettingString(config, "svpn_cookie") != "" {
+				t.Fatal("sidecar did not receive only the fresh SAML authentication ID")
+			}
+		})
 	}
 }
 
@@ -115,8 +119,8 @@ func TestFortinetSSLDoesNotPersistBrowserCredentials(t *testing.T) {
 		if bytes.Contains(raw, []byte("SamlAuthId")) || bytes.Contains(raw, []byte("SvpnCookie")) {
 			t.Fatal("transient authentication appeared in saved or editor settings")
 		}
-		if !bytes.Contains(raw, []byte(`"UseSamlCallback":true`)) {
-			t.Fatal("saved callback preference was lost")
+		if bytes.Contains(raw, []byte(`"UseSamlCallback"`)) {
+			t.Fatal("obsolete callback preference was retained")
 		}
 	}
 }
@@ -151,25 +155,8 @@ func TestFortinetSAMLStartupFailureRelaysSafeGatewayDiagnostics(t *testing.T) {
 	}
 }
 
-func TestFortinetSAMLCallbackRejectsRealmAndInvalidAuthID(t *testing.T) {
-	settings := map[string]json.RawMessage{
-		"Host": json.RawMessage(`"vpn.example.test"`), "UseSingleSignOn": json.RawMessage("true"),
-		"UseSamlCallback": json.RawMessage("true"),
-	}
-	if err := validateTunnelSettings(2, settings); err != nil {
-		t.Fatal(err)
-	}
-	settings["Realm"] = json.RawMessage(`"staff"`)
-	if err := validateTunnelSettings(2, settings); err == nil {
-		t.Fatal("accepted a realm in callback mode")
-	}
-	raw, _ := json.Marshal(settings)
-	if _, err := prepareFortinetAuthentication(context.Background(), raw); err == nil || !strings.Contains(err.Error(), "without a realm") {
-		t.Fatalf("connection did not reject a realm before opening the prompt: %v", err)
-	}
-
-	delete(settings, "Realm")
-	raw, _ = json.Marshal(settings)
+func TestFortinetSAMLCallbackRejectsInvalidAuthID(t *testing.T) {
+	raw := json.RawMessage(`{"Host":"vpn.example.test","UseSingleSignOn":true}`)
 	for _, invalid := range []string{"", "id with spaces", "id\x00", strings.Repeat("x", 4097)} {
 		ctx := withTunnelPromptHandler(context.Background(), func(context.Context, tunnelPrompt) (string, error) {
 			return invalid, nil
@@ -181,7 +168,7 @@ func TestFortinetSAMLCallbackRejectsRealmAndInvalidAuthID(t *testing.T) {
 }
 
 func TestFortinetSAMLAlwaysUsesDedicatedWindow(t *testing.T) {
-	for _, legacy := range []string{"", `,"UseExternalBrowser":true,"SamlRedirectPort":-1`, `,"UseExternalBrowser":false`} {
+	for _, legacy := range []string{"", `,"UseExternalBrowser":true,"SamlRedirectPort":-1`, `,"UseExternalBrowser":false`, `,"UseSamlCallback":true`} {
 		t.Run(legacy, func(t *testing.T) {
 			prompted := false
 			ctx := withTunnelPromptHandler(context.Background(), func(_ context.Context, prompt tunnelPrompt) (string, error) {
@@ -206,7 +193,7 @@ func TestFortinetSAMLAlwaysUsesDedicatedWindow(t *testing.T) {
 			if tunnelSettingString(settings, "SvpnCookie") != "fresh-cookie" {
 				t.Fatal("fresh cookie missing")
 			}
-			for _, key := range []string{"UseExternalBrowser", "SamlRedirectPort", "SamlAuthId"} {
+			for _, key := range []string{"UseExternalBrowser", "SamlRedirectPort", "UseSamlCallback", "SamlAuthId"} {
 				if _, found := settings[key]; found {
 					t.Fatalf("retained legacy field %s", key)
 				}
@@ -248,7 +235,7 @@ func TestFortinetDedicatedSAMLFailures(t *testing.T) {
 			})
 			raw := tc.raw
 			if raw == "" {
-				raw = `{"Host":"vpn.example.test","UseSingleSignOn":true}`
+				raw = `{"Host":"vpn.example.test","UseSingleSignOn":true,"Realm":"staff"}`
 			}
 			prepared, err := prepareTunnelAuthentication(ctx, 2, json.RawMessage(raw))
 			if err == nil || prepared != nil || prompted != tc.wantPrompt {
@@ -326,6 +313,25 @@ func TestFortinetSAMLBoundsNativePromptURL(t *testing.T) {
 		})
 		if _, err := prepareFortinetAuthentication(ctx, raw); err == nil || strings.Contains(err.Error(), "aaaa") || strings.Contains(err.Error(), "é") {
 			t.Fatalf("expected fixed length error: %v", err)
+		}
+	}
+}
+
+func TestFortinetSAMLDoesNotRetryAfterGatewayDenial(t *testing.T) {
+	denied := errors.New("gateway denied authentication")
+	for _, realm := range []string{"", "staff"} {
+		raw, err := json.Marshal(map[string]any{"Host": "vpn.example.test", "UseSingleSignOn": true, "Realm": realm})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompts := 0
+		ctx := withTunnelPromptHandler(context.Background(), func(context.Context, tunnelPrompt) (string, error) {
+			prompts++
+			return "", denied
+		})
+		prepared, err := prepareTunnelAuthentication(ctx, 2, raw)
+		if prepared != nil || !errors.Is(err, denied) || prompts != 1 {
+			t.Fatalf("realm=%q: did not preserve denial; prompts=%d, error=%v", realm, prompts, err)
 		}
 	}
 }

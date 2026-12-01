@@ -511,7 +511,6 @@ export async function run(columns: number, paneWidth = window.innerWidth) {
     [
       2,
       {
-        UseSingleSignOn: 'switch',
         TrustServerCertificate: 'switch',
         TotpSecret: 'password',
         ServerCertSha256Pin: 'text',
@@ -548,11 +547,17 @@ export async function run(columns: number, paneWidth = window.innerWidth) {
       }
     }
     if (kind === 2) {
-      assert.ok(dialog.querySelector('#tunnel-UseSamlCallback'));
-      assert.ok(dialog.querySelector<HTMLInputElement>('#tunnel-Username')!.disabled);
-      assert.equal(dialog.querySelector<HTMLInputElement>('#tunnel-Realm')!.disabled, false);
-      await click(dialog.querySelector<HTMLButtonElement>('#tunnel-UseSingleSignOn')!);
-      assert.equal(dialog.querySelector('#tunnel-UseSamlCallback'), null);
+      const sso = dialog.querySelector<HTMLButtonElement>('#tunnel-UseSingleSignOn')!;
+      for (const enabled of [true, false]) {
+        await click(sso);
+        assert.equal(sso.getAttribute('aria-checked'), String(enabled));
+        assert.equal(dialog.querySelector('#tunnel-UseSamlCallback'), null);
+        assert.equal(dialog.querySelector<HTMLInputElement>('#tunnel-Realm')!.disabled, false);
+        for (const field of ['Username', 'Password', 'TotpSecret']) {
+          assert.equal(Boolean(dialog.querySelector('#tunnel-' + field)), !enabled, field);
+        }
+        assert.equal(dialog.textContent!.includes('uses the FortiGate callback'), enabled);
+      }
     }
     await closeDialog(action('Edit Berlin'));
   }

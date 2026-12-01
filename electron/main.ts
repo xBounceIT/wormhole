@@ -242,6 +242,7 @@ import {
 import {
   encodeTunnelOAuthCallback,
   isFortinetIPsecRedirect,
+  isFortinetHostCheckDenial,
   fortinetIPsecCallbackToken,
   fortinetSSLCallbackAuthId,
   fortinetSSLLoopback,
@@ -3175,7 +3176,8 @@ async function runTunnelBrowserAuth(
       if (
         (event.completion === 'fortinet-ssl' ||
           event.completion === 'fortinet-ipsec' ||
-          event.completion === 'oauth-code') &&
+          event.completion === 'oauth-code' ||
+          failure === 'fortinet-hostcheck-forbidden') &&
         !authWindow.isDestroyed()
       ) {
         // These callbacks can complete synchronously within Chromium's navigation dispatch.
@@ -3216,7 +3218,6 @@ async function runTunnelBrowserAuth(
       void complete(false, '', failure);
     }
   };
-  let hostCheckForbidden = false;
   const inspectNavigation = async (rawURL: string, status?: number) => {
     if (settled) return;
     let current: URL;
@@ -3226,17 +3227,8 @@ async function runTunnelBrowserAuth(
       return;
     }
     if (event.completion === 'cookie' || event.completion === 'fortinet-ssl') {
-      if (
-        status === 403 &&
-        current.origin === fireboxOrigin &&
-        current.pathname === '/remote/hostcheck_install'
-      ) {
-        if (event.completion === 'cookie') {
-          hostCheckForbidden = true;
-          await inspectCookie();
-        } else {
-          await complete(false, '', 'fortinet-hostcheck-forbidden');
-        }
+      if (isFortinetHostCheckDenial(current, fireboxOrigin, status)) {
+        await complete(false, '', 'fortinet-hostcheck-forbidden');
       }
       return;
     }
@@ -3291,8 +3283,6 @@ async function runTunnelBrowserAuth(
   const inspectCookie = async () => {
     if (settled || inspectingCookie || event.completion !== 'cookie') return;
     inspectingCookie = true;
-    // A poll started before the 403 may have read the cookie store before the final redirect.
-    const checkForDenial = hostCheckForbidden;
     try {
       const cookies = await browserSession.cookies.get({ url: cookieScopeURL });
       const cookie = cookies.find(
@@ -3307,8 +3297,6 @@ async function runTunnelBrowserAuth(
         } else {
           await complete(false, cookie.value);
         }
-      } else if (checkForDenial) {
-        await complete(false, '', 'fortinet-hostcheck-forbidden');
       }
     } finally {
       inspectingCookie = false;
@@ -3391,18 +3379,35 @@ async function runTunnelBrowserAuth(
   // Chromium reports server-side redirects through will-redirect rather than will-navigate; catch
   // the callback before localhost:2023 can fail with ERR_CONNECTION_REFUSED.
   authWindow.webContents.on('will-redirect', captureOAuthRedirect);
-  if (event.completion === 'fortinet-ssl') {
+  const completeCallback = (target: URL, unambiguous = true) => {
+    const id = unambiguous ? fortinetSSLCallbackAuthId(target) : undefined;
+    void complete(false, id ?? '', id ? undefined : 'response');
+  };
+  const observesFortinetHeaders =
+    event.completion === 'cookie' || event.completion === 'fortinet-ssl';
+  if (observesFortinetHeaders) {
     const webContentsId = authWindow.webContents.id;
-    const completeCallback = (target: URL, unambiguous = true) => {
-      const id = unambiguous ? fortinetSSLCallbackAuthId(target) : undefined;
-      void complete(false, id ?? '', id ? undefined : 'response');
-    };
-    // Capture the HTTPS gateway's response before Chromium can send the ID to a local process.
     browserSession.webRequest.onHeadersReceived((details, callback) => {
       if (
         settled ||
         details.webContentsId !== webContentsId ||
-        details.resourceType !== 'mainFrame' ||
+        details.resourceType !== 'mainFrame'
+      ) {
+        callback({});
+        return;
+      }
+      const current = URL.parse(details.url);
+      if (current && isFortinetHostCheckDenial(current, fireboxOrigin, details.statusCode)) {
+        // Settle before handing control back to Chromium. Never consume a VPN credential
+        // after a denial from the configured gateway.
+        void complete(false, '', 'fortinet-hostcheck-forbidden');
+        // Not a replacement or redirect: aborting the network request would make
+        // Electron emit a load warning containing the gateway URL and query.
+        callback({});
+        return;
+      }
+      if (
+        event.completion !== 'fortinet-ssl' ||
         ![301, 302, 303, 307, 308].includes(details.statusCode) ||
         !isFortinetSSLCallbackSource(details.url, fireboxOrigin)
       ) {
@@ -3420,6 +3425,8 @@ async function runTunnelBrowserAuth(
       callback({ cancel: true });
       completeCallback(target, locations.length === 1);
     });
+  }
+  if (event.completion === 'fortinet-ssl') {
     authWindow.webContents.on('will-navigate', (navigationEvent) => {
       const target = fortinetLoopbackTarget(navigationEvent.url);
       if (!target) return;
@@ -3451,7 +3458,7 @@ async function runTunnelBrowserAuth(
   });
   authWindow.once('closed', () => {
     mcpApprovalWindowCoordinator.forgetTunnelAuthWindow(authWindow);
-    if (event.completion === 'fortinet-ssl') browserSession.webRequest.onHeadersReceived(null);
+    if (observesFortinetHeaders) browserSession.webRequest.onHeadersReceived(null);
     void complete(true);
   });
   // Keep this child non-modal so an MCP approval can safely preempt it on every supported desktop.

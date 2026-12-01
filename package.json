@@ -138,6 +138,7 @@
     "cross-env": "^10.1.0",
     "electron": "^45.2.3",
     "electron-builder": "^26.18.0",
+    "glob": "file:vendor/glob-raw",
     "http-cache-semantics": "file:vendor/http-cache-semantics",
     "oxfmt": "^0.77.0",
     "oxlint": "^1.92.0",
@@ -244,8 +245,8 @@
     "rimraf": "$rimraf",
     "braces": "$braces",
     "http-cache-semantics": "$http-cache-semantics",
-    "minimatch": "11.0.5",
-    "glob": "14.0.4",
+    "minimatch": "11.0.8",
+    "glob": "$glob",
     "deepmerge": "$deepmerge"
   }
 }

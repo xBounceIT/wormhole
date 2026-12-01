@@ -168,12 +168,12 @@ export function normalizeTunnelEditorSettings(
     const useSso = settings.UseSingleSignOn === true;
     delete settings.UseExternalBrowser;
     delete settings.SamlRedirectPort;
+    delete settings.UseSamlCallback;
     if (useSso) {
       delete settings.Username;
       delete settings.Password;
       delete settings.TotpSecret;
     } else {
-      delete settings.UseSamlCallback;
       trimCrlf('Password');
     }
     deleteIfBlank('Realm');
@@ -272,9 +272,6 @@ export function missingTunnelFields(value: {
       if (blank('Host')) missing.push('Host');
       if (!validPort('Port')) missing.push('Port (1-65535)');
       if (settings.UseSingleSignOn === true) {
-        if (settings.UseSamlCallback === true && !blank('Realm')) {
-          missing.push('an empty realm for the FortiGate SAML callback');
-        }
         if (!blank('ServerCertSha256Pin')) {
           missing.push('an empty server certificate pin for SSO');
         }

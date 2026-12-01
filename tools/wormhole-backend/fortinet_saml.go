@@ -25,11 +25,13 @@ func fortinetSSLEditorSettings(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	defer clearTunnelSettingsMap(settings)
 	clearFortinetSSLCredentials(settings)
+	delete(settings, "UseSamlCallback")
 	return json.Marshal(settings)
 }
 
 // Every Fortinet SAML login uses the native isolated authentication window.
-// Legacy browser/callback settings are ignored even for already saved tunnels.
+// The gateway callback is the default without a realm; the documented realm flow
+// still needs the gateway-issued cookie. A denial never triggers another flow.
 func prepareFortinetAuthentication(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &settings); err != nil {
@@ -57,15 +59,12 @@ func prepareFortinetAuthentication(ctx context.Context, raw json.RawMessage) (js
 		Completion: "cookie", CookieName: "SVPNCOOKIE", RequireHTTPOnly: true,
 		IgnoreCertificateErrors: tunnelSettingBool(settings, "TrustServerCertificate"),
 	}
-	useCallback := tunnelSettingBool(settings, "UseSamlCallback")
 	realm := strings.TrimSpace(tunnelSettingString(settings, "Realm"))
+	useCallback := realm == ""
 	if useCallback {
-		if realm != "" {
-			return nil, errors.New("Fortinet SAML callback requires a tunnel without a realm")
-		}
 		start.RawQuery = "redirect=1"
 		prompt.Completion, prompt.CookieName, prompt.RequireHTTPOnly = "fortinet-ssl", "", false
-	} else if realm != "" {
+	} else {
 		start.RawQuery = url.Values{"realm": {realm}}.Encode()
 	}
 	startURL := start.String()
@@ -81,6 +80,7 @@ func prepareFortinetAuthentication(ctx context.Context, raw json.RawMessage) (js
 	}
 	delete(settings, "UseExternalBrowser")
 	delete(settings, "SamlRedirectPort")
+	delete(settings, "UseSamlCallback")
 	clearFortinetSSLCredentials(settings)
 	if useCallback {
 		if !vault.ValidFortinetAuthID([]byte(value)) {

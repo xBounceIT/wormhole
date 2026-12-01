@@ -128,19 +128,12 @@ export function tunnelEditorFields(kind: number): TunnelField[] {
           section: 'Credentials',
           type: 'password',
         },
-        { key: 'Realm', label: 'Realm (optional)', section: 'Credentials' },
+        { key: 'Realm', label: 'Realm (optional)', section: 'Gateway', fullWidth: true },
         {
           key: 'UseSingleSignOn',
-          label: 'Enable single sign-on (SSO) for the VPN tunnel',
+          label: 'Single sign-on (SSO)',
           section: 'Single sign-on',
           type: 'switch',
-        },
-        {
-          key: 'UseSamlCallback',
-          label: 'Use FortiGate SAML callback',
-          section: 'Single sign-on',
-          type: 'switch',
-          fullWidth: true,
         },
         {
           key: 'TotpSecret',

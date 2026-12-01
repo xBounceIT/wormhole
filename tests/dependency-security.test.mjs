@@ -22,7 +22,6 @@ test('every locked dependency affected by the October advisories uses a patched 
     ['follow-redirects', '1.16.1'],
     ['ip-address', '10.7.4'],
     ['hono', '4.13.11'],
-    ['glob', '14.0.3'],
   ]) {
     const entries = Object.entries(lock.packages).filter(([location]) =>
       location.endsWith(`node_modules/${dependency}`),
@@ -182,7 +181,7 @@ test('transitive consumers resolve the security backports', () => {
   }
 });
 
-test('locked minimatch versions exclude the globparts amplification advisory', () => {
+test('locked and transitive minimatch versions include the advisory fixes', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   const semver = require('semver');
   const entries = Object.entries(lock.packages).filter(([location]) =>
@@ -190,10 +189,10 @@ test('locked minimatch versions exclude the globparts amplification advisory', (
   );
   assert.ok(entries.length > 0);
   for (const [location, metadata] of entries) {
-    assert.ok(semver.gte(metadata.version, '11.0.1'), `${location}: ${metadata.version}`);
+    assert.ok(semver.gte(metadata.version, '11.0.8'), `${location}: ${metadata.version}`);
   }
   for (const consumer of [
-    'glob',
+    'glob-upstream/raw',
     '@electron/asar',
     'app-builder-lib',
     '@ts-morph/common',
@@ -201,7 +200,7 @@ test('locked minimatch versions exclude the globparts amplification advisory', (
     'filelist',
   ]) {
     const consumerRequire = createRequire(require.resolve(consumer));
-    assert.ok(semver.gte(consumerRequire('minimatch/package.json').version, '11.0.1'), consumer);
+    assert.ok(semver.gte(consumerRequire('minimatch/package.json').version, '11.0.8'), consumer);
   }
 });
 
@@ -247,9 +246,29 @@ test('minimatch bounds repeated globstar parent segments and preserves packaging
   );
 });
 
-test('glob bundled and raw entrypoints enforce minimatch preprocessing limits', () => {
-  // glob's default entrypoints bundle minimatch; resolving its dependency alone
-  // does not establish that the implementation actually executed is patched.
+test('glob consumers use patched upstream raw entrypoints', async () => {
+  const { gte } = require('semver');
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+  const upstreamEntries = Object.entries(lock.packages).filter(
+    ([location, metadata]) =>
+      metadata.name === 'glob' || (location.endsWith('node_modules/glob') && !metadata.link),
+  );
+  assert.ok(upstreamEntries.length > 0);
+  for (const [location, metadata] of upstreamEntries) {
+    assert.ok(gte(metadata.version, '14.0.6'), `${location}: ${metadata.version}`);
+  }
+  const raw = require('glob-upstream/raw');
+  for (const consumer of ['@electron/asar', 'rimraf-modern']) {
+    assert.equal(createRequire(require.resolve(consumer))('glob'), raw, consumer);
+  }
+  const rawImport = (await import('glob-upstream/raw')).glob;
+  for (const entrypoint of ['glob', 'glob/raw']) {
+    assert.equal(require(entrypoint), raw, entrypoint);
+    assert.equal((await import(entrypoint)).glob, rawImport, entrypoint);
+  }
+});
+
+test('glob entrypoints enforce minimatch preprocessing limits', () => {
   execFileSync(
     process.execPath,
     [
