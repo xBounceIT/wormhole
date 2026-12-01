@@ -899,7 +899,8 @@ func tunnelSidecarFailureMessage(executable, stderr string, exitCode int) error 
 	reason := "sidecar"
 	switch {
 	case executable == "wormhole-fortiproxy" && strings.Contains(lower, "fatal: fortinet start: login: fortigate denied ssl vpn host check (http 403)"):
-		message = tunnelBrowserFailureMessages["fortinet-hostcheck-forbidden"]
+		reason = "fortinet-hostcheck-forbidden"
+		message = tunnelBrowserFailureMessages[reason]
 	case executable == "wormhole-fortiproxy" && strings.Contains(lower, "fatal: fortinet start: login: fortigate saml authentication id exchange failed (http "):
 		message = "FortiGate returned an HTTP error while exchanging the SAML sign-in ID"
 	case executable == "wormhole-fortiproxy" && strings.Contains(lower, "fatal: fortinet start: login: fortigate did not issue an ssl vpn session cookie"):
