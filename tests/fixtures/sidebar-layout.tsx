@@ -1785,8 +1785,8 @@ async function runAppIntegrationTests(handleOnly = false) {
       await move(1000, 400);
 
       const tablistBounds = tablist.getBoundingClientRect();
-      assert.equal(getComputedStyle(tablist, '::before').opacity, '0');
-      assert.equal(getComputedStyle(tablist, '::after').opacity, '0');
+      assert.equal(getComputedStyle(tablist).maskImage, 'none');
+      assert.equal(getComputedStyle(tablist, '::before').backdropFilter, 'none');
       const dataTransfer = new DataTransfer();
       const pill = tab.closest<HTMLElement>('[data-session-tab-index]')!;
       const pillTop = pill.getBoundingClientRect().top;
@@ -1879,8 +1879,15 @@ async function runAppIntegrationTests(handleOnly = false) {
       );
       await move(1000, 400);
       if (theme === 'light') {
+        const before = trigger.getBoundingClientRect();
         await click(trigger);
         await assertTabSearchStartsAtCanvas();
+        const pressed = getComputedStyle(trigger);
+        const activePill = getComputedStyle(tab.closest<HTMLElement>('[data-session-tab-index]')!);
+        assert.equal(pressed.backgroundColor, activePill.backgroundColor);
+        const after = trigger.getBoundingClientRect();
+        assert.equal(after.width, before.width);
+        assert.equal(after.height, before.height);
         const popover = query('[data-session-tab-search]');
         const heading = query('[data-session-tab-search] [id]');
         const input = query('[data-session-tab-search] [role="combobox"]');
@@ -2119,9 +2126,25 @@ async function runAppIntegrationTests(handleOnly = false) {
       visible(activeTab),
       'Opening an overflowing connection must reveal its title and actions',
     );
-    // Scroll to the end before checking resize and keyboard search. The blurred
-    // edges are decorative; reachability of the active and searched tabs is not.
-    strip.scrollLeft = strip.scrollWidth;
+    const assertFade = async (position: number, left: boolean, right: boolean) => {
+      strip.scrollLeft = position;
+      await waitFor(
+        () =>
+          strip.hasAttribute('data-fade-left') === left &&
+          strip.hasAttribute('data-fade-right') === right,
+        'Only edges with more tabs should fade',
+      );
+      const mask = getComputedStyle(strip).maskImage;
+      assert.match(mask, /^linear-gradient/);
+      assert.equal(
+        (mask.match(/rgba\(0, 0, 0, 0\)|transparent/g) ?? []).length,
+        Number(left) + Number(right),
+      );
+      assert.equal(getComputedStyle(strip, '::before').backdropFilter, 'none');
+    };
+    await assertFade(0, false, true);
+    await assertFade((strip.scrollWidth - strip.clientWidth) / 2, true, true);
+    await assertFade(strip.scrollWidth, true, false);
     const shell = query('[data-workspace-shell]');
     const initialWidth = strip.clientWidth;
     try {

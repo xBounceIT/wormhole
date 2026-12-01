@@ -10841,6 +10841,29 @@ function SessionPaneChrome({
   rect: SessionPaneRect;
   reserveSearchSpace?: boolean;
 }) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    const list = listRef.current;
+    if (!strip || !list) return;
+    const syncFade = () => {
+      const remaining = strip.scrollWidth - strip.clientWidth - strip.scrollLeft;
+      strip.toggleAttribute('data-fade-left', strip.scrollLeft > 1);
+      strip.toggleAttribute('data-fade-right', remaining > 1);
+    };
+    syncFade();
+    strip.addEventListener('scroll', syncFade, { passive: true });
+    const resize = new ResizeObserver(syncFade);
+    resize.observe(strip);
+    resize.observe(list);
+    return () => {
+      strip.removeEventListener('scroll', syncFade);
+      resize.disconnect();
+    };
+  }, []);
+
   return (
     <div
       aria-label={`Session pane ${rect.paneId}`}
@@ -10866,9 +10889,10 @@ function SessionPaneChrome({
         data-session-tab-bar=""
         onFocusCapture={onActivate}
         onPointerDown={onActivate}
+        ref={stripRef}
         role="tablist"
       >
-        <div className="session-tab-list flex shrink-0" role="presentation">
+        <div className="session-tab-list flex shrink-0" ref={listRef} role="presentation">
           {children}
         </div>
       </div>

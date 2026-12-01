@@ -172,6 +172,11 @@
   --ring: #888888;
 }
 
+/* Match the active tab background without changing the icon button. */
+[data-session-tab-search-trigger][aria-expanded='true'] {
+  @apply bg-background dark:bg-secondary;
+}
+
 .dark:not(.oled) [data-session-tab-search] {
   --popover: #1b1b1b;
 }
@@ -266,7 +271,6 @@
 
 .session-tab-strip {
   --tab-spacing: 4px;
-  --scroll-strip-item-height: var(--session-tab-pill-height);
   /* Center tabs on the controls' row without letting the scrollbar move them. */
   height: calc(var(--session-tab-row-height) + 2px);
   padding-block-start: calc(
@@ -281,49 +285,25 @@
 }
 
 .compact-scroll-strip {
-  --edge-blur-width: 16px;
   display: flex;
   align-items: flex-start;
   overflow-x: auto;
   overflow-y: hidden;
-  container: compact-strip / scroll-state;
 }
 
-.compact-scroll-strip::before,
-.compact-scroll-strip::after {
-  content: '';
-  position: sticky;
-  z-index: 1;
-  flex: 0 0 var(--edge-blur-width);
-  height: var(--scroll-strip-item-height);
-  backdrop-filter: blur(2px);
-  background: color-mix(in srgb, var(--scroll-strip-background, var(--sidebar)) 28%, transparent);
-  opacity: 0;
-  pointer-events: none;
+.session-tab-strip[data-fade-left],
+.session-tab-strip[data-fade-right] {
+  --fade-start: black 0;
+  --fade-end: black 100%;
+  mask-image: linear-gradient(to right, var(--fade-start), var(--fade-end));
 }
 
-.compact-scroll-strip::before {
-  left: 0;
-  margin-right: calc(-1 * var(--edge-blur-width));
-  mask-image: linear-gradient(to right, black, transparent);
+.session-tab-strip[data-fade-left] {
+  --fade-start: transparent, black 16px;
 }
 
-.compact-scroll-strip::after {
-  right: 0;
-  margin-left: calc(-1 * var(--edge-blur-width));
-  mask-image: linear-gradient(to left, black, transparent);
-}
-
-@container compact-strip scroll-state(scrollable: left) {
-  .compact-scroll-strip::before {
-    opacity: 1;
-  }
-}
-
-@container compact-strip scroll-state(scrollable: right) {
-  .compact-scroll-strip::after {
-    opacity: 1;
-  }
+.session-tab-strip[data-fade-right] {
+  --fade-end: black calc(100% - 16px), transparent;
 }
 
 .compact-scroll-strip::-webkit-scrollbar-track {

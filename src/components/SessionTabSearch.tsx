@@ -98,6 +98,7 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
               aria-label="Search open tabs"
               className="size-[30px] rounded-full text-muted-foreground data-active:selected-surface"
               data-active={open}
+              data-session-tab-search-trigger=""
               size="icon-sm"
               type="button"
               variant="ghost"
