@@ -11700,6 +11700,21 @@ function nativeWindowHandle(window: BrowserWindow): string {
 
 function toScreenBounds(window: BrowserWindow, rect?: RdpSurfaceRect): RdpSurfaceRect | undefined {
   if (!rect) return undefined;
+  const bounds = toScreenRect(window, rect);
+  if (process.platform !== 'win32' || !rect.occlusions?.length) return bounds;
+  return {
+    ...bounds,
+    occlusions: rect.occlusions.map((overlay) => {
+      const converted = toScreenRect(window, overlay);
+      return {
+        ...converted,
+        radius: Math.round((overlay.radius * converted.width) / overlay.width),
+      };
+    }),
+  };
+}
+
+function toScreenRect(window: BrowserWindow, rect: RdpSurfaceRect): RdpSurfaceRect {
   const content = window.getContentBounds();
   const dipRect = {
     x: content.x + rect.x,
@@ -11796,7 +11811,7 @@ function parseRdpCommandRequest(value: unknown): RdpCommandRequest {
   if (!sessionId || sessionId.length > 128) throw new Error('RDP session ID is invalid.');
   return {
     sessionId,
-    bounds: parseOptionalBounds(valueAsUnknown(value, 'bounds')),
+    bounds: parseOptionalBounds(valueAsUnknown(value, 'bounds'), true),
   };
 }
 
@@ -11815,7 +11830,7 @@ function parseRdpSystemClientOpenRequest(value: unknown): RdpSystemClientOpenReq
   return { ...capability, sessionId: command.sessionId };
 }
 
-function parseOptionalBounds(value: unknown): RdpSurfaceRect | undefined {
+function parseOptionalBounds(value: unknown, acceptOcclusions = false): RdpSurfaceRect | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== 'object') throw new Error('RDP surface bounds are invalid.');
   const rawBounds = value as Record<string, unknown>;
@@ -11828,7 +11843,27 @@ function parseOptionalBounds(value: unknown): RdpSurfaceRect | undefined {
   if (!isRdpSurfaceRectWithinNativeBounds(parsed)) {
     throw new Error('RDP surface bounds are invalid.');
   }
-  return parsed;
+  if (!acceptOcclusions || rawBounds.occlusions === undefined) return parsed;
+  if (!Array.isArray(rawBounds.occlusions) || rawBounds.occlusions.length > 8) {
+    throw new Error('RDP surface occlusions are invalid.');
+  }
+  return {
+    ...parsed,
+    occlusions: rawBounds.occlusions.map((overlay: unknown) => {
+      const rect = parseOptionalBounds(overlay);
+      const radius = valueAsUnknown(overlay, 'radius');
+      if (
+        !rect ||
+        typeof radius !== 'number' ||
+        !Number.isFinite(radius) ||
+        radius < 0 ||
+        radius > 256
+      ) {
+        throw new Error('RDP surface occlusion is invalid.');
+      }
+      return { ...rect, radius };
+    }),
+  };
 }
 
 function valueAsUnknown(value: unknown, key: string): unknown {

@@ -37,10 +37,19 @@ var rdpDisconnectGrace = 10 * time.Second
 const rdpTerminalExitGrace = 2 * time.Second
 
 type rdpBounds struct {
+	X          int            `json:"x"`
+	Y          int            `json:"y"`
+	Width      int            `json:"width"`
+	Height     int            `json:"height"`
+	Occlusions []rdpOcclusion `json:"occlusions,omitempty"`
+}
+
+type rdpOcclusion struct {
 	X      int `json:"x"`
 	Y      int `json:"y"`
 	Width  int `json:"width"`
 	Height int `json:"height"`
+	Radius int `json:"radius"`
 }
 
 func (b rdpBounds) valid() bool {

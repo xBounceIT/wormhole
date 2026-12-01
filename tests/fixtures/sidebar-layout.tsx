@@ -1403,9 +1403,8 @@ async function runAppIntegrationTests(handleOnly = false) {
     );
     await tick();
   };
-  const checkNativeRdpTabTooltip = async () => {
-    const showRequests: Parameters<NonNullable<Window['wormhole']>['showTreeTooltip']>[0][] = [];
-    let tabDismissals = 0;
+  const checkNativeRdpTabOverlays = async () => {
+    const resizeRequests: Parameters<NonNullable<Window['wormhole']>['resizeRdpSession']>[0][] = [];
     const rdpCommands: string[] = [];
     const rdpListeners = new Set<Parameters<NonNullable<Window['wormhole']>['onRdpEvent']>[0]>();
     window.wormhole = new Proxy(
@@ -1423,11 +1422,8 @@ async function runAppIntegrationTests(handleOnly = false) {
         commandRdpSession: async ({ operation }: { operation: string }) => {
           rdpCommands.push(operation);
         },
-        showTreeTooltip: async (request: (typeof showRequests)[number]) => {
-          showRequests.push(request);
-        },
-        hideTreeTooltip: async (placement?: 'session-tab') => {
-          if (placement === 'session-tab') tabDismissals++;
+        resizeRdpSession: async (request: (typeof resizeRequests)[number]) => {
+          resizeRequests.push(request);
         },
       },
       {
@@ -1454,25 +1450,90 @@ async function runAppIntegrationTests(handleOnly = false) {
       const tab = query('[data-session-tab-id="session-fixture-rdp"]');
       const { x, y, width, height } = tab.getBoundingClientRect();
       await move(Math.round(x + width / 2), Math.round(y + height / 2));
-      await waitFor(
-        () => showRequests.length === 1,
-        'RDP tab hover did not request a native tooltip',
-      );
-      assert.equal(showRequests[0].placement, 'session-tab');
-      assert.match(showRequests[0].text, /Demo RDP.*Drag to another tab/s);
-      assert.deepEqual(showRequests[0].anchor, { x, y, width, height });
+      const clipping = () => resizeRequests.at(-1)?.bounds?.occlusions ?? [];
+      const assertGeometry = (overlay: Element) => {
+        const { x, y, width, height } = overlay.getBoundingClientRect();
+        assert.ok(
+          clipping().some(
+            (rect) =>
+              rect.x === x &&
+              rect.y === y &&
+              rect.width === width &&
+              rect.height === height &&
+              rect.radius > 0,
+          ),
+        );
+      };
+
+      await waitFor(() => clipping().length === 1, 'RDP did not leave room for the tab tooltip');
+      const tooltip = query('[data-slot="tooltip-content"][data-rdp-overlay]');
+      assert.match(tooltip.textContent!, /Demo RDP.*Drag to another tab/s);
+      assertGeometry(tooltip);
       assert.ok(document.getElementById(tab.getAttribute('aria-describedby')!));
-      await move(1000, 400);
-      await waitFor(() => tabDismissals === 1, 'Pointer leave did not dismiss the native tooltip');
-      await React.act(async () => tab.focus());
-      await waitFor(() => showRequests.length === 2, 'Tab focus did not request a native tooltip');
-      await keypress('Escape');
-      await waitFor(() => tabDismissals === 2, 'Escape did not dismiss the native tooltip');
-      assert.equal(document.activeElement, tab);
-      assert.ok(
-        !rdpCommands.includes('hide'),
-        'The tooltip must not hide the embedded RDP surface',
+      await window.sidebarObserve('rdp-tab-tooltip');
+      await move(620, 400);
+      await waitFor(
+        () => clipping().length === 0,
+        'Pointer leave did not restore the full desktop',
       );
+      const closeRect = query('button[aria-label="Close Demo RDP"]').getBoundingClientRect();
+      await move(
+        Math.round(closeRect.x + closeRect.width / 2),
+        Math.round(closeRect.y + closeRect.height / 2),
+      );
+      await waitFor(
+        () =>
+          document
+            .querySelector('[data-slot="tooltip-content"][data-rdp-overlay]')
+            ?.textContent?.includes('Close Demo RDP') ?? false,
+        'RDP did not leave room for the close button tooltip',
+      );
+      await move(620, 400);
+      await waitFor(() => clipping().length === 0, 'Close tooltip left the desktop clipped');
+
+      await React.act(async () => tab.focus());
+      await waitFor(() => clipping().length === 1, 'Keyboard focus did not preserve the tooltip');
+      await keypress('Escape');
+      await waitFor(() => clipping().length === 0, 'Escape did not restore the full desktop');
+      assert.equal(document.activeElement, tab);
+
+      await React.act(async () => {
+        tab.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'a',
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+          }),
+        );
+      });
+      await waitFor(() => clipping().length === 1, 'Search Tabs did not clip the native desktop');
+      const popover = query('[data-session-tab-search]');
+      assertGeometry(popover);
+      assert.equal(document.activeElement, popover.querySelector('[role="combobox"]'));
+      await window.sidebarObserve('rdp-search-tabs');
+      await keypress('Escape');
+      await waitFor(
+        () => !document.querySelector('[data-session-tab-search]'),
+        'Escape did not close Search Tabs',
+      );
+
+      const trigger = query('[data-session-tab-search-trigger]');
+      await React.act(async () => trigger.click());
+      await waitFor(
+        () => Boolean(document.querySelector('[data-session-tab-search]')),
+        'Search Tabs did not reopen',
+      );
+      await React.act(async () => window.dispatchEvent(new Event('blur')));
+      await waitFor(() => clipping().length === 0, 'Losing focus left the desktop clipped');
+      assert.equal(document.querySelector('[data-session-tab-search]'), null);
+      assert.notEqual(
+        document.activeElement,
+        trigger,
+        'Native clicks must not restore focus to the search trigger',
+      );
+
+      assert.deepEqual(rdpCommands, ['show'], 'Tab overlays must not hide or reactivate RDP');
     } finally {
       window.wormhole = undefined;
     }
@@ -2202,6 +2263,7 @@ async function runAppIntegrationTests(handleOnly = false) {
     await React.act(async () => window.sidebarReducedMotion(true));
     if (handleOnly) {
       await checkPinnedHandle();
+      await checkNativeRdpTabOverlays();
       return;
     }
     await checkSessionTabContextTooltip();
@@ -2661,7 +2723,7 @@ async function runAppIntegrationTests(handleOnly = false) {
 
     await checkPinnedHandle();
     await checkOverflowingTabs();
-    await checkNativeRdpTabTooltip();
+    await checkNativeRdpTabOverlays();
   } catch (error) {
     if (error instanceof AggregateError) throw new Error(error.errors.map(String).join(' / '));
     throw error;

@@ -677,6 +677,7 @@ function sanitizeBounds(bounds: RdpSurfaceRect): RdpSurfaceRect {
     y: clamp(finiteInteger(bounds.y), -maxRdpSurfaceCoordinate, maxRdpSurfaceCoordinate),
     width: clamp(finiteInteger(bounds.width), 1, maxRdpSurfaceDimension),
     height: clamp(finiteInteger(bounds.height), 1, maxRdpSurfaceDimension),
+    ...(bounds.occlusions?.length ? { occlusions: bounds.occlusions } : {}),
   };
 }
 

@@ -1147,17 +1147,20 @@ function findFirstConnection(nodes: TreeNode[]): TreeNode | undefined {
 type IconButtonProps = Omit<ComponentProps<typeof Button>, 'children' | 'size'> & {
   label: string;
   children: ReactNode;
+  clipNativeRdp?: boolean;
 };
 
-function IconButton({ label, children, className, ...props }: IconButtonProps) {
+function IconButton({ label, children, className, clipNativeRdp, ...props }: IconButtonProps) {
   return (
-    <Tooltip>
+    <Tooltip disableHoverableContent={clipNativeRdp}>
       <TooltipTrigger asChild>
         <Button aria-label={label} className={className} size="icon-sm" variant="ghost" {...props}>
           {children}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
+      <TooltipContent side="bottom" clipNativeRdp={clipNativeRdp}>
+        {label}
+      </TooltipContent>
     </Tooltip>
   );
 }
@@ -10311,7 +10314,8 @@ function SessionsPage({
   );
   const selectedTabId = selectedSession?.id;
   const selectedPaneId = currentLayout.activePaneId;
-  const useNativeSessionTooltip =
+  const [sessionTabSearchOpen, setSessionTabSearchOpen] = useState(false);
+  const hasNativeRdp =
     window.wormhole?.platform === 'win32' &&
     panes.some(({ activeSessionId }) => {
       const session = sessionById.get(activeSessionId);
@@ -10469,6 +10473,8 @@ function SessionsPage({
         >
           <SessionTabSearch
             activeTabId={selectedSession?.id}
+            clipNativeRdp={hasNativeRdp}
+            onOpenChange={setSessionTabSearchOpen}
             onSelect={focusSessionTab}
             renderIcon={(session) => <ProtocolIcon protocol={session.protocol} />}
             tabs={sessions}
@@ -10539,7 +10545,7 @@ function SessionsPage({
                   >
                     <TextTooltip
                       text={`${session.title}\n${tabPresentation.accessLabel}Drag to another tab bar to move, or to a pane edge to split. Alt+Shift+Arrow also splits.`}
-                      useNativeSessionTooltip={useNativeSessionTooltip}
+                      clipNativeRdp={hasNativeRdp}
                     >
                       <button
                         aria-label={`${session.title}. ${tabPresentation.accessLabel}Drag to a pane edge to split.`}
@@ -10582,6 +10588,7 @@ function SessionsPage({
                       {session.canTransfer && session.status === 'connected' ? (
                         <IconButton
                           className={`size-6 rounded-full text-muted-foreground [&_svg]:size-3 ${active ? '' : '[@media(hover:hover)]:opacity-0 group-hover/session-tab:opacity-100 group-focus-within/session-tab:opacity-100'}`}
+                          clipNativeRdp={hasNativeRdp}
                           label={`Open file transfer in new tab for ${session.title}`}
                           onClick={() => onOpenFileTransfer(session.id)}
                         >
@@ -10590,6 +10597,7 @@ function SessionsPage({
                       ) : null}
                       <IconButton
                         className="size-6 rounded-full text-muted-foreground hover:text-foreground [&_svg]:size-3"
+                        clipNativeRdp={hasNativeRdp}
                         label={`Close ${session.title}`}
                         onClick={() => closePaneSession(pane, session.id)}
                       >
@@ -10636,7 +10644,11 @@ function SessionsPage({
               isActive={active}
               isAuthorized={isAuthorized}
               nativeSurfaceActive={
-                active && isWebSurfaceVisible && !draggedSessionId && !resizingSplitId
+                active &&
+                isWebSurfaceVisible &&
+                !draggedSessionId &&
+                !resizingSplitId &&
+                (!sessionTabSearchOpen || session.protocol === 'rdp')
               }
               onBitwardenUnlockRequired={onBitwardenUnlockRequired}
               onCloseSftpBrowser={onCloseSftpBrowser}
