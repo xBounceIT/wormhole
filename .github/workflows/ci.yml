@@ -599,6 +599,9 @@ jobs:
           cache-dependency-path: |
             tools/wormhole-backend/go.sum
             scripts/test-coverage.ts
+      - name: Prepare Cloud Files integration on Windows
+        shell: pwsh
+        run: ./scripts/Initialize-VaultCloudFilesTests.ps1
       - env:
           WORMHOLE_GO_TEST_LANE: backend
           WORMHOLE_TEST_SHARD: ${{ matrix.shard }}/6
