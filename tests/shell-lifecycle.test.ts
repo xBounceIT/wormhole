@@ -527,15 +527,30 @@ test('MCP approval restores and foregrounds the Wormhole window before notifying
     nativeDialogHelpers.match(/mcpApprovalWindowCoordinator\.hasPendingApprovals/g)?.length,
     1,
   );
-  assert.doesNotMatch(
-    mainWithoutNativeDialogHelpers,
-    /dialog\.show(?:OpenDialog|SaveDialog|MessageBox)/,
-  );
-
   const webSurfaceManager = mainSource.slice(
     mainSource.indexOf('class WebSurfaceManager'),
     mainSource.indexOf('const webSurfaces = new WebSurfaceManager()'),
   );
+  const unloadStart = webSurfaceManager.indexOf("contents.on('will-prevent-unload'");
+  const unloadEnd = webSurfaceManager.indexOf("contents.on('did-navigate'", unloadStart);
+  const browserUnloadHandler = webSurfaceManager.slice(unloadStart, unloadEnd);
+
+  // Chromium's blocking page-unload decision is separate from an MCP approval.
+  // Keep exactly that guarded synchronous call as the exception to dialog coordination.
+  const nativeDialog = /dialog\.show(?:OpenDialog|SaveDialog|MessageBox)\w*/;
+  assert.deepEqual(browserUnloadHandler.match(new RegExp(nativeDialog.source, 'g')), [
+    'dialog.showMessageBoxSync',
+  ]);
+  assert.match(
+    browserUnloadHandler,
+    /if \(isCurrent\(\) && !mcpApprovalWindowCoordinator\.hasPendingApprovals\) \{[\s\S]*dialog\.showMessageBoxSync/,
+  );
+  assert.doesNotMatch(
+    mainWithoutNativeDialogHelpers.replace(browserUnloadHandler, ''),
+    nativeDialog,
+  );
+  assert.doesNotMatch(approvalHandler, /showCoordinated(?:OpenDialog|SaveDialog|MessageBox)/);
+
   const closeBitwardenWindowsFlow = webSurfaceManager.slice(
     webSurfaceManager.indexOf('closeBitwardenFloatingWindows(): void'),
     webSurfaceManager.indexOf('closeForWindow(owner: BrowserWindow)'),

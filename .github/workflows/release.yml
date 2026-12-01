@@ -81,6 +81,12 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Restore .NET dependencies for the RDP helper
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.nuget/packages
+          key: rdp-nuget-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/wormhole-rdp-host/**/*.csproj') }}
+
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -91,19 +97,25 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/wormhole-backend/go.mod
-          cache: false
+          cache-dependency-path: 'tools/**/go.sum'
 
       - name: Set up Windows OpenVPN toolchain
         uses: ./.github/actions/setup-windows-ovpn
         with:
           architecture: ${{ matrix.platform }}
 
+      - name: Restore Electron runtime downloads for the target architecture
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/AppData/Local/electron/Cache
+          key: electron-download-v1-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('package-lock.json') }}
       - name: Install npm dependencies
         run: npm ci
 
       - name: Fetch Electron runtime for ${{ matrix.platform }}
         env:
           ELECTRON_INSTALL_ARCH: ${{ matrix.platform }}
+          ELECTRON_INSTALL_PLATFORM: win32
         run: node node_modules/electron/install.js
 
       - name: Build renderer and Electron main
@@ -360,7 +372,7 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/wormhole-backend/go.mod
-          cache: false
+          cache-dependency-path: 'tools/**/go.sum'
 
       - name: Install npm dependencies
         run: npm ci
@@ -396,6 +408,9 @@ jobs:
       - name: Build bundled universal Touch ID helper
         if: matrix.builder_platform == 'mac'
         run: npm run build:touch-id:macos
+      - name: Verify the fresh universal macOS RDP client
+        if: matrix.builder_platform == 'mac'
+        run: codesign --verify --strict dist-electron/freerdp/sdl-freerdp
 
       - name: Verify bundled RDP command-line compatibility
         if: matrix.builder_platform == 'mac'

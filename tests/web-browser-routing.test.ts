@@ -116,12 +116,38 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       const isAuthorizationEpochCurrent = epoch => authSession.isAccessAllowed && epoch === authSession.authorizationEpoch;
       const webMaxUrlLength = 4096;
       const isQuitting = false;
+      const mcpApprovalWindowCoordinator = { hasPendingApprovals: false };
+      // Keep real Chromium beforeunload/navigation, but select the native box response deterministically.
+      const unloadChoices = [], unloadPrompts = [];
+      const dialog = { showMessageBoxSync: (owner, options) => {
+        unloadPrompts.push({ owner, options });
+        return unloadChoices.shift() ?? 0;
+      } };
+
       const authLockRequested = false;
       const tunnelClosedMessage = 'The VPN connection stopped.';
       const validateWebTarget = value => value;
       const describeWebNavigationError = () => 'Navigation failed';
       const describeWebLoadFailure = () => 'Page unavailable';
-      const recordDiagnostic = () => {};
+      const fixtureFs = require('node:fs');
+      const fixturePath = require('node:path');
+      const { createRuntimeDiagnostics } = require(${JSON.stringify(fileURLToPath(new URL('../electron/runtime-diagnostics.ts', import.meta.url)))});
+      const fixtureRoot = ${JSON.stringify(directory)};
+      const recordDiagnostic = createRuntimeDiagnostics({
+        databasePath: () => fixturePath.join(fixtureRoot, 'wormhole.db'),
+        fallbackPath: () => fixturePath.join(fixtureRoot, 'fallback.log'),
+        now: () => new Date(2026, 0, 1, 12),
+      });
+      const failureMarker = 'Browser HTTP request failed ';
+      const httpFailures = () => {
+        const file = fixturePath.join(fixtureRoot, 'logs', 'wormhole-20260101.log');
+        if (!fixtureFs.existsSync(file)) return [];
+        return fixtureFs.readFileSync(file, 'utf8').split('\\n').filter(line => line.includes(failureMarker)).map(line => {
+          assert.ok(line.includes('[INF]'));
+          assert.ok(!line.includes('fixture-secret'), 'Do not persist request paths, queries, credentials or headers');
+          return JSON.parse(line.slice(line.indexOf(failureMarker) + failureMarker.length));
+        });
+      };
       const reportWarning = () => {};
       const afterBitwardenPopupInputEvent = operation => operation();
       const releaseNativeTunnelLease = async () => {};
@@ -169,6 +195,24 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           request.on('data', chunk => { body += chunk; });
           request.on('end', () => {
             submissions.push({ url: request.url, method: request.method, body });
+            if (request.url.startsWith('/http-status/')) {
+              const status = Number(request.url.split('/')[2]);
+              response.writeHead(status, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+              response.end('fixture-secret response body');
+              return;
+            }
+            if (request.url === '/multi-icon') {
+              response.setHeader('Content-Type', 'text/html');
+              response.end('<title>Two icons</title><link rel="icon" type="image/svg+xml" href="/icon.svg?probe=alternate"><link rel="icon" type="image/svg+xml" href="/aa-missing-icon.svg">');
+              return;
+            }
+            if (request.url === '/aa-missing-icon.svg') {
+              response.writeHead(404); response.end(); return;
+            }
+            if (request.url === '/icon-redirect-error') {
+              response.writeHead(302, { Location: 'http://gateway.internal:' + server.address().port + '/http-status/502/fixture-secret?token=fixture-secret' });
+              response.end(); return;
+            }
             if (request.url === '/icon-redirect') {
               response.writeHead(302, { Location: 'http://gateway.internal:' + server.address().port + '/icon.svg?probe=redirect' });
               response.end(); return;
@@ -186,6 +230,15 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               return;
             }
             response.setHeader('Content-Type', 'text/html');
+
+            if (request.url === '/-/admin/auths/new') {
+              response.end(\`<title>New authentication source</title>
+                <form><input id="draft" name="draft"></form><a id="leave" href="/help">Help</a>
+                <script>window.addEventListener('beforeunload', event => {
+                  if (document.querySelector('#draft').value) event.preventDefault();
+                });</script>\`);
+              return;
+            }
             response.setHeader('Set-Cookie', 'iconAuth=browser-one; SameSite=Lax');
             response.end('<title>' + (request.url === '/help' ? 'Help' : 'Gateway') + '</title><link rel="icon" href="/icon.svg"><h1>Internal console</h1>');
           });
@@ -268,6 +321,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               // The title arrives before did-finish-load. Let the first navigation finish
               // before observing the native failure for the other origin.
               await waitFor(() => contents.getTitle() === 'HTTPS appliance' && !contents.isLoading(), 'Opted-in TLS navigation');
+              await waitFor(() => contents.executeJavaScript("document.getElementById('brand')?.complete"), 'HTTPS image completion');
+              assert.equal(await contents.executeJavaScript("document.getElementById('brand')?.naturalWidth"), 16, 'same-origin HTTPS image rendered');
+              try {
+                await waitFor(() => Boolean(tlsBrowser.tabs.snapshot('vpn').tabs[0].favicon), 'Same-origin HTTPS favicon');
+              } catch (error) {
+                throw new Error(error.message + '; tabs=' + JSON.stringify(tlsBrowser.tabs.snapshot('vpn')));
+              }
               const opened = await contents.executeJavaScript("Boolean(window.open('/console', '_blank'))", true);
               assert.equal(opened, true, 'The console should open in a sibling tab');
               await waitFor(() => tlsBrowser.tabs.size === 2, 'Console tab');
@@ -293,6 +353,80 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             manager.close(sessionId);
           }
           assert.ok(proxied.includes('appliance.test'));
+          for (const route of ['direct', 'vpn']) {
+            const sessionId = 'unsaved-' + route;
+            const address = 'http://' + (route === 'vpn' ? 'gateway.internal' : '127.0.0.1') + ':' + targetPort;
+            await manager.open(owner, { sessionId, attempt: 1, address: address + '/-/admin/auths/new', protocol: 'http',
+              ...(route === 'vpn' ? { tunnelConfigId: 'vpn-route' } : {}) });
+            await manager.setBounds(owner, { sessionId, x: 0, y: 0, width: 900, height: 650, visible: true });
+            const browser = manager.surfaces.get(sessionId);
+            const guest = browser.view.webContents;
+            const originalLease = browser.tunnelLeaseId;
+            const initialPrompts = unloadPrompts.length;
+            const addressBar = url => manager.command(owner, { sessionId, operation: 'navigate', url });
+            const changeDraft = () => guest.executeJavaScript("document.querySelector('#draft').value = 'unsaved'; true", true);
+            const snapshot = () => browser.tabs.snapshot(route).tabs[0];
+            await waitFor(() => !guest.isLoading() && guest.getTitle() === 'New authentication source');
+            await addressBar(address + '/help');
+            await waitFor(() => !guest.isLoading() && guest.getTitle() === 'Help');
+            assert.equal(unloadPrompts.length, initialPrompts, 'A clean form must not open a warning');
+            await manager.command(owner, { sessionId, operation: 'back' });
+            await waitFor(() => !guest.isLoading() && guest.getTitle() === 'New authentication source');
+            await changeDraft();
+            let unloadBlocked = false;
+            guest.once('will-prevent-unload', () => { unloadBlocked = true; });
+            mcpApprovalWindowCoordinator.hasPendingApprovals = true;
+            await addressBar(address + '/help');
+            await waitFor(() => unloadBlocked && !snapshot().isLoading, 'Keep draft while MCP approval is pending');
+            assert.equal(unloadPrompts.length, initialPrompts, 'A page must not cover an MCP approval with a native dialog');
+            assert.equal(await guest.executeJavaScript("document.querySelector('#draft').value"), 'unsaved');
+            mcpApprovalWindowCoordinator.hasPendingApprovals = false;
+            unloadChoices.push(0);
+            await addressBar(address + '/help');
+            await waitFor(() => unloadPrompts.length === initialPrompts + 1, 'Leave/Stay prompt');
+            await waitFor(() => !snapshot().isLoading, 'Address bar restored after Stay');
+            assert.equal(snapshot().url, address + '/-/admin/auths/new');
+            assert.equal(snapshot().error, undefined);
+            assert.equal(await guest.executeJavaScript("document.querySelector('#draft').value"), 'unsaved');
+            const prompt = unloadPrompts.at(-1);
+            assert.equal(prompt.owner, owner);
+            assert.deepEqual(prompt.options.buttons, ['Stay', 'Leave']);
+            assert.equal(prompt.options.defaultId, 0);
+            assert.equal(prompt.options.cancelId, 0);
+            unloadChoices.push(1);
+            await addressBar(address + '/help');
+            await waitFor(() => guest.getTitle() === 'Help');
+            assert.equal(unloadPrompts.length, initialPrompts + 2);
+            await manager.command(owner, { sessionId, operation: 'back' });
+            await waitFor(() => !guest.isLoading() && guest.getTitle() === 'New authentication source');
+            await changeDraft();
+            unloadChoices.push(1);
+            await guest.executeJavaScript("document.querySelector('#leave').click(); true", true);
+            await waitFor(() => guest.getTitle() === 'Help');
+            assert.equal(unloadPrompts.length, initialPrompts + 3);
+            assert.equal(browser.tunnelLeaseId, originalLease);
+            manager.close(sessionId);
+          }
+          await manager.open(owner, { sessionId: 'multi-icon', attempt: 1, address: 'http://gateway.internal:' + targetPort + '/multi-icon', protocol: 'http', tunnelConfigId: 'vpn-route' });
+          const multi = manager.surfaces.get('multi-icon');
+          const declarations = [];
+          multi.view.webContents.on('page-favicon-updated', (_, favicons) => declarations.push(favicons));
+          await waitFor(() => declarations.length, 'Multiple icon event');
+          const missing = declarations[0].find(url => url.endsWith('/aa-missing-icon.svg'));
+          const alternate = declarations[0].find(url => url.endsWith('/icon.svg?probe=alternate'));
+          assert.ok(missing && alternate);
+          // Browser-side ordering need not be stable across platforms. Keep real HTTP
+          // responses while making the preferred-but-unavailable case deterministic.
+          if (declarations[0][0] !== missing) {
+            await waitFor(() => multi.tabs.snapshot('vpn').tabs[0].favicon, 'Initial usable icon');
+            multi.tabs.update(multi.tabs.activeId, { favicon: undefined });
+            multi.view.webContents.emit('page-favicon-updated', {}, [missing, alternate]);
+          }
+          await waitFor(() => multi.tabs.snapshot('vpn').tabs[0].favicon, 'Usable favicon after a missing candidate');
+          const failures = httpFailures().filter(({ resource }) => resource === 'favicon');
+          assert.equal(failures.length, 1, 'The missing icon produces only one native diagnostic');
+          assert.deepEqual(failures[0], { status: 404, method: 'GET', origin: 'http://gateway.internal:' + targetPort, resource: 'favicon' });
+          manager.close('multi-icon');
           await manager.open(owner, { sessionId: 'routed', attempt: 1, address: 'http://gateway.internal:' + targetPort + '/', protocol: 'http', tunnelConfigId: 'vpn-route' });
           const record = manager.surfaces.get('routed');
           manager.setBounds(owner, { sessionId: 'routed', x: 0, y: 0, width: 900, height: 650, visible: true });
@@ -311,6 +445,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           const svgPixels = await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.crossOrigin = "anonymous"; image.onload = () => { image.decode().then(() => { const canvas = document.createElement("canvas"); canvas.width = 80; canvas.height = 80; const ctx = canvas.getContext("2d"); ctx.drawImage(image, 0, 0, 80, 80); resolve({ decoded: image.naturalWidth > 0 && image.naturalHeight > 0, pixel: Array.from(ctx.getImageData(40, 40, 1, 1).data) }); }).catch(() => resolve(null)); }; image.onerror = () => resolve(null); image.src = ' + JSON.stringify(externalSvg) + '; })');
           assert.deepEqual(svgPixels, { decoded: true, pixel: [255, 255, 255, 255] }, 'A third-party SVG must load and render through the browser VPN route');
           assert.ok(proxied.includes('assets.example.com'), 'External button images must use the same VPN route as the page');
+          const outgoingFailures = httpFailures().length;
+          const badImage = 'http://assets.example.com:' + targetPort + '/http-status/500/fixture-secret?token=fixture-secret';
+          assert.equal(await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => resolve(true); image.onerror = () => resolve(false); image.src = ' + JSON.stringify(badImage) + '; })'), false);
+          await waitFor(() => httpFailures().length > outgoingFailures, 'Failed VPN image diagnostic');
+          assert.deepEqual(httpFailures().slice(outgoingFailures), [
+            { status: 500, method: 'GET', origin: 'http://assets.example.com:' + targetPort, resource: 'subresource' },
+          ]);
           // Renderer menus must retain real page pixels while their native sibling is hidden.
           await first.executeJavaScript("document.body.style.background = 'rgb(40, 160, 80)'; window.overlayState = 42; true");
           const originalLease = record.tunnelLeaseId;
@@ -378,6 +519,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.match(await iconRequest('http://switch.internal:' + targetPort + '/icon.svg?probe=same', '/icon.svg?probe=same'), /strictSwitch=synthetic/);
           assert.equal(await iconRequest('http://switch.internal:' + targetPort + '/icon-redirect', '/icon.svg?probe=redirect'), '', 'Redirects must not widen favicon credential authority');
           assert.match(cookieRequests.get('/icon-redirect'), /strictSwitch=synthetic/);
+          const beforeRedirectError = httpFailures().length;
+          const redirectErrorPath = '/http-status/502/fixture-secret?token=fixture-secret';
+          assert.equal(await iconRequest('http://switch.internal:' + targetPort + '/icon-redirect-error', redirectErrorPath), '');
+          await waitFor(() => httpFailures().length > beforeRedirectError, 'Final favicon HTTP failure');
+          assert.deepEqual(httpFailures().slice(beforeRedirectError), [
+            { status: 502, method: 'GET', origin: 'http://gateway.internal:' + targetPort, resource: 'favicon' },
+          ]);
           second.openDevTools({ mode: 'right', activate: false });
           await new Promise(resolve => setImmediate(resolve));
           assert.equal(second.isDevToolsOpened(), false);
@@ -547,6 +695,35 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.equal(manager.surfaces.get('routed'), record);
           assert.match(await first.session.resolveProxy('http://gateway.internal:' + targetPort), /^SOCKS5 /);
           await manager.open(owner, { sessionId: 'direct', attempt: 1, address: 'http://127.0.0.1:' + targetPort + '/direct', protocol: 'http' });
+          const directContents = manager.surfaces.get('direct').view.webContents;
+          await waitFor(() => directContents.getTitle() === 'Gateway');
+          await waitFor(() => !directContents.isLoading());
+          const directOrigin = 'http://127.0.0.1:' + targetPort;
+          for (const level of ['info', 'debug']) {
+            fixtureFs.writeFileSync(fixturePath.join(fixtureRoot, 'settings.json'), JSON.stringify({ LogLevel: level }));
+            const before = httpFailures().length;
+            const statuses = [399, 400, 400, 499, 500, 599, 600];
+            for (const status of statuses) {
+              const label = '/http-status/' + status + '/fixture-secret?token=fixture-secret';
+              assert.equal(await directContents.executeJavaScript('fetch(' + JSON.stringify(label) + ', { method:"POST", body:"fixture-secret", headers:{Authorization:"Bearer fixture-secret"} }).then(async response => {await response.text(); return response.status;})'), status);
+            }
+            await waitFor(() => httpFailures().length >= before + 5, 'Direct HTTP ' + level + ' diagnostics');
+            assert.deepEqual(httpFailures().slice(before), [400, 400, 499, 500, 599].map(status => ({
+              status, method: 'POST', origin: directOrigin, resource: 'subresource',
+            })));
+          }
+          const beforeMainFailure = httpFailures().length;
+          await directContents.loadURL(directOrigin + '/http-status/401/fixture-secret?token=fixture-secret').catch(() => undefined);
+          await waitFor(() => httpFailures().length > beforeMainFailure, 'Failed main frame diagnostic');
+          assert.deepEqual(httpFailures().slice(beforeMainFailure), [
+            { status: 401, method: 'GET', origin: directOrigin, resource: 'document' },
+          ]);
+          const beforeNonBrowser = httpFailures().length;
+          await owner.loadURL(directOrigin + '/http-status/504/fixture-secret').catch(() => undefined);
+          assert.equal(httpFailures().length, beforeNonBrowser, 'unrelated workspace traffic is not recorded');
+          await owner.loadURL('data:text/html,<title>Browser owner</title>');
+          await directContents.loadURL(directOrigin + '/direct');
+
           const direct = manager.surfaces.get('direct');
           await waitFor(() => direct.view.webContents.getTitle() === 'Gateway');
           assert.notEqual(direct.view.webContents.session, first.session);
@@ -574,6 +751,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           const forwarded = manager.surfaces.get('forwarder');
           await waitFor(() => forwarded.view.webContents.getTitle() === 'Gateway');
           const forwarderOpener = forwarded.view.webContents;
+          await waitFor(() => forwarderOpener.getTitle() === 'Gateway');
+          const forwardedDiagnostics = httpFailures().length;
+          assert.equal(await forwarderOpener.executeJavaScript("fetch('/http-status/502/fixture-secret').then(async r => {await r.text();return r.status;})"), 502);
+          await waitFor(() => httpFailures().length > forwardedDiagnostics, 'Forwarded HTTP failure diagnostic');
+          assert.deepEqual(httpFailures().slice(forwardedDiagnostics), [
+            { status: 502, method: 'GET', origin: new URL(forwarderOpener.getURL()).origin, resource: 'subresource' },
+          ]);
           assert.equal(await forwarderOpener.executeJavaScript("window.forwarderPopup = window.open('http://forwarded.internal:" + targetPort + "/forwarder-popup?flow=login#reply', 'forwarded-auth'); Boolean(window.forwarderPopup)", true), true, 'A rewritten popup must return its Chromium WindowProxy');
           await waitFor(() => forwarded.tabs.size === 2 && forwarded.view.webContents.getURL().endsWith('/forwarder-popup?flow=login#reply') && !forwarded.view.webContents.isLoading(), 'Forwarder popup');
           const forwarderPopup = forwarded.view.webContents;

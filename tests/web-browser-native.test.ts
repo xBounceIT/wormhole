@@ -16,6 +16,7 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  browserHttpFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
@@ -211,11 +212,16 @@ function browserHarness({
           onBeforeRequest(handler: unknown) {
             sessions.get(partition)!.requestFilter = handler;
           },
+          onCompleted(handler: unknown) {
+            sessions.get(partition)!.responseObserver = handler;
+          },
         },
       });
     return sessions.get(partition)!;
   };
+  let nextContentsId = 0;
   class Contents extends EventEmitter {
+    readonly id = ++nextContentsId;
     url = '';
     title = '';
     destroyed = false;
@@ -405,6 +411,7 @@ function browserHarness({
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
+    browserHttpFailure,
     webBrowserFaviconUrlLimit,
     AbortController,
     clipboard: { writeText: (text: string) => copiedLinks.push(text) },
@@ -785,6 +792,11 @@ test('browser favicons use the owning session, reject route escapes and cancel s
   icon(['https://router.internal/old.png']);
   await h.command('navigate', { url: 'https://router.internal/new-page' });
   assert.equal(requests.at(-1).signal.aborted, true);
+  finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  await settle();
+  assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
+  icon(['https://router.internal/before-lock.png']);
+  h.authSession.authorizationEpoch += 2; // A lock and unlock do not grant old requests new access.
   finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
   await settle();
   assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
@@ -1240,13 +1252,13 @@ test('each browser owns its profile and one VPN lease shared by all its tabs', a
     visible: true,
   });
   assert.equal(first.visible, true);
-  assert.equal(first.borderRadius, 12);
+  assert.equal(first.borderRadius, 0, 'the browser page content keeps square corners');
   await h.command('new-tab');
   const secondTabId = record.tabs.activeId;
   const second = record.view;
   assert.equal(first.visible, false);
   assert.equal(second.visible, true);
-  assert.equal(second.borderRadius, 12);
+  assert.equal(second.borderRadius, 0, 'the browser page content keeps square corners');
   assert.equal(second.webContents.getURL(), 'about:blank');
   assert.equal(record.tabs.snapshot('vpn').tabs[1].url, 'about:blank');
   assert.equal(first.webContents.session, second.webContents.session);
