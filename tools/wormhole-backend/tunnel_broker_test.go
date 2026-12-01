@@ -724,7 +724,7 @@ func TestTunnelBrokerRelaysBrowserFailuresAndCancellation(t *testing.T) {
 		{"timeout", false, "VPN browser authentication timed out."},
 		{"session", false, "VPN browser authentication could not access its sign-in session. Please retry."},
 		{"response", false, "VPN browser authentication returned an invalid or oversized response."},
-		{"fortinet-hostcheck-forbidden", false, "FortiGate denied SSL VPN sign-in at /remote/hostcheck_install (HTTP 403). Ask your VPN administrator to check your assigned portal and its endpoint requirements."},
+		{"fortinet-hostcheck-forbidden", false, "FortiGate denied SSL VPN sign-in at /remote/hostcheck_install (HTTP 403). Ask your VPN administrator to check your assigned portal and its endpoint requirements. If an endpoint check is required, use the FortiClient approved by your organization."},
 		{"", true, "VPN authentication was cancelled"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
@@ -761,8 +761,12 @@ func TestTunnelBrokerRelaysBrowserFailuresAndCancellation(t *testing.T) {
 			if err := responses.Decode(&closed); err != nil || closed.Type != "tunnel.prompt-closed" {
 				t.Fatalf("closed event = %#v, %v", closed, err)
 			}
-			if err := <-result; err == nil || err.Error() != tc.want {
+			err := <-result
+			if err == nil || err.Error() != tc.want {
 				t.Fatalf("authentication error = %v, want %q", err, tc.want)
+			}
+			if tc.failure != "" && diagnosticCause(err) != "vpn-browser-"+tc.failure {
+				t.Fatalf("diagnostic category = %q", diagnosticCause(err))
 			}
 		})
 	}
