@@ -163,8 +163,9 @@ test('RDP forwards newer bounds without waiting for an older native acknowledgem
     },
   };
 
+  const occlusions = [{ x: 10, y: 20, width: 160, height: 90, radius: 12 }];
   const first = client.resize(
-    { sessionId: 'live-session', bounds: { x: 0, y: 0, width: 800, height: 600 } },
+    { sessionId: 'live-session', bounds: { x: 0, y: 0, width: 800, height: 600, occlusions } },
     'window',
   );
   const second = client.resize(
@@ -172,7 +173,7 @@ test('RDP forwards newer bounds without waiting for an older native acknowledgem
     'window',
   );
   assert.equal(commands.length, 2);
-  assert.deepEqual(commands[0].bounds, { x: 0, y: 0, width: 800, height: 600 });
+  assert.deepEqual(commands[0].bounds, { x: 0, y: 0, width: 800, height: 600, occlusions });
   assert.deepEqual(commands[1].bounds, { x: 0, y: 0, width: 900, height: 700 });
   internals.handleLine(
     JSON.stringify({ type: 'ack', requestId: commands[0].requestId, sessionId: 'live-session' }),

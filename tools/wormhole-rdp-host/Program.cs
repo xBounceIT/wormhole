@@ -142,7 +142,8 @@ internal sealed class RdpHostApplicationContext : ApplicationContext
                                     command.Bounds.Y,
                                     command.Bounds.Width,
                                     command.Bounds.Height,
-                                    reveal: true))
+                                    reveal: true,
+                                    occlusions: command.Bounds.Occlusions))
                             {
                                 throw new InvalidOperationException("native RDP surface reveal failed");
                             }
@@ -154,7 +155,7 @@ internal sealed class RdpHostApplicationContext : ApplicationContext
                         if (_focusOnFirstShow)
                         {
                             _focusOnFirstShow = false;
-                            form.RequestFocus();
+                            if (command.Bounds.Occlusions is not { Length: > 0 }) form.RequestFocus();
                         }
                     }
                     Write(new RdpHostEvent("ack", command.RequestId));
@@ -238,7 +239,8 @@ internal sealed class RdpHostApplicationContext : ApplicationContext
                 command.Bounds.X,
                 command.Bounds.Y,
                 command.Bounds.Width,
-                command.Bounds.Height))
+                command.Bounds.Height,
+                occlusions: command.Bounds.Occlusions))
         {
             throw new InvalidOperationException("native RDP surface resize failed");
         }
@@ -529,7 +531,8 @@ internal readonly record struct RdpHostBounds(
     int X,
     int Y,
     int Width,
-    int Height)
+    int Height,
+    RdpHostOcclusion[]? Occlusions = null)
 {
     public bool IsUsable => Width >= 1 && Height >= 1;
 }

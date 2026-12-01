@@ -391,7 +391,14 @@ test('native RDP disconnect acknowledges only after ActiveX and Go resource clea
 });
 
 test('native overlays hide during drag or resize and return when resizing ends', () => {
-  assert.match(appSource, /active && isWebSurfaceVisible && !draggedSessionId && !resizingSplitId/);
+  const nativeGate = sourceBetween(appSource, 'nativeSurfaceActive={', '}')
+    .slice('nativeSurfaceActive={'.length)
+    .replace(/\s+/g, ' ')
+    .trim();
+  assert.equal(
+    nativeGate,
+    "active && isWebSurfaceVisible && !draggedSessionId && !resizingSplitId && (!sessionTabSearchOpen || session.protocol === 'rdp')",
+  );
   const webSurface = sourceBetween(appSource, '<BrowserSessionSurface', '/>');
   assert.match(webSurface, /isActive=\{isActive\}/);
   assert.match(webSurface, /isAuthorized=\{isAuthorized\}/);

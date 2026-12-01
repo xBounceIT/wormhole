@@ -13,6 +13,27 @@ public sealed class RdpHostContractTests
     };
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void OverlayRegion_ClipsOnlyTheRoundedOverlapAcrossPanes(int scale)
+    {
+        // This pane starts to the right of, and below, the popup's original origin.
+        var popup = new RdpHostOcclusion(-120 * scale, 80 * scale, 100 * scale, 90 * scale, 12 * scale);
+        var otherPane = new RdpHostOcclusion(-350 * scale, 60 * scale, 24 * scale, 20 * scale, 5 * scale);
+        var local = RdpHostOverlayRegion.ToWindowCoordinates(
+            -110 * scale, 100 * scale, 180 * scale, 200 * scale, [popup, otherPane]);
+        Assert.Equal(popup with { X = -10 * scale, Y = -20 * scale }, Assert.Single(local));
+        using var region = RdpHostOverlayRegion.Create(180 * scale, 200 * scale, local);
+        Assert.NotNull(region);
+        Assert.False(region.IsVisible(20 * scale, 25 * scale));
+        Assert.False(region.IsVisible(80 * scale, 65 * scale));
+        Assert.True(region.IsVisible(89 * scale, 69 * scale)); // transparent corner
+        Assert.True(region.IsVisible(110 * scale, 25 * scale));
+        Assert.True(region.IsVisible(20 * scale, 110 * scale)); // remote desktop below the popup
+        Assert.Null(RdpHostOverlayRegion.Create(180 * scale, 200 * scale, []));
+    }
+
+    [Theory]
     [InlineData(3, 12)]
     [InlineData(1032, 12)]
     [InlineData(3, 7)]

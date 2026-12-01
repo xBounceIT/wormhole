@@ -223,6 +223,7 @@ interface WormholeWorkspaceCredential {
     validAfter?: string;
     validBefore?: string;
     signingCaFingerprint: string;
+    occlusions?: { x: number; y: number; width: number; height: number; radius: number }[];
   };
   isVirtualBitwarden?: boolean;
 }

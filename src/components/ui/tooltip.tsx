@@ -46,18 +46,21 @@ function TooltipTrigger({
 
 function TooltipContent({
   className,
+  clipNativeRdp,
   sideOffset = 0,
   children,
   style,
   ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Content>) {
+}: React.ComponentProps<typeof TooltipPrimitive.Content> & { clipNativeRdp?: boolean }) {
   const portalled = React.useContext(TooltipProviderContext) ?? true;
   const content = (
     <TooltipPrimitive.Content
       data-slot="tooltip-content"
+      data-rdp-overlay={clipNativeRdp ? '' : undefined}
       sideOffset={sideOffset}
       className={cn(
         'z-50 inline-flex w-fit max-w-xs origin-(--radix-tooltip-content-transform-origin) items-center gap-1.5 rounded-md bg-(--tooltip-background) px-3 py-1.5 text-xs text-(color:--tooltip-foreground) [--tooltip-background:var(--tooltip-dark)] [--tooltip-foreground:var(--tooltip-light)] dark:[--tooltip-background:var(--tooltip-light)] dark:[--tooltip-foreground:var(--tooltip-dark)] has-data-[slot=kbd]:pr-1.5 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        clipNativeRdp && window.wormhole?.platform === 'win32' && '!animate-none',
         className,
       )}
       style={
@@ -79,59 +82,27 @@ function TooltipContent({
 function TextTooltip({
   children,
   text,
-  useNativeSessionTooltip = false,
+  clipNativeRdp,
 }: {
   children: React.ReactElement;
   text?: string;
-  useNativeSessionTooltip?: boolean;
+  clipNativeRdp?: boolean;
 }) {
   const hasProvider = React.useContext(TooltipProviderContext) !== undefined;
   const handleFocus = useTooltipTriggerFocus();
-  const [open, setOpen] = React.useState(false);
-  const anchor = React.useRef<HTMLButtonElement>(null);
-  const bridge = useNativeSessionTooltip ? window.wormhole : undefined;
-
-  React.useEffect(() => {
-    if (!bridge || !open || !anchor.current || !text) return;
-    const trigger = anchor.current;
-    // Focus may scroll the tab strip in this frame; use the painted trigger position.
-    const frame = requestAnimationFrame(() => {
-      const { x, y, width, height } = trigger.getBoundingClientRect();
-      if (!trigger.isConnected || !width || !height) return;
-      void bridge
-        .showTreeTooltip({
-          text: text.length > 512 ? `${text.slice(0, 511)}…` : text,
-          anchor: { x, y, width, height },
-          width: 328,
-          placement: 'session-tab',
-        })
-        .catch(() => undefined);
-    });
-    const close = () => setOpen(false);
-    window.addEventListener('resize', close);
-    window.addEventListener('blur', close);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('resize', close);
-      window.removeEventListener('blur', close);
-      void bridge.hideTreeTooltip('session-tab').catch(() => undefined);
-    };
-  }, [bridge, open, text]);
 
   if (!text) return children;
 
   const tooltip = (
-    <Tooltip disableHoverableContent open={open} onOpenChange={setOpen}>
-      <TooltipPrimitive.Trigger asChild onFocus={handleFocus} ref={bridge ? anchor : undefined}>
+    <Tooltip disableHoverableContent>
+      <TooltipPrimitive.Trigger asChild onFocus={handleFocus}>
         {children}
       </TooltipPrimitive.Trigger>
       <TooltipContent
         className="pointer-events-none wrap-anywhere whitespace-pre-line"
-        side="top"
+        side={clipNativeRdp ? 'bottom' : 'top'}
         sideOffset={4}
-        // Keep Radix's description for keyboard and assistive technology, but
-        // paint the visible tooltip in the native window over the RDP HWND.
-        style={bridge ? { opacity: 0 } : undefined}
+        clipNativeRdp={clipNativeRdp}
       >
         {text}
       </TooltipContent>

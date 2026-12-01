@@ -30,6 +30,7 @@ internal sealed class RdpHostForm : FormsForm
     private int _lastHostY;
     private int _lastHostWidth;
     private int _lastHostHeight;
+    private RdpHostOcclusion[] _localOcclusions = [];
 
     public event Action? Connected;
     public event Action? LoginComplete;
@@ -102,7 +103,8 @@ internal sealed class RdpHostForm : FormsForm
     /// and forced redraw so the overlay can track owner-window drags without repaint churn.
     /// Bounds updates preserve the current visibility unless <paramref name="reveal"/> is set.
     /// </summary>
-    internal bool SetHostBounds(int x, int y, int width, int height, bool reveal = false)
+    internal bool SetHostBounds(
+        int x, int y, int width, int height, bool reveal = false, RdpHostOcclusion[]? occlusions = null)
     {
         EnsureStaThread();
         if (width < 1 || height < 1) return false;
@@ -114,6 +116,14 @@ internal sealed class RdpHostForm : FormsForm
         var positionChanged = !_hasAppliedHostBounds ||
                               x != _lastHostX ||
                               y != _lastHostY;
+        var localOcclusions = RdpHostOverlayRegion.ToWindowCoordinates(x, y, width, height, occlusions);
+        if ((sizeChanged && localOcclusions.Length > 0) || !_localOcclusions.AsSpan().SequenceEqual(localOcclusions))
+        {
+            // Clip only the owned HWND: the OCX stays connected, visible, and the same size.
+            // Applying the region does not activate the form or change the keyboard target.
+            Region = RdpHostOverlayRegion.Create(width, height, localOcclusions);
+            _localOcclusions = localOcclusions;
+        }
         if (!sizeChanged && !positionChanged)
         {
             return !reveal || EnsureVisibleAndRedraw();
