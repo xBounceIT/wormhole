@@ -1259,7 +1259,12 @@ async function runAppIntegrationTests(handleOnly = false) {
       if (!popover) return false;
       const popup = popover.getBoundingClientRect();
       const canvas = workspaceCanvas().getBoundingClientRect();
-      return Math.abs(popup.top - canvas.top) <= 0.5 && Math.abs(popup.left - canvas.left) <= 0.5;
+      const radius = (el: HTMLElement) => parseFloat(getComputedStyle(el).borderTopLeftRadius);
+      return (
+        Math.abs(popup.top - canvas.top) <= 0.5 &&
+        Math.abs(popup.left - canvas.left) <= 0.5 &&
+        radius(workspaceCanvas()) > radius(popover)
+      );
     }, 'Tab search popover must start at the top-left corner of the canvas');
   }
   function workspaceStyles() {

@@ -248,6 +248,13 @@
   border-top-left-radius: var(--workspace-canvas-radius);
 }
 
+/* The portal and canvas are composited separately. Leave room behind the
+   popup’s antialiased edge without shifting either surface. */
+:root:has([data-session-tab-search][data-state='open'][data-side='bottom'][data-align='start'])
+  :is(.session-canvas, .session-surface) {
+  border-top-left-radius: calc(var(--workspace-canvas-radius) + 4px);
+}
+
 .session-canvas {
   position: absolute;
   inset: var(--workspace-canvas-offset) 0 0;
