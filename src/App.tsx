@@ -10464,7 +10464,7 @@ function SessionsPage({
     >
       {isAuthorized ? (
         <div
-          className="absolute top-0 left-[var(--workspace-canvas-gutter)] z-40 flex h-[var(--workspace-sidebar-heading-height)] items-center"
+          className="absolute top-0 left-0 z-40 flex h-[var(--workspace-sidebar-heading-height)] items-center pl-[var(--workspace-canvas-gutter)]"
           data-session-tab-bar=""
         >
           <SessionTabSearch

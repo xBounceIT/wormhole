@@ -110,12 +110,17 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
           Search open tabs
         </TooltipContent>
       </Tooltip>
+      {/* Use the workspace canvas coordinates, not the inset trigger's bounds. */}
+      <Popover.Anchor
+        aria-hidden="true"
+        className="pointer-events-none absolute top-[var(--workspace-canvas-offset)] left-0 size-0"
+      />
       <Popover.Portal>
         <Popover.Content
           align="start"
           aria-labelledby={headingId}
           className="z-50 w-[min(330px,var(--radix-popover-content-available-width))] rounded-xl border border-border bg-popover p-2.5 text-xs text-popover-foreground shadow-xl"
-          collisionPadding={8}
+          collisionPadding={{ top: 8, right: 8, bottom: 8 }}
           data-session-tab-search=""
           data-slot="popover-content"
           onCloseAutoFocus={(event) => {
@@ -130,7 +135,6 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
           onEscapeKeyDown={(event) => {
             if (event.isComposing) event.preventDefault();
           }}
-          sideOffset={13}
         >
           <div className="mb-2 flex items-center justify-between px-0.5 text-muted-foreground">
             <span className="font-medium" id={headingId}>

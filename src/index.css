@@ -260,9 +260,11 @@
 .session-tab-strip {
   --tab-spacing: 4px;
   --scroll-strip-item-height: var(--session-tab-pill-height);
-  /* Keep tabs on the same baseline with and without the horizontal scrollbar. */
+  /* Center tabs on the controls' row without letting the scrollbar move them. */
   height: calc(var(--session-tab-row-height) + 2px);
-  padding-block-start: 4px;
+  padding-block-start: calc(
+    (var(--workspace-sidebar-heading-height) - var(--session-tab-pill-height)) / 2
+  );
   scroll-padding-inline: var(--tab-spacing);
 }
 
@@ -494,14 +496,11 @@
   animation: terminal-cursor-blink 1s steps(1, end) infinite;
 }
 
-* {
-  scrollbar-color: var(--border) transparent;
-  scrollbar-width: thin;
-}
-
+/* Let Chromium use the custom track and thumb below. Non-auto standard
+   scrollbar properties would instead draw platform-native buttons. */
 *::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 *::-webkit-scrollbar-track {

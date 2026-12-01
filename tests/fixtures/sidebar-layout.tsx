@@ -1256,13 +1256,11 @@ async function runAppIntegrationTests(handleOnly = false) {
   async function assertTabSearchStartsAtCanvas() {
     await waitFor(() => {
       const popover = query('[data-session-tab-search]');
-      return (
-        popover &&
-        Math.abs(
-          popover.getBoundingClientRect().top - workspaceCanvas().getBoundingClientRect().top,
-        ) <= 0.5
-      );
-    }, 'Tab search popover must start at the top of the canvas');
+      if (!popover) return false;
+      const popup = popover.getBoundingClientRect();
+      const canvas = workspaceCanvas().getBoundingClientRect();
+      return Math.abs(popup.top - canvas.top) <= 0.5 && Math.abs(popup.left - canvas.left) <= 0.5;
+    }, 'Tab search popover must start at the top-left corner of the canvas');
   }
   function workspaceStyles() {
     const search = getComputedStyle(query('[aria-label="Search connections"]'));
@@ -1672,6 +1670,17 @@ async function runAppIntegrationTests(handleOnly = false) {
       const tab = query('[role="tab"][data-session-tab-id="session-preview-server"]');
       assert.ok(tab, 'Opening a connection must render its session tab');
       assert.equal(tab.getAttribute('aria-selected'), 'true');
+      const centerY = (element: Element) => {
+        const { top, height } = element.getBoundingClientRect();
+        return top + height / 2;
+      };
+      const pillCenter = centerY(tab.closest('[data-session-tab-index]')!);
+      for (const control of [trigger, quickConnect]) {
+        assert.ok(
+          Math.abs(pillCenter - centerY(control)) <= 0.5,
+          'Connection tabs, Search Tabs and Quick Connect must share a vertical center',
+        );
+      }
       const titlebar = query('header');
       const sidebar = query('[data-sidebar-surface]');
       const separator = query('[data-slot="resizable-handle"]');
@@ -1780,10 +1789,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       const pillBounds = pill.getBoundingClientRect();
       assert.ok(pillBounds.right > tablist.getBoundingClientRect().right);
       assert.equal(pillBounds.top, pillTop, 'The scrollbar must not shift the pills vertically');
-      assert.ok(
-        pillBounds.top >= tablistBounds.top + 3.5,
-        'The top edge of the pill must clear the strip',
-      );
+      assert.ok(pillBounds.top >= tablistBounds.top, 'The pill must be inside the tab strip');
       assert.ok(
         pillBounds.bottom <= tablistBounds.top + tablist.clientHeight - 1.5,
         'The bottom edge of the pill must clear the horizontal scrollbar',
@@ -2130,6 +2136,15 @@ async function runAppIntegrationTests(handleOnly = false) {
     assert.ok(!visible(firstTab), 'The first tab must be outside the current strip viewport');
     const trigger = query('[aria-label="Search open tabs"]');
     await click(trigger);
+    const list = query('[data-session-tab-search] [role="listbox"]');
+    assert.ok(list.scrollHeight > list.clientHeight, 'Fixture must overflow the search results');
+    const scrollbar = getComputedStyle(list);
+    assert.equal(scrollbar.getPropertyValue('scrollbar-width'), 'auto');
+    assert.equal(scrollbar.getPropertyValue('scrollbar-color'), 'auto');
+    assert.equal(getComputedStyle(list, '::-webkit-scrollbar-button').display, 'none');
+    list.scrollTop = list.scrollHeight;
+    assert.ok(list.scrollTop > 0, 'Search results remain scrollable without native buttons');
+    list.scrollTop = 0;
     await click(query('[role="listbox"] [role="option"]'));
     await waitFor(
       () => document.activeElement === firstTab && visible(firstTab),
