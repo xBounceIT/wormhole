@@ -455,22 +455,26 @@ for (const legacy of [undefined, false, true]) {
   });
 }
 
-test('Fortinet callback is saved for SSO and requires an empty realm', () => {
+test('Fortinet SSO ignores the obsolete callback selector and omits unused credentials', () => {
   const settings = {
     Host: 'vpn.example.test',
     Port: 443,
     UseSingleSignOn: true,
     UseSamlCallback: true,
+    Username: 'unused',
+    Password: 'unused',
+    TotpSecret: 'unused',
   };
-  assert.equal(normalizeTunnelEditorSettings(2, settings).UseSamlCallback, true);
-  assert.ok(
-    !(
-      'UseSamlCallback' in normalizeTunnelEditorSettings(2, { ...settings, UseSingleSignOn: false })
-    ),
-  );
-  assert.deepEqual(missingTunnelFields({ name: 'Forti', kind: 2, settings }), []);
-  assert.deepEqual(
-    missingTunnelFields({ name: 'Forti', kind: 2, settings: { ...settings, Realm: 'staff' } }),
-    ['an empty realm for the FortiGate SAML callback'],
-  );
+  for (const realm of ['', 'staff']) {
+    const input = { ...settings, Realm: realm };
+    const normalized = normalizeTunnelEditorSettings(2, input);
+    for (const key of ['UseSamlCallback', 'Username', 'Password', 'TotpSecret']) {
+      assert.ok(!(key in normalized));
+    }
+    assert.equal(normalized.Realm, realm || undefined);
+    assert.deepEqual(missingTunnelFields({ name: 'Forti', kind: 2, settings: input }), []);
+  }
+  const password = normalizeTunnelEditorSettings(2, { ...settings, UseSingleSignOn: false });
+  assert.equal(password.Password, 'unused');
+  assert.ok(!('UseSamlCallback' in password));
 });

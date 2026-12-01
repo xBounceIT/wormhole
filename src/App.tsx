@@ -12576,19 +12576,12 @@ function tunnelEditorFields(kind: number): TunnelField[] {
           section: 'Credentials',
           type: 'password',
         },
-        { key: 'Realm', label: 'Realm (optional)', section: 'Credentials' },
+        { key: 'Realm', label: 'Realm (optional)', section: 'Gateway', fullWidth: true },
         {
           key: 'UseSingleSignOn',
-          label: 'Enable single sign-on (SSO) for the VPN tunnel',
+          label: 'Single sign-on (SSO)',
           section: 'Single sign-on',
           type: 'switch',
-        },
-        {
-          key: 'UseSamlCallback',
-          label: 'Use FortiGate SAML callback',
-          section: 'Single sign-on',
-          type: 'switch',
-          fullWidth: true,
         },
         {
           key: 'TotpSecret',
@@ -13608,23 +13601,22 @@ function TunnelEditorDialog({
             {value.kind === 2 ? (
               <>
                 <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <TunnelSection title="Credentials">
-                  {rows('Credentials', {
-                    disabled: (field) => field.key !== 'Realm' && useFortinetSso,
-                  })}
-                </TunnelSection>
                 <div className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
-                  {rows('Single sign-on', {
-                    hidden: (field) => field.key === 'UseSamlCallback' && !useFortinetSso,
-                  })}
+                  {rows('Single sign-on')}
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    SAML authentication opens in a dedicated window with a fresh, temporary browser
-                    profile for each sign-in, keeping different accounts separate.
+                    {useFortinetSso
+                      ? String(value.settings.Realm ?? '').trim()
+                        ? 'SAML opens in a fresh browser session. This profile uses realm sign-in.'
+                        : 'SAML opens in a fresh browser session and uses the FortiGate callback.'
+                      : 'Off: sign in with a username and password.'}
                   </p>
                 </div>
+                {!useFortinetSso ? (
+                  <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
+                ) : null}
                 <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
                   {rows('Advanced', {
-                    disabled: (field) => field.key === 'TotpSecret' && useFortinetSso,
+                    hidden: (field) => useFortinetSso && field.key === 'TotpSecret',
                   })}
                 </TunnelAdvanced>
               </>
