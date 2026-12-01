@@ -276,8 +276,12 @@ var tunnelBrowserFailureMessages = map[string]string{
 	"timeout":                      "VPN browser authentication timed out.",
 	"session":                      "VPN browser authentication could not access its sign-in session. Please retry.",
 	"response":                     "VPN browser authentication returned an invalid or oversized response.",
-	"fortinet-hostcheck-forbidden": "FortiGate denied SSL VPN sign-in at /remote/hostcheck_install (HTTP 403). Ask your VPN administrator to check your assigned portal and its endpoint requirements.",
+	"fortinet-hostcheck-forbidden": "FortiGate denied SSL VPN sign-in at /remote/hostcheck_install (HTTP 403). Ask your VPN administrator to check your assigned portal and its endpoint requirements. If an endpoint check is required, use the FortiClient approved by your organization.",
 }
+
+type tunnelBrowserAuthError struct{ reason string }
+
+func (e *tunnelBrowserAuthError) Error() string { return tunnelBrowserFailureMessages[e.reason] }
 
 func newVncManager(
 	database *sql.DB,
@@ -593,8 +597,8 @@ func (m *vncManager) promptTunnel(leaseID string) tunnelPromptHandler {
 		}()
 		select {
 		case result := <-pending.result:
-			if message := tunnelBrowserFailureMessages[result.failure]; message != "" {
-				return "", errors.New(message)
+			if tunnelBrowserFailureMessages[result.failure] != "" {
+				return "", &tunnelBrowserAuthError{reason: result.failure}
 			}
 			if result.cancelled {
 				return "", errors.New("VPN authentication was cancelled")

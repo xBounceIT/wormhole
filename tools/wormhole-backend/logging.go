@@ -275,6 +275,7 @@ func diagnosticCause(err error) string {
 	var sqliteError *sqlite.Error
 	var sftpError *sftp.StatusError
 	var tunnelError *tunnelSidecarError
+	var browserAuthError *tunnelBrowserAuthError
 	var hostKeyError *sshHostKeyMismatchError
 	var certificateError *sshCertificateAuthError
 	var statusError *os.SyscallError
@@ -302,6 +303,8 @@ func diagnosticCause(err error) string {
 		return fmt.Sprintf("sqlite-%d", sqliteError.Code())
 	case errors.As(err, &sftpError):
 		return fmt.Sprintf("sftp-%d", sftpError.Code)
+	case errors.As(err, &browserAuthError):
+		return "vpn-browser-" + browserAuthError.reason
 	case errors.As(err, &tunnelError):
 		return fmt.Sprintf("vpn-%s/exit-%d", tunnelError.reason, tunnelError.exitCode)
 	case errors.As(err, &hostKeyError):

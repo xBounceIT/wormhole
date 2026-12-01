@@ -127,6 +127,19 @@ export function fortinetSSLLoopback(url: string, gatewayOrigin: string): URL | u
     : undefined;
 }
 
+export function isFortinetHostCheckDenial(
+  target: URL,
+  gatewayOrigin: string,
+  status?: number,
+): boolean {
+  return (
+    status === 403 &&
+    target.origin === gatewayOrigin &&
+    (target.pathname === '/remote/hostcheck_install' ||
+      target.pathname === '/remote/hostcheck_install/')
+  );
+}
+
 export function isFortinetSSLCallbackSource(url: string, gatewayOrigin: string): boolean {
   const source = URL.parse(url);
   return (
