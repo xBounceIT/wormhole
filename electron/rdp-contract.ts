@@ -5,7 +5,10 @@ export type RdpSurfaceRect = {
   y: number;
   width: number;
   height: number;
+  occlusions?: RdpSurfaceOcclusion[];
 };
+
+export type RdpSurfaceOcclusion = Omit<RdpSurfaceRect, 'occlusions'> & { radius: number };
 
 export const rdpMaxSurfaceCoordinate = 1_000_000;
 export const rdpMaxSurfaceDimension = 16_384;

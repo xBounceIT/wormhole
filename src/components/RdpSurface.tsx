@@ -112,14 +112,32 @@ function RdpSurfaceContent({
 
     if (!shouldShowNativeSurface) hideNativeSurface();
 
+    const clipNativeOverlays = api.platform === 'win32' && backend !== 'freerdp';
+    const overlaySelector = '[data-rdp-overlay]';
+    let overlays: HTMLElement[] = [];
+
     const reportBounds = () => {
       const rect = surface.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) {
         hideNativeSurface();
         return;
       }
-      const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-      const signature = `${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
+      const occlusions = overlays.flatMap((overlay) => {
+        const { left, top, width, height } = overlay.getBoundingClientRect();
+        if (width < 1 || height < 1) return [];
+        // Each HWND clips its own intersection; all panes must also know that an overlay
+        // is present so a newly connected pane cannot steal keyboard focus from Search Tabs.
+        const radius = parseFloat(getComputedStyle(overlay).borderTopLeftRadius) || 0;
+        return [{ x: left, y: top, width, height, radius }];
+      });
+      const bounds = {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+        occlusions: occlusions.length ? occlusions : undefined,
+      };
+      const signature = JSON.stringify(bounds);
       if (signature === boundsSignature.current && nativeSurfaceVisible.current) return;
       boundsSignature.current = signature;
       // The native STA host coalesces resize commands just before applying HWND geometry. Do not
@@ -134,17 +152,50 @@ function RdpSurfaceContent({
     // ResizeObserver is already delivered after layout. Reporting directly avoids adding a full
     // requestAnimationFrame of latency while Windows is in its native sizing loop; the STA host
     // performs the cross-process coalescing immediately before touching the HWND.
-    reportBounds();
     const observer = new ResizeObserver(reportBounds);
+    const overlayPlacement = new MutationObserver(reportBounds);
+    const observeOverlays = () => {
+      overlays.forEach((element) => observer.unobserve(element));
+      overlayPlacement.disconnect();
+      overlays = Array.from(document.querySelectorAll<HTMLElement>(overlaySelector)).slice(0, 8);
+      for (const element of overlays) {
+        observer.observe(element);
+        // Radix can flip or reposition a portal without changing its size.
+        const positioner = element.closest('[data-radix-popper-content-wrapper]') ?? element;
+        overlayPlacement.observe(positioner, { attributes: true, attributeFilter: ['style'] });
+      }
+      reportBounds();
+    };
+    const portalMounts = new MutationObserver((mutations) => {
+      if (
+        mutations.some(({ addedNodes, removedNodes }) =>
+          [...addedNodes, ...removedNodes].some(
+            (node) =>
+              node instanceof Element &&
+              (node.matches(overlaySelector) || node.querySelector(overlaySelector)),
+          ),
+        )
+      ) {
+        observeOverlays();
+      }
+    });
     observer.observe(surface);
+    if (clipNativeOverlays) {
+      portalMounts.observe(document.body, { childList: true, subtree: true });
+      observeOverlays();
+    } else {
+      reportBounds();
+    }
     window.addEventListener('resize', reportBounds);
 
     return () => {
       observer.disconnect();
+      portalMounts.disconnect();
+      overlayPlacement.disconnect();
       window.removeEventListener('resize', reportBounds);
       hideNativeSurface();
     };
-  }, [isActive, isAuthorized, needsSurfaceBounds, sessionId, shouldShowNativeSurface]);
+  }, [backend, isActive, isAuthorized, needsSurfaceBounds, sessionId, shouldShowNativeSurface]);
 
   const isFailed = status === 'failed';
 

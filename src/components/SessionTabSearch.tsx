@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Popover } from 'radix-ui';
 
@@ -13,12 +21,16 @@ import { normalizeListSearch } from '@/list-search';
 export function SessionTabSearch<T extends { id: string; title: string }>({
   tabs,
   activeTabId,
+  clipNativeRdp,
   onSelect,
+  onOpenChange,
   renderIcon,
 }: {
   tabs: readonly T[];
   activeTabId?: string;
+  clipNativeRdp?: boolean;
   onSelect: (id: string) => boolean;
+  onOpenChange: (open: boolean) => void;
   renderIcon: (tab: T) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -28,6 +40,7 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
   const input = useRef<HTMLInputElement>(null);
   const highlightedOption = useRef<HTMLDivElement>(null);
   const selectedTab = useRef<string | null>(null);
+  const closedOnBlur = useRef(false);
   const headingId = useId();
   const listId = useId();
   const normalizedQuery = open ? normalizeListSearch(query) : '';
@@ -36,20 +49,26 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
     : tabs;
   const highlightedIndex = Math.min(highlight, matches.length - 1);
   const highlightedId = matches[highlightedIndex]?.id;
-  useNativeSurfaceOverlay(open);
+  useNativeSurfaceOverlay(open && !clipNativeRdp);
 
   function changeQuery(next: string) {
     setQuery(next);
     setHighlight(0);
   }
 
-  function changeOpen(next: boolean) {
-    if (next) {
-      setTooltipOpen(false);
-      changeQuery('');
-    }
-    setOpen(next);
-  }
+  const changeOpen = useCallback(
+    (next: boolean) => {
+      if (next) {
+        closedOnBlur.current = false;
+        setTooltipOpen(false);
+        setQuery('');
+        setHighlight(0);
+      }
+      setOpen(next);
+      onOpenChange(next);
+    },
+    [onOpenChange],
+  );
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -73,11 +92,24 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
     }
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [open]);
+  }, [changeOpen, open]);
 
   useLayoutEffect(() => {
     if (open) highlightedOption.current?.scrollIntoView({ block: 'nearest' });
   }, [highlightedId, open, query]);
+
+  useEffect(() => () => onOpenChange(false), [onOpenChange]);
+
+  useEffect(() => {
+    if (!open || !clipNativeRdp) return;
+    // An outside click on the native desktop does not reach Radix's pointer listener.
+    const closeOnBlur = () => {
+      closedOnBlur.current = true;
+      changeOpen(false);
+    };
+    window.addEventListener('blur', closeOnBlur);
+    return () => window.removeEventListener('blur', closeOnBlur);
+  }, [changeOpen, clipNativeRdp, open]);
 
   function choose(id: string) {
     selectedTab.current = id;
@@ -107,7 +139,7 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
             </Button>
           </TooltipTrigger>
         </Popover.Trigger>
-        <TooltipContent className="pointer-events-none" side="right" sideOffset={4}>
+        <TooltipContent clipNativeRdp className="pointer-events-none" side="right" sideOffset={4}>
           Search open tabs
         </TooltipContent>
       </Tooltip>
@@ -122,12 +154,13 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
           aria-labelledby={headingId}
           className="z-50 w-[min(330px,var(--radix-popover-content-available-width))] rounded-xl border border-border bg-popover p-2.5 text-xs text-popover-foreground shadow-xl"
           collisionPadding={{ top: 8, right: 8, bottom: 8 }}
+          data-rdp-overlay=""
           data-session-tab-search=""
           data-slot="popover-content"
           onCloseAutoFocus={(event) => {
             const id = selectedTab.current;
             selectedTab.current = null;
-            if (id && onSelect(id)) event.preventDefault();
+            if (closedOnBlur.current || (id && onSelect(id))) event.preventDefault();
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -193,7 +226,7 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
                 <span aria-hidden="true" className="shrink-0 text-muted-foreground">
                   {renderIcon(tab)}
                 </span>
-                <TextTooltip text={tab.title}>
+                <TextTooltip clipNativeRdp={clipNativeRdp} text={tab.title}>
                   <span className="min-w-0 flex-1 truncate">{tab.title}</span>
                 </TextTooltip>
                 {tab.id === activeTabId ? (
