@@ -135,7 +135,7 @@ function RdpSurfaceContent({
         y: rect.top,
         width: rect.width,
         height: rect.height,
-        occlusions: occlusions.length ? occlusions : undefined,
+        ...(occlusions.length ? { occlusions } : {}),
       };
       const signature = JSON.stringify(bounds);
       if (signature === boundsSignature.current && nativeSurfaceVisible.current) return;
