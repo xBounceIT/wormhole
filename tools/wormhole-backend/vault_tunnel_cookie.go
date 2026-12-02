@@ -7,7 +7,6 @@ import (
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/securemem"
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vault"
 	"net/url"
-	"strings"
 )
 
 type sealedTunnelCookie struct {
@@ -42,10 +41,11 @@ func newSealedTunnelCookie(b vault.TunnelBundleBinding, configuration []byte) (*
 	}
 	start, _ := url.Parse(base)
 	start.Path = "/remote/saml/start"
-	callback := tunnelSettingBool(settings, "UseSamlCallback")
+	realm := fortinetSAMLRealm(settings)
+	callback := realm == ""
 	if callback {
 		start.RawQuery = "redirect=1"
-	} else if realm := strings.TrimSpace(tunnelSettingString(settings, "Realm")); realm != "" {
+	} else {
 		start.RawQuery = url.Values{"realm": {realm}}.Encode()
 	}
 	if len(start.String()) > 4096 {
@@ -123,7 +123,7 @@ func sealedTunnelCookieConfig(configuration []byte) (string, []byte, error) {
 	}
 	defer clearTunnelSettingsMap(settings)
 	field, other, valid := "SvpnCookie", "SamlAuthId", vault.ValidTunnelCookie
-	if tunnelSettingBool(settings, "UseSamlCallback") {
+	if fortinetSAMLRealm(settings) == "" {
 		field, other, valid = "SamlAuthId", "SvpnCookie", vault.ValidFortinetAuthID
 	}
 	if !tunnelSettingBool(settings, "UseSingleSignOn") || !valid([]byte(tunnelSettingString(settings, field))) || settings[other] != nil {

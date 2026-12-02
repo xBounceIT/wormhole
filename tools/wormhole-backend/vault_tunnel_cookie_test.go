@@ -56,9 +56,9 @@ func testSealedTunnelCookieLifecycle(t *testing.T, fallback bool) {
 				}
 				return p, nil
 			}, fallback)
-			original := []byte(`{"Host":"vpn.test","UseSingleSignOn":true,"Realm":"staff/a","Username":"stale-user","Password":"stale-password","SvpnCookie":"stale-cookie","SamlAuthId":"stale-auth"}`)
+			original := []byte(`{"Host":"vpn.test","UseSingleSignOn":true,"Realm":"staff/a","UseSamlCallback":true,"Username":"stale-user","Password":"stale-password","SvpnCookie":"stale-cookie","SamlAuthId":"stale-auth"}`)
 			if callback {
-				original = bytes.Replace(original, []byte(`"Realm":"staff/a"`), []byte(`"UseSamlCallback":true`), 1)
+				original = bytes.Replace(original, []byte(`"Realm":"staff/a","UseSamlCallback":true`), []byte(`"Realm":"  ","UseSamlCallback":false`), 1)
 			}
 			if fallback {
 				child.send(t, sealedFallbackPacket(t, child.public, pair, original))

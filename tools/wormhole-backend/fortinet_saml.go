@@ -29,6 +29,10 @@ func fortinetSSLEditorSettings(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(settings)
 }
 
+func fortinetSAMLRealm(settings map[string]json.RawMessage) string {
+	return strings.TrimSpace(tunnelSettingString(settings, "Realm"))
+}
+
 // Every Fortinet SAML login uses the native isolated authentication window.
 // The gateway callback is the default without a realm; the documented realm flow
 // still needs the gateway-issued cookie. A denial never triggers another flow.
@@ -59,7 +63,7 @@ func prepareFortinetAuthentication(ctx context.Context, raw json.RawMessage) (js
 		Completion: "cookie", CookieName: "SVPNCOOKIE", RequireHTTPOnly: true,
 		IgnoreCertificateErrors: tunnelSettingBool(settings, "TrustServerCertificate"),
 	}
-	realm := strings.TrimSpace(tunnelSettingString(settings, "Realm"))
+	realm := fortinetSAMLRealm(settings)
 	useCallback := realm == ""
 	if useCallback {
 		start.RawQuery = "redirect=1"
