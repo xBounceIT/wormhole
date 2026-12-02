@@ -57,6 +57,7 @@ type config struct {
 	// Stormshield gateways may omit DNS or push internal-only resolvers. Public
 	// lookups can then use public resolvers, still exclusively through the tunnel.
 	PublicDNSFallback bool `json:"public_dns_fallback"`
+	DialFailureEvents bool `json:"dial_failure_events"`
 	// Stable Windows adapter IDs and effective profile remotes for the OUTER OpenVPN
 	// transport. The native shim prefers DNS through those adapters, falls back to the
 	// system resolver when physical DNS is blocked, and refreshes the current interface
@@ -162,6 +163,9 @@ func run(cliMock bool) error {
 		_ = ln.Close()
 	}()
 
+	if cfg.DialFailureEvents && !mock {
+		dial = newReportingTunnelDialer(ctx, dial, os.Stdout)
+	}
 	return sockstun.Serve(ctx, ln, dial, stderrLogger{})
 }
 

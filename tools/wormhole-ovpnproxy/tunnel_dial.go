@@ -27,17 +27,17 @@ func (d tunnelDialer) DialContext(ctx context.Context, network, address string) 
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.To4() != nil {
 			if !d.resolver.hasV4 {
-				return nil, fmt.Errorf("IPv4 destination %s requested but tunnel is IPv6-only", host)
+				return nil, tunnelDialFailure{stage: dialStageAddressFamily, err: fmt.Errorf("IPv4 destination %s requested but tunnel is IPv6-only", host)}
 			}
 		} else if !d.resolver.hasV6 {
-			return nil, fmt.Errorf("IPv6 destination %s requested but tunnel is IPv4-only", host)
+			return nil, tunnelDialFailure{stage: dialStageAddressFamily, err: fmt.Errorf("IPv6 destination %s requested but tunnel is IPv4-only", host)}
 		}
-		return d.tunnel.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		return d.connect(ctx, network, []string{net.JoinHostPort(ip.String(), port)})
 	}
 
 	addrs, err := d.resolver.LookupContextHost(ctx, host)
 	if err != nil {
-		return nil, fmt.Errorf("resolve %s through tunnel DNS: %w", host, err)
+		return nil, tunnelDialFailure{stage: dialStageDNS, err: fmt.Errorf("resolve %s through tunnel DNS: %w", host, err)}
 	}
 	var targets []string
 	seen := make(map[string]bool)
@@ -53,9 +53,17 @@ func (d tunnelDialer) DialContext(ctx context.Context, network, address string) 
 		}
 	}
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("no addresses of installed family (v4=%v v6=%v) for %s", d.resolver.hasV4, d.resolver.hasV6, host)
+		return nil, tunnelDialFailure{stage: dialStageAddressFamily, err: fmt.Errorf("no addresses of installed family (v4=%v v6=%v) for %s", d.resolver.hasV4, d.resolver.hasV6, host)}
 	}
-	return d.dialTargets(ctx, network, targets)
+	return d.connect(ctx, network, targets)
+}
+
+func (d tunnelDialer) connect(ctx context.Context, network string, targets []string) (net.Conn, error) {
+	conn, err := d.dialTargets(ctx, network, targets)
+	if err != nil {
+		return conn, tunnelDialFailure{stage: dialStageConnect, err: err}
+	}
+	return conn, nil
 }
 
 func (d tunnelDialer) dialTargets(ctx context.Context, network string, targets []string) (net.Conn, error) {
