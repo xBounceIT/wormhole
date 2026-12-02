@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,18 +19,20 @@ func TestVisualChangelogClaimThroughBackendCLI(t *testing.T) {
 		version      string
 		hasChangelog bool
 		claimed      bool
+		upgraded     bool
 	}{
-		{"2.5.0-preview.1", true, false},
-		{"02.5.0", true, false},
-		{"2.5.0.0", true, false},
-		{"2.5.0", true, true},
-		{"2.5.0", true, false},
-		{"2.4.0", true, false},
-		{"2.5.1", true, false},
-		{"2.9.0", true, true},
-		{"2.10.0", true, true},
-		{"3.0.0", true, true},
-		{"2.10.0", true, false},
+		{"2.5.0-preview.1", true, false, false},
+		{"02.5.0", true, false, false},
+		{"2.5.0.0", true, false, false},
+		{"2.5.0", true, true, false},
+		{"2.5.0", true, false, false},
+		{"2.4.0", true, false, false},
+		{"2.5.1", false, false, true},
+		{"2.5.1", false, false, false},
+		{"2.9.0", true, true, true},
+		{"2.10.0", true, true, true},
+		{"3.0.0", true, true, true},
+		{"2.10.0", true, false, false},
 	} {
 		var stdout, stderr bytes.Buffer
 		payload, err := json.Marshal(map[string]any{
@@ -45,12 +46,10 @@ func TestVisualChangelogClaimThroughBackendCLI(t *testing.T) {
 		if exit != 0 {
 			t.Fatalf("%s: exit %d: %s", test.version, exit, stderr.String())
 		}
-		want := `{"claimed":false}`
-		if test.claimed {
-			want = `{"claimed":true}`
-		}
-		if got := strings.TrimSpace(stdout.String()); got != want {
-			t.Fatalf("%s: got %s, want %s", test.version, got, want)
+		want := launchVersionResult{Claimed: test.claimed, Upgraded: test.upgraded}
+		var got launchVersionResult
+		if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got != want {
+			t.Fatalf("%s: got %+v (%v), want %+v", test.version, got, err, want)
 		}
 	}
 	settings, err := readAppSettings(databasePath)
@@ -69,7 +68,7 @@ func TestVisualChangelogClaimIsAtomic(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			if claimed {
+			if claimed.Claimed {
 				claims.Add(1)
 			}
 		})
@@ -84,13 +83,13 @@ func TestVisualChangelogDoesNotOpenAfterDowngradeFromNewerLaunch(t *testing.T) {
 	for _, newer := range []string{"2.5.1", "2.6.0"} {
 		t.Run(newer, func(t *testing.T) {
 			databasePath := filepath.Join(t.TempDir(), "wormhole.db")
-			if claimed, err := claimVisualChangelog(databasePath, newer, false); claimed || err != nil {
+			if claimed, err := claimVisualChangelog(databasePath, newer, false); claimed.Claimed || err != nil {
 				t.Fatalf("launch %s without slides = %v, %v, want false", newer, claimed, err)
 			}
-			if claimed, err := claimVisualChangelog(databasePath, "2.5.0", true); claimed || err != nil {
+			if claimed, err := claimVisualChangelog(databasePath, "2.5.0", true); claimed.Claimed || err != nil {
 				t.Fatalf("downgraded release claim = %v, %v, want false", claimed, err)
 			}
-			if claimed, err := claimVisualChangelog(databasePath, "3.0.0", true); !claimed || err != nil {
+			if claimed, err := claimVisualChangelog(databasePath, "3.0.0", true); !claimed.Claimed || err != nil {
 				t.Fatalf("newer release claim = %v, %v, want true", claimed, err)
 			}
 		})
@@ -112,7 +111,7 @@ func TestVisualChangelogClaimPreservesMalformedSettings(t *testing.T) {
 			if err := os.WriteFile(settingsPath, []byte(test.contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if claimed, err := claimVisualChangelog(databasePath, "2.5.0", true); claimed || err == nil {
+			if claimed, err := claimVisualChangelog(databasePath, "2.5.0", true); claimed.Claimed || err == nil {
 				t.Fatalf("claim = %v, %v, want false and an error", claimed, err)
 			}
 			if got, err := os.ReadFile(settingsPath); err != nil || string(got) != test.contents {

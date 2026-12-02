@@ -846,9 +846,7 @@ func runBackendCLI(args []string, input io.Reader, output io.Writer, errorOutput
 		}
 		err = decodeInput(&request)
 		if err == nil {
-			var claimed bool
-			claimed, err = claimVisualChangelog(*databasePath, request.AppVersion, request.HasChangelog)
-			result = map[string]bool{"claimed": claimed}
+			result, err = claimVisualChangelog(*databasePath, request.AppVersion, request.HasChangelog)
 		}
 	case "extension-read":
 		result, err = readBitwardenExtensionState(*databasePath)

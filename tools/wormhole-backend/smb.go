@@ -221,10 +221,12 @@ func (transport *smbTransport) newClient(ctx context.Context) (*sftp.Client, err
 	clientPipe, serverPipe := net.Pipe()
 	stop := context.AfterFunc(lifetime, func() { _ = serverPipe.Close() })
 	handler := &smbFileHandler{fs: transport.fs.WithContext(lifetime), ctx: lifetime, directory: transport.directory, closeTransport: transport.close}
-	server := sftp.NewRequestServer(serverPipe, sftp.Handlers{FileGet: handler, FilePut: handler, FileCmd: handler, FileList: handler})
+	server := sftp.NewRequestServer(serverPipe, sftp.Handlers{FileGet: handler, FilePut: handler, FileCmd: handler, FileList: handler}, sftp.WithRSMaxTxPacket(sshSftpTransferBuffer))
 	go func() { defer cancel(); defer stop(); defer server.Close(); _ = server.Serve() }()
 	stopOpening := context.AfterFunc(ctx, func() { cancel(); _ = clientPipe.Close() })
-	client, err := sftp.NewClientPipe(clientPipe, &smbClientPipe{Conn: clientPipe, cancel: cancel})
+	// Both ends are in-process. Pass each transfer buffer to SMB in one request
+	// instead of splitting it into four 32 KiB reads or writes on the share.
+	client, err := sftp.NewClientPipe(clientPipe, &smbClientPipe{Conn: clientPipe, cancel: cancel}, sftp.MaxPacketUnchecked(sshSftpTransferBuffer))
 	stopOpening()
 	if err != nil {
 		cancel()

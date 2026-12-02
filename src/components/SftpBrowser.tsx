@@ -3,6 +3,7 @@ import { useConfirmationDialog } from './ui/confirmation-dialog';
 import { SftpDirectoryTree } from './SftpDirectoryTree';
 import { SftpSectionHeader } from './SftpSectionHeader';
 import { sftpShortcut } from '../sftp-tree-state';
+import { virtualGridRange } from '../virtual-grid';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from './ui/resizable';
 import { type SftpBrowserState } from '../sftp-state';
 import {
@@ -92,6 +93,7 @@ type SftpBrowserSession = {
   backendSessionId?: string;
   sftp?: SftpBrowserState;
 };
+const emptyFolderEntries: WormholeSftpEntry[] = [];
 function IconButton({
   label,
   children,
@@ -252,12 +254,16 @@ export function SftpFilePane({
   }, []);
 
   const normalizedSearch = search.trim().toLocaleLowerCase();
+  const entries =
+    state.status === 'opening' && state.path !== state.previousPath
+      ? emptyFolderEntries
+      : state.entries;
   const visibleEntries = useMemo(() => {
-    const filtered = state.entries.filter((entry) =>
+    const filtered = entries.filter((entry) =>
       entry.name.toLocaleLowerCase().includes(normalizedSearch),
     );
     return filtered.sort((left, right) => compareSftpEntries(left, right, sortColumn, ascending));
-  }, [ascending, normalizedSearch, sortColumn, state.entries]);
+  }, [ascending, normalizedSearch, sortColumn, entries]);
   const visibleRange = sftpVisibleEntryRange(
     visibleEntries.length,
     listViewport.scrollTop,
@@ -570,6 +576,7 @@ export function SftpFilePane({
           sessionId={sessionId}
           pane={pane}
           path={state.path}
+          rootEntries={entries}
           height={treeHeight}
           onHeightChange={setTreeHeight}
           search={treeSearch}
@@ -886,7 +893,7 @@ export function SftpFilePane({
                 })}
               </div>
             </div>
-          ) : state.entries.length > 0 && normalizedSearch ? (
+          ) : entries.length > 0 && normalizedSearch ? (
             <div className="p-8 text-center text-xs text-muted-foreground">
               No files match your search
             </div>
@@ -900,7 +907,7 @@ export function SftpFilePane({
       </div>
 
       <div className="shrink-0 pt-1 text-[11px] text-muted-foreground">
-        {selectedEntries.length} of {state.entries.length} selected ·{' '}
+        {selectedEntries.length} of {entries.length} selected ·{' '}
         {formatSftpSize(
           selectedEntries.reduce((total, entry) => total + (entry.isDirectory ? 0 : entry.size), 0),
         ) || '0 B'}
@@ -980,6 +987,17 @@ function SftpTransferQueue({
   onCancel: (transferId: string, itemId: string) => void;
   onRemove: (transferId: string, itemId: string) => void;
 }) {
+  const [scrollTop, setScrollTop] = useState(0);
+  const rowHeight = 52;
+  const viewportHeight = 128;
+  const { startIndex, endIndex } = virtualGridRange(
+    transfers.length,
+    1,
+    scrollTop,
+    viewportHeight,
+    rowHeight,
+    0,
+  );
   return (
     <section
       aria-label="SFTP transfers"
@@ -1002,8 +1020,13 @@ function SftpTransferQueue({
         </div>
       ) : null}
       {transfers.length > 0 ? (
-        <div className="max-h-32 divide-y divide-border/50 overflow-auto">
-          {transfers.map((transfer) => {
+        <div
+          style={{ maxHeight: viewportHeight }}
+          className="overflow-auto"
+          onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        >
+          <div aria-hidden="true" style={{ height: startIndex * rowHeight }} />
+          {transfers.slice(startIndex, endIndex).map((transfer) => {
             const terminal = isSftpTransferTerminal(transfer.state);
             const percentage =
               transfer.expectedBytes > 0
@@ -1013,7 +1036,8 @@ function SftpTransferQueue({
                   : 0;
             return (
               <div
-                className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"
+                style={{ height: rowHeight }}
+                className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-border/50 px-3"
                 key={`${transfer.transferId}:${transfer.itemId}`}
               >
                 {terminal ? (
@@ -1067,6 +1091,7 @@ function SftpTransferQueue({
               </div>
             );
           })}
+          <div aria-hidden="true" style={{ height: (transfers.length - endIndex) * rowHeight }} />
         </div>
       ) : (
         <p className="px-3 py-3 text-[11px] text-muted-foreground">No active transfers.</p>
@@ -1244,16 +1269,14 @@ export function SftpBrowserSurface({
     status:
       browser.status === 'failed' ? 'failed' : browser.status === 'opening' ? 'opening' : 'ready',
     path: browser.path,
+    previousPath: browser.previousPath,
     entries: browser.entries,
     truncated: browser.truncated,
     error: browser.error,
   };
-  const treeRevision = JSON.stringify([
-    browser.refreshRequests,
-    browser.transfers
-      ?.filter((transfer) => isSftpTransferTerminal(transfer.state))
-      .map((transfer) => [transfer.transferId, transfer.itemId, transfer.state]),
-  ]);
+  const preparing = Object.values(browser.pendingTransfers ?? {}).filter(
+    (transfer) => transfer.preparing,
+  ).length;
 
   function handleDrop(targetPane: SftpPaneKind, targetPath: string, payload: SftpDragPayload) {
     if (payload.sourcePane === 'remote' && targetPane === 'remote') return;
@@ -1286,7 +1309,7 @@ export function SftpBrowserSurface({
         onEdit={(entry, editorId) => editFile('local', entry, editorId)}
         pane="local"
         sessionId={session.backendSessionId}
-        revision={treeRevision}
+        revision={browser.treeRevisions?.local}
         onCopy={(items) => {
           if (remote.path && items.length) onTransfer('local-to-remote', remote.path, items);
         }}
@@ -1307,7 +1330,7 @@ export function SftpBrowserSurface({
         onEdit={(entry, editorId) => editFile('remote', entry, editorId)}
         pane="remote"
         sessionId={session.backendSessionId}
-        revision={treeRevision}
+        revision={browser.treeRevisions?.remote}
         onCopy={(items) => {
           if (local.path && items.length) onTransfer('remote-to-local', local.path, items);
         }}
@@ -1338,10 +1361,18 @@ export function SftpBrowserSurface({
           aria-expanded={queueOpen}
           onClick={() => setQueueOpen((current) => !current)}
         >
-          Queue ({browser.transfers?.length ?? 0})
+          Queue ({(browser.transfers?.length ?? 0) + preparing})
         </Button>
       </div>
 
+      {preparing > 0 ? (
+        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+          {preparing === 1
+            ? 'Copy queued. Preparing files…'
+            : `${preparing} copies queued. Preparing files…`}
+        </p>
+      ) : null}
       {Object.keys(browser.knownOperationIds ?? {}).length > 0 ? (
         <p role="status" className="text-xs text-muted-foreground">
           File operation queued; waiting for the transfer queue…

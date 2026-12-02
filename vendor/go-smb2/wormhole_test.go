@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudsoda/go-smb2/internal/erref"
 	"github.com/cloudsoda/go-smb2/internal/smb2"
 	"github.com/stretchr/testify/require"
 )
@@ -24,6 +25,9 @@ type wormholePeer struct {
 	requests     [][]byte
 	ignoreClose  bool
 	rejectRename bool
+	openAccess   uint32 // sharing required by an existing sync-provider handle
+	busyCreates  int
+	busyRenames  int
 }
 
 func (peer *wormholePeer) Write(packet []byte) (int, error) {
@@ -32,14 +36,31 @@ func (peer *wormholePeer) Write(packet []byte) (int, error) {
 	peer.requests = append(peer.requests, append([]byte(nil), packet...))
 	peer.mu.Unlock()
 	var response smb2.Packet
+	var status erref.NtStatus
 	timestamp := &smb2.Filetime{}
 	switch request.Command() {
 	case smb2.SMB2_CREATE:
 		response = &smb2.CreateResponse{FileAttributes: smb2.FILE_ATTRIBUTE_NORMAL, FileId: &smb2.FileId{}, CreationTime: timestamp, LastAccessTime: timestamp, LastWriteTime: timestamp, ChangeTime: timestamp}
+		create := smb2.CreateRequestDecoder(request.Data())
+		if create.ShareAccess()&peer.openAccess != peer.openAccess {
+			status = erref.STATUS_SHARING_VIOLATION
+		} else if create.DesiredAccess() == smb2.DELETE && peer.busyCreates > 0 {
+			peer.busyCreates--
+			status = erref.STATUS_SHARING_VIOLATION
+		}
 	case smb2.SMB2_SET_INFO:
 		response = &smb2.SetInfoResponse{}
 		if peer.rejectRename {
-			response = &smb2.ErrorResponse{}
+			status = erref.STATUS_OBJECT_NAME_COLLISION
+		} else if peer.busyRenames > 0 {
+			peer.busyRenames--
+			status = erref.STATUS_SHARING_VIOLATION
+		}
+	case smb2.SMB2_QUERY_DIRECTORY:
+		query := smb2.QueryDirectoryRequestDecoder(request.Data())
+		status = erref.STATUS_NO_MORE_FILES
+		if query.OutputBufferLength() > uint32(request.CreditCharge())*singleCreditMaxPayloadSize {
+			status = erref.STATUS_INVALID_PARAMETER
 		}
 	case smb2.SMB2_CLOSE:
 		if peer.ignoreClose {
@@ -51,11 +72,10 @@ func (peer *wormholePeer) Write(packet []byte) (int, error) {
 	default:
 		return 0, os.ErrInvalid
 	}
-	*response.Header() = smb2.PacketHeader{Flags: 1, CreditCharge: 1, CreditRequestResponse: 1, MessageId: request.MessageId(), TreeId: request.TreeId(), SessionId: request.SessionId()}
-	if request.Command() == smb2.SMB2_SET_INFO && peer.rejectRename {
-		response.Header().Command = smb2.SMB2_SET_INFO
-		response.Header().Status = 0xc0000035 // STATUS_OBJECT_NAME_COLLISION
+	if status != 0 {
+		response = &smb2.ErrorResponse{}
 	}
+	*response.Header() = smb2.PacketHeader{Command: request.Command(), Status: uint32(status), Flags: 1, CreditCharge: 1, CreditRequestResponse: 1, MessageId: request.MessageId(), TreeId: request.TreeId(), SessionId: request.SessionId()}
 	data := make([]byte, response.Size())
 	response.Encode(data)
 	select {
@@ -166,5 +186,67 @@ func TestWormholeServerCollisionPreservesErrorAndClosesHandle(t *testing.T) {
 	err := share.RenameNoReplace("source", "target")
 	require.Error(t, err)
 	require.True(t, os.IsExist(err), err)
+	require.Len(t, peer.packets(smb2.SMB2_SET_INFO), 1)
+	require.Len(t, peer.packets(smb2.SMB2_CLOSE), 1)
+}
+
+func TestWormholeSaveWhileProviderIsSyncing(t *testing.T) {
+	share, peer := newWormholeShare(t)
+	peer.openAccess = smb2.FILE_SHARE_READ | smb2.FILE_SHARE_WRITE | smb2.FILE_SHARE_DELETE
+	_, err := share.Lstat("OneDrive")
+	require.NoError(t, err)
+	require.NoError(t, share.Mkdir(`OneDrive\reports`, 0o755))
+	file, err := share.OpenFile(`OneDrive\reports\stage`, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	peer.busyCreates, peer.busyRenames = 1, 1
+	require.NoError(t, share.RenameNoReplace(`OneDrive\reports\stage`, `OneDrive\reports\final`))
+	packets := peer.packets(smb2.SMB2_SET_INFO)
+	require.Len(t, packets, 2)
+	for _, packet := range packets {
+		offset := binary.LittleEndian.Uint16(packet[72:74])
+		require.Zero(t, packet[offset], "every attempt must preserve the no-replace decision")
+	}
+	require.NoError(t, share.Remove(`OneDrive\reports\final`))
+}
+
+func TestWormholeRenameStopsOnPersistentSharingViolation(t *testing.T) {
+	share, peer := newWormholeShare(t)
+	peer.busyRenames = 100
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- share.WithContext(ctx).Rename("stage", "final") }()
+	require.Eventually(t, func() bool { return len(peer.packets(smb2.SMB2_SET_INFO)) > 0 }, time.Second, time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("rename did not finish after cancellation")
+	}
+	require.Len(t, peer.packets(smb2.SMB2_CLOSE), 1)
+}
+
+func TestWormholeListsDirectoryWithOneAvailableCredit(t *testing.T) {
+	share, peer := newWormholeShare(t)
+	file, err := share.Open("folder")
+	require.NoError(t, err)
+	defer file.Close()
+	entries, err := file.Readdir(-1)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.Len(t, peer.packets(smb2.SMB2_QUERY_DIRECTORY), 1)
+}
+
+func TestWormholePermanentSharingViolationReturnsServerError(t *testing.T) {
+	share, peer := newWormholeShare(t)
+	peer.busyRenames = 100
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := share.WithContext(ctx).RenameNoReplace("stage", "final")
+	var response *ResponseError
+	require.ErrorAs(t, err, &response)
+	require.Equal(t, erref.STATUS_SHARING_VIOLATION, erref.NtStatus(response.Code))
 	require.Len(t, peer.packets(smb2.SMB2_CLOSE), 1)
 }

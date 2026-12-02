@@ -192,8 +192,7 @@ export async function runSftpSearchTests(
   try {
     await render();
     const requestCount = requests.length;
-    assert.equal(requestCount, 2);
-    assert.deepEqual([...requests].sort(), ['local:/local/alpha', 'remote:/remote/alpha']);
+    assert.equal(requestCount, 0, 'Both trees must reuse the pane listings');
     const headingStyles: Record<string, string>[] = [];
     for (const pane of ['local', 'remote']) {
       assert.equal(
