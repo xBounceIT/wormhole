@@ -32,15 +32,20 @@ func LookupTunnelDNS(ctx context.Context, tunnel Dialer, server, host string, ty
 	for range types {
 		result := <-results
 		addrs = append(addrs, result.addrs...)
-		lookupErr = errors.Join(lookupErr, result.err)
+		if result.err != nil && !errors.Is(result.err, errNoDNSAddress) {
+			lookupErr = errors.Join(lookupErr, result.err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(addrs) > 0 {
-		return addrs, nil
+	if lookupErr != nil {
+		return nil, lookupErr
 	}
-	return nil, lookupErr
+	if len(addrs) == 0 {
+		return nil, errNoDNSAddress
+	}
+	return addrs, nil
 }
 
 func lookupTunnelDNSFamily(ctx context.Context, tunnel Dialer, server, host string, qtype dnsmessage.Type) ([]string, error) {

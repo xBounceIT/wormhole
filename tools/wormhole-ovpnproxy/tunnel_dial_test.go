@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -393,6 +394,46 @@ func TestTunnelDialFailureAndCancellationNeverUseAnotherRoute(t *testing.T) {
 				t.Fatalf("failed connection = %v, %v; tunnel attempts = %d", conn, err, attempts.Load())
 			}
 		})
+	}
+}
+
+func TestBrowserDialRequiresConclusiveDualStackDNS(t *testing.T) {
+	for _, missing := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		for _, code := range []dnsmessage.RCode{dnsmessage.RCodeServerFailure, dnsmessage.RCodeNameError, dnsmessage.RCodeSuccess} {
+			t.Run(missing.String()+"/"+code.String(), func(t *testing.T) {
+				dns := tunnelDNSPeer(t, func(_ string, q dnsmessage.Question) dnsmessage.Message {
+					if q.Type == missing {
+						return dnsmessage.Message{Header: dnsmessage.Header{RCode: code}}
+					}
+					reply := tunnelDNSAnswer(q)
+					if q.Type == dnsmessage.TypeA {
+						reply.Answers[0].Body = &dnsmessage.AResource{A: [4]byte{151, 101, 1, 1}}
+					} else {
+						reply.Answers[0].Body = &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2606:4700::1").As16()}
+					}
+					return reply
+				})
+				direct := errors.New("direct TCP attempted")
+				dialer := tunnelDialer{
+					browserRoutes: sockstun.ParseBrowserRoutes("vpn 10.0.0.0/8\nvpn fd00::/8\n", nil),
+					resolver:      tunnelDNSResolver{tunnel: dns, fallback: true, hasV4: true, hasV6: true},
+					direct: tunnelDNSDialFunc(func(context.Context, string, string) (net.Conn, error) {
+						return nil, direct
+					}),
+				}
+				_, err := dialer.DialContext(context.Background(), "tcp", "cdn.example.com:443")
+				if code == dnsmessage.RCodeSuccess {
+					if !errors.Is(err, direct) {
+						t.Fatalf("authoritative empty family blocked the other address: %v", err)
+					}
+				} else {
+					var failure tunnelDialFailure
+					if !errors.As(err, &failure) || failure.stage != dialStageDNS {
+						t.Fatalf("inconclusive DNS reached TCP: %v", err)
+					}
+				}
+			})
+		}
 	}
 }
 
