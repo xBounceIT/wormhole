@@ -5,14 +5,15 @@ space via gVisor netstack (no TUN driver, no admin rights, no OS-level effects) 
 the resulting virtual network through a local SOCKS5 listener on `127.0.0.1`.
 
 Wormhole spawns one of these per active connection that has a tunnel configured. The lifetime
-is bound to stdin: the parent writes a JSON config on the first line, reads `READY <port>` from
+is bound to stdin: the parent writes a JSON config on the first line, reads `READY <vpn-port> [<browser-port>]` from
 stdout, and lets stdin stay open. When the parent dies (or closes stdin), the sidecar shuts
 down and the WireGuard device tears down.
 
 ## Wire protocol
 
 - **stdin**: one JSON object on the first line, then EOF acts as the shutdown signal.
-- **stdout**: a single line `READY <port>\n` once the SOCKS5 listener is up.
+- **stdout**: a single line `READY <vpn-port> [<browser-port>]\n` once the SOCKS5 listener is up.
+- The optional second port serves the integrated browser when the session has an explicit split policy. The first port always uses the provider transport.
 - **stderr**: structured log lines (one per event, free-form text).
 
 ## Building

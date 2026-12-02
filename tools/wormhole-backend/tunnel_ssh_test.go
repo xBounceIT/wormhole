@@ -389,7 +389,7 @@ func TestSSHJumpPromptProtocolAndErrors(t *testing.T) {
 		{"READY 0\n", "", true}, {"bad\n", "", true}, {"PROMPT {}\nREADY 1234\n", "", true}, {"PROMPT {\"message\":\"bad\\n\"}\n", "", true},
 		{"PROMPT {\"message\":\"OTP\"}\n", strings.Repeat("x", 16385), true},
 	} {
-		ready := make(chan string, 1)
+		ready := make(chan tunnelPorts, 1)
 		fail := make(chan error, 1)
 		var out bytes.Buffer
 		ctx := withTunnelPromptHandler(context.Background(), func(_ context.Context, prompt tunnelPrompt) (string, error) {
@@ -412,7 +412,7 @@ func TestSSHJumpPromptProtocolAndErrors(t *testing.T) {
 			t.Fatal("no result")
 		}
 	}
-	ready := make(chan string, 1)
+	ready := make(chan tunnelPorts, 1)
 	fail := make(chan error, 1)
 	readSSHJumpReady(context.Background(), bufio.NewReader(strings.NewReader("PROMPT {\"message\":\"OTP\"}\n")), io.Discard, ready, fail)
 	if <-fail == nil {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -175,7 +176,7 @@ func TestTunnelDialClosesLateSuccessWithoutClosingWinner(t *testing.T) {
 		}
 		return winner, nil
 	})}
-	conn, err := dialer.dialTargets(ctx, "tcp", []string{"192.0.2.1:443", "192.0.2.2:443"})
+	conn, err := sockstun.DialTargets(ctx, dialer.tunnel, "tcp", []string{"192.0.2.1:443", "192.0.2.2:443"})
 	if err != nil || conn != winner {
 		t.Fatalf("selected connection = %v, %v", conn, err)
 	}
@@ -205,7 +206,7 @@ func TestTunnelDialCancellationStopsAllPendingAttempts(t *testing.T) {
 	})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := dialer.dialTargets(ctx, "tcp", []string{"192.0.2.1:443", "192.0.2.2:443"})
+		_, err := sockstun.DialTargets(ctx, dialer.tunnel, "tcp", []string{"192.0.2.1:443", "192.0.2.2:443"})
 		done <- err
 	}()
 	watchdog := time.NewTimer(5 * time.Second)
@@ -252,7 +253,7 @@ func TestTunnelDialReturnsErrorWhenOverlappingAttemptsAllFail(t *testing.T) {
 		}
 		return nil, failure
 	})}
-	conn, err := dialer.dialTargets(ctx, "tcp", []string{"192.0.2.1:443", "192.0.2.2:443", "192.0.2.3:443"})
+	conn, err := sockstun.DialTargets(ctx, dialer.tunnel, "tcp", []string{"192.0.2.1:443", "192.0.2.2:443", "192.0.2.3:443"})
 	if conn != nil || !errors.Is(err, failure) {
 		t.Fatalf("failed overlapping attempts = %v, %v", conn, err)
 	}

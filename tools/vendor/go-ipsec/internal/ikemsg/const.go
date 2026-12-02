@@ -147,6 +147,8 @@ const (
 type ConfigAttrType uint16
 
 const (
+	ConfigAttrInternalIP4Subnet  ConfigAttrType = 13
+	ConfigAttrInternalIP6Subnet  ConfigAttrType = 15
 	ConfigAttrInternalIP4Address ConfigAttrType = 1  // INTERNAL_IP4_ADDRESS
 	ConfigAttrInternalIP4Netmask ConfigAttrType = 2  // INTERNAL_IP4_NETMASK
 	ConfigAttrInternalIP4DNS     ConfigAttrType = 3  // INTERNAL_IP4_DNS

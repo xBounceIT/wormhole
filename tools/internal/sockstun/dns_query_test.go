@@ -1,4 +1,4 @@
-package main
+package sockstun
 
 import (
 	"bytes"
@@ -16,7 +16,7 @@ import (
 )
 
 func TestTunnelDNSValidatesAnswerOwnershipAndCNAMEs(t *testing.T) {
-	for _, test := range []string{"alias", "empty", "owner", "class", "family", "loop", "private alias"} {
+	for _, test := range []string{"alias", "empty", "owner", "class", "family", "loop", "private alias", "two aliases", "alias with address"} {
 		t.Run(test, func(t *testing.T) {
 			queries := 0
 			peer := tunnelDNSPeer(t, func(_ string, q dnsmessage.Question) dnsmessage.Message {
@@ -41,7 +41,15 @@ func TestTunnelDNSValidatesAnswerOwnershipAndCNAMEs(t *testing.T) {
 					response.Answers[0].Header.Name = target
 					alias := dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET},
 						Body: &dnsmessage.CNAMEResource{CNAME: target}}
-					if test == "alias" {
+					if test == "two aliases" || test == "alias with address" {
+						other := alias
+						host, _ := dnsmessage.NewName("other.example.com.")
+						other.Body = &dnsmessage.CNAMEResource{CNAME: host}
+						if test == "alias with address" {
+							other.Body = &dnsmessage.AResource{A: [4]byte{192, 0, 2, 7}}
+						}
+						response.Answers = append([]dnsmessage.Resource{other, alias}, response.Answers...)
+					} else if test == "alias" {
 						response.Answers = append([]dnsmessage.Resource{alias}, response.Answers...)
 					} else {
 						response.Answers = []dnsmessage.Resource{alias}
@@ -251,4 +259,74 @@ func TestTunnelDNSClosesBlockedSocketOnCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("canceled DNS query left its socket blocked")
 	}
+}
+
+type tunnelDNSDialFunc func(context.Context, string, string) (net.Conn, error)
+
+func (f tunnelDNSDialFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return f(ctx, network, address)
+}
+
+// Exercise DNS wire encoding/decoding against an in-memory DNS peer. The
+// only way to obtain an answer is the supplied tunnel dialer; no OS DNS is used.
+func tunnelDNSPeer(t *testing.T, answer func(string, dnsmessage.Question) dnsmessage.Message) tunnelDNSDialFunc {
+	t.Helper()
+	return func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "udp" && network != "tcp" {
+			t.Errorf("unexpected DNS network %q", network)
+		}
+		client, peer := net.Pipe()
+		go func() {
+			defer peer.Close()
+			var size [2]byte
+			var query []byte
+			if network == "tcp" {
+				if _, err := io.ReadFull(peer, size[:]); err != nil {
+					return
+				}
+				query = make([]byte, binary.BigEndian.Uint16(size[:]))
+				if _, err := io.ReadFull(peer, query); err != nil {
+					return
+				}
+			} else {
+				query = make([]byte, 512)
+				n, err := peer.Read(query)
+				if err != nil {
+					return
+				}
+				query = query[:n]
+			}
+			var request dnsmessage.Message
+			if err := request.Unpack(query); err != nil || len(request.Questions) != 1 {
+				t.Errorf("DNS request: %v, %v", request, err)
+				return
+			}
+			response := answer(address, request.Questions[0])
+			response.ID = request.ID
+			response.Response = true
+			response.RecursionAvailable = true
+			response.Questions = request.Questions
+			wire, err := response.Pack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if network == "tcp" {
+				binary.BigEndian.PutUint16(size[:], uint16(len(wire)))
+				wire = append(size[:], wire...)
+			}
+			_, _ = peer.Write(wire)
+		}()
+		return client, nil
+	}
+}
+
+func tunnelDNSAnswer(q dnsmessage.Question) dnsmessage.Message {
+	answer := dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}}
+	if q.Type == dnsmessage.TypeAAAA {
+		answer.Body = &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20}}
+	} else {
+		answer.Body = &dnsmessage.AResource{A: [4]byte{192, 0, 2, 20}}
+	}
+	return dnsmessage.Message{Answers: []dnsmessage.Resource{answer}}
 }

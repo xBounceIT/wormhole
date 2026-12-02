@@ -2,8 +2,7 @@
 
 Userspace IKEv2 + ESP/NAT-T sidecar, independent of the existing Fortinet SSL/PPP
 provider. No administrator privileges, kernel VPN, FortiClient installation or
-system route changes are required. Application traffic and DNS use the tunnel;
-there is no direct fallback.
+system route changes are required. The primary SOCKS endpoint carries application traffic and DNS through the tunnel.
 
 The Go backend initializes the FortiGate `auth-ike-saml-port` endpoint (default
 HTTPS 1001), reserves a fresh loopback callback port, and opens the native isolated
@@ -13,7 +12,9 @@ gateway must prove possession of the configured PSK before receiving the token.
 
 Configuration is a bounded JSON line on stdin. The backend protects the PSK in its
 existing secret store; temporary UID/token values cannot be saved in tunnel settings.
-`READY <port>` is emitted only after IKE authentication and userspace network setup.
+`READY <vpn-port> [<browser-port>]` is emitted only after IKE authentication and userspace network setup.
+The optional second port serves the integrated browser when the session has an explicit split policy.
+The first port always uses the provider transport.
 EOF, cancellation and dead-peer detection release the tunnel and SOCKS clients.
 
 In **VPN tunnels**, choose **Fortinet IPsec (SAML)** and provide gateway, IKE UDP

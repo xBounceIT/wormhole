@@ -13,6 +13,7 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  fetchDocumentFavicon,
   browserHttpFailure,
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
@@ -256,7 +257,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
       this.url = url;
       this.title = url === 'about:blank' ? '' : new URL(url).hostname;
       this.loading = false;
-      this.emit('did-navigate');
+      this.emit('did-navigate', {}, url, 200);
       this.emit('did-finish-load');
       this.emit('did-stop-loading');
     }
@@ -367,10 +368,12 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
+    fetchDocumentFavicon,
     browserHttpFailure,
     browserNetworkFailure,
     webBrowserFaviconUrlLimit,
     AbortController,
+    AbortSignal,
     clipboard: { writeText: (text: string) => copiedLinks.push(text) },
     Menu: class {
       items: any[];
@@ -744,9 +747,18 @@ test('browser favicons use the owning session, reject route escapes and cancel s
     });
   };
   icon(['https://router.internal/old.png']);
+  const oldRequest = requests.at(-1);
+  const finishFailed = finish;
+  contents.emit('did-fail-load', {}, -105, 'name resolution failed', contents.getURL(), true);
+  assert.equal(oldRequest.signal.aborted, true);
+  finishFailed(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  await settle();
+  icon(['https://router.internal/old.png']);
+  const retried = requests.at(-1);
+  const finishOld = finish;
   await h.command('navigate', { url: 'https://router.internal/new-page' });
-  assert.equal(requests.at(-1).signal.aborted, true);
-  finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  assert.equal(retried.signal.aborted, true);
+  finishOld(new Response('old', { headers: { 'content-type': 'image/png' } }));
   await settle();
   assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
   icon(['https://router.internal/before-lock.png']);

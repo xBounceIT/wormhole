@@ -1,16 +1,14 @@
 # wormhole-ovpnproxy
 
-Userspace OpenVPN sidecar for Wormhole. Brings up an OpenVPN3-core client entirely in
-user space (no TUN/Wintun driver, no admin rights, no OS-level effects) and exposes the
-resulting virtual network through a local SOCKS5 listener on `127.0.0.1`. Pairs with
-`wormhole-wgproxy` — the protocol surface is identical so the C# side can treat both
-tunnel kinds uniformly through `OpenVpnProcessHost` / `WireGuardProcessHost`.
+The Wormhole backend starts this sidecar to expose an OpenVPN3 session over loopback
+SOCKS5. The client runs in user space and requires no TUN driver or administrator rights.
 
 ## Wire protocol
 
 - **stdin**: one JSON object on the first line, then EOF acts as the shutdown signal.
-- **stdout**: a single line `READY <port>\n` once the SOCKS5 listener is up AND the
-  OpenVPN session is in the CONNECTED state.
+- **stdout** emits `READY <port>` when connected. With `browser_split_tunnel`
+  and a negotiated route policy it emits `READY <port> <browser-port>`.
+  The first port always uses the VPN. Both listeners bind to IPv4 loopback.
 - **stderr**: structured log lines (one per event, free-form text).
 
 ### stdin schema
@@ -176,7 +174,7 @@ later without touching the Go side.
 resolver/sockets. Used by Wormhole's integration tests so CI doesn't need a real OpenVPN
 server.
 
-## Why no OS network is touched
+## Routing and DNS
 
 - No TAP / TUN driver installed: `tun_builder_establish` returns a synthetic handle and
   packets flow through the shim's internal `std::deque`.
@@ -205,8 +203,17 @@ server.
   starved by earlier unresponsive edges. Immediate failures advance without
   waiting when no other attempt remains active. Selecting a connection cancels
   pending attempts and closes any other successful connections.
-  The VPN gateway must permit reaching the public DNS servers and resource hosts.
-  No query or resource connection falls back to the host network on tunnel failure.
+  The gateway must permit reaching any DNS servers used over the VPN.
+
+  For integrated browsers using OpenVPN, Stormshield, WatchGuard or Azure VPN, the backend gives
+  Chromium the browser SOCKS endpoint on initial connection and reconnect.
+  The sidecar selects the TCP path using the effective OpenVPN IPv4/IPv6 routes
+  and redirect flags. Only public addresses authorized off-tunnel use OS TCP.
+  It dials the numeric DNS answer directly. Private names, private addresses,
+  VPN subnets and DNS servers stay on the VPN. Mixed DNS answers use the
+  protected candidates. Missing or invalid route data keeps the ordinary VPN
+  path. A failed connection never retries on the other network. Retiring the
+  negotiated tunnel closes browser streams on both paths.
 
 Run `go test ./... -coverprofile=coverage.out` in this module to verify DNS policy,
 IPv4/IPv6 fallback, cancellation, CDN address retries and tunnel failure. DNS and
@@ -214,8 +221,7 @@ address selection are compiled in the normal test build; CGO setup only binds
 them to the production netstack. Stormshield login and page loading still require
 a live appliance.
 
-`ipconfig /all` is unchanged after a session starts. A diff of `netstat -anob` shows
-exactly one new entry: this binary's SOCKS5 listener on a loopback port.
+`ipconfig /all` is unchanged after a session starts.
 
 ## Implementation notes
 

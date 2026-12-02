@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"time"
 
@@ -31,6 +32,7 @@ type ChildSA struct {
 
 // Assigned is the layer-3 configuration the responder pushed via the CFG payload.
 type Assigned struct {
+	Subnets []netip.Prefix // Explicit CFG_REPLY internal routes (RFC 7296 section 3.15.2).
 	IP      netip.Addr
 	Netmask netip.Addr
 	Gateway netip.Addr
@@ -297,11 +299,12 @@ func (s *Session) handleAuthResponse(payloads ikemsg.Payloads) (eap.Packet, erro
 // carries IDr in this single response, so it is captured here when present.
 func (s *Session) handleFinalAuthResponse(payloads ikemsg.Payloads, secret []byte) error {
 	var (
-		idr      *ikemsg.IDrPayload
-		authP    *ikemsg.AuthPayload
-		saP      *ikemsg.SAPayload
-		cp       *ikemsg.ConfigPayload
-		tsi, tsr []ikemsg.TrafficSelector
+		idr        *ikemsg.IDrPayload
+		authP      *ikemsg.AuthPayload
+		saP        *ikemsg.SAPayload
+		cp         *ikemsg.ConfigPayload
+		multipleCP bool
+		tsi, tsr   []ikemsg.TrafficSelector
 	)
 	for _, p := range payloads {
 		switch v := p.(type) {
@@ -314,6 +317,7 @@ func (s *Session) handleFinalAuthResponse(payloads ikemsg.Payloads, secret []byt
 		case *ikemsg.KEPayload:
 			return errors.New("session: final IKE_AUTH cannot include a key exchange")
 		case *ikemsg.ConfigPayload:
+			multipleCP = cp != nil
 			cp = v
 		case *ikemsg.TSiPayload:
 			tsi = v.Selectors
@@ -392,6 +396,9 @@ func (s *Session) handleFinalAuthResponse(payloads ikemsg.Payloads, secret []byt
 	}
 	if cp != nil {
 		s.assigned = parseCPReply(cp)
+		if multipleCP {
+			s.assigned.Subnets = nil
+		}
 	}
 	s.established = true
 	s.log.Info("IKE_AUTH established",
@@ -625,11 +632,30 @@ func parseCPReply(cp *ikemsg.ConfigPayload) Assigned {
 	var a Assigned
 	for _, attr := range cp.Attributes {
 		switch attr.Type {
+		case ikemsg.ConfigAttrInternalIP4Subnet, ikemsg.ConfigAttrInternalIP6Subnet:
+			if cp.CfgType != ikemsg.ConfigReply {
+				continue
+			}
+			var prefix netip.Prefix
+			if attr.Type == ikemsg.ConfigAttrInternalIP4Subnet && len(attr.Value) == 8 {
+				addr := netip.AddrFrom4([4]byte(attr.Value[:4]))
+				bits, size := net.IPMask(attr.Value[4:]).Size()
+				if size == 32 {
+					prefix = netip.PrefixFrom(addr, bits).Masked()
+				}
+			} else if attr.Type == ikemsg.ConfigAttrInternalIP6Subnet && len(attr.Value) == 17 && attr.Value[16] <= 128 {
+				prefix = netip.PrefixFrom(netip.AddrFrom16([16]byte(attr.Value[:16])), int(attr.Value[16])).Masked()
+			}
+			// Preserve malformed entries: consumers must reject the entire split policy.
+			a.Subnets = append(a.Subnets, prefix)
 		case ikemsg.ConfigAttrInternalIP4Address:
 			if v, ok := netip.AddrFromSlice(attr.Value); ok && len(attr.Value) == 4 {
 				a.IP = v
 			}
 		case ikemsg.ConfigAttrInternalIP4Netmask:
+			if _, bits := net.IPMask(attr.Value).Size(); bits != 32 || a.Netmask.IsValid() {
+				a.Subnets = append(a.Subnets, netip.Prefix{})
+			}
 			if v, ok := netip.AddrFromSlice(attr.Value); ok && len(attr.Value) == 4 {
 				a.Netmask = v
 			}

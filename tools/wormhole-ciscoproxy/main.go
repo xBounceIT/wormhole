@@ -37,6 +37,7 @@ import (
 )
 
 type config struct {
+	BrowserSplitTunnel bool `json:"browser_split_tunnel"`
 	// Empty selects AnyConnect for existing profiles. Forcepoint shares only the
 	// process/SOCKS/netstack shell; its SSL protocol and authentication are separate.
 	VPNProtocol string `json:"vpn_protocol"`
@@ -133,27 +134,9 @@ func run(mock bool) error {
 	}
 	defer cleanup()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("socks5 listen: %w", err)
-	}
-	defer ln.Close()
-
-	port := ln.Addr().(*net.TCPAddr).Port
-	fmt.Fprintf(os.Stdout, "READY %d\n", port)
-	_ = os.Stdout.Sync()
-	logf("socks5 listening on 127.0.0.1:%d", port)
-	// Arm the CSTP-teardown watcher AFTER the listener is published — same phantom-READY guard
-	// the Fortinet sidecar uses: a fast tunnel exit (gateway RST mid-handshake) should cancel the
-	// outer ctx so the SOCKS5 accept loop exits promptly, but only once READY has been written.
-	arm()
-
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-
-	return sockstun.Serve(ctx, ln, dial, stderrLogger{})
+	return sockstun.ServeEndpoints(ctx, os.Stdout, dial, arm, func(ctx context.Context, ln net.Listener, dial sockstun.Dialer) error {
+		return sockstun.Serve(ctx, ln, dial, stderrLogger{})
+	})
 }
 
 func readConfig() (config, error) {

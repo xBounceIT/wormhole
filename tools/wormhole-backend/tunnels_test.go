@@ -302,6 +302,7 @@ func TestTunnelSidecarCommandCoversEveryPortableProvider(t *testing.T) {
 		{kind: 5, settings: `{}`, wantError: true},
 		{kind: 6, settings: `{"Host":"vpn.example","Port":443,"Username":"u","Password":"p","Group":"staff"}`, executable: "wormhole-ciscoproxy"},
 		{kind: 7, settings: `{"Host":"vpn.example","Port":443,"Username":"u","Password":"p"}`, executable: "wormhole-ciscoproxy"},
+		{kind: 9, settings: `{"Host":"vpn.example","UserAuth":0}`, executable: "wormhole-fortiipsecproxy"},
 		{kind: 99, settings: `{}`, wantError: true},
 	}
 	for _, test := range tests {
@@ -321,6 +322,9 @@ func TestTunnelSidecarCommandCoversEveryPortableProvider(t *testing.T) {
 		}
 		if _, ok := config["public_dns_fallback"]; ok {
 			t.Fatalf("kind %d unexpectedly enabled Stormshield public DNS fallback", test.kind)
+		}
+		if (config["browser_split_tunnel"] == true) != (test.kind != 8) {
+			t.Fatalf("unexpected browser split routing for kind %d", test.kind)
 		}
 	}
 	if _, _, err := tunnelSidecarCommand(0, json.RawMessage(`{`)); err == nil {
@@ -492,8 +496,8 @@ func TestStormshieldSidecarBindsPhysicalTransportAndValidatesProfile(t *testing.
 	if remotes, ok := config["transport_remotes"].([]any); !ok || len(remotes) != 1 {
 		t.Fatalf("transport remotes missing from payload: %#v", config)
 	}
-	if config["public_dns_fallback"] != true {
-		t.Fatal("Stormshield public tunnel DNS fallback is disabled")
+	if config["public_dns_fallback"] != true || config["browser_split_tunnel"] != true {
+		t.Fatal("Stormshield browser routing or DNS fallback is disabled")
 	}
 	physicalTransportAdapterIDsForTunnel = func() ([]string, error) { return nil, nil }
 	_, payload, err = tunnelSidecarCommand(4, json.RawMessage(`{"ProfileOvpn":"client\nremote vpn.example.test 443 tcp\n"}`))
@@ -580,7 +584,7 @@ func TestPrepareFortinetEmbeddedSamlAuthentication(t *testing.T) {
 
 func TestNilTunnelRuntimeHelpers(t *testing.T) {
 	var runtime *tunnelRuntime
-	if runtime.socksEndpoint() != "" {
+	if runtime.socksEndpoint(false) != "" || runtime.socksEndpoint(true) != "" {
 		t.Fatal("nil runtime exposed a SOCKS endpoint")
 	}
 	select {
@@ -988,9 +992,9 @@ func TestSocksForwarderPreservesOriginalRdpTargetAndBridgesTraffic(t *testing.T)
 }
 
 func TestReadTunnelReadyRejectsOversizedLine(t *testing.T) {
-	ready := make(chan string, 1)
+	ready := make(chan tunnelPorts, 1)
 	failures := make(chan error, 1)
-	readTunnelReady(bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 2048)+"\n"), 1024), ready, failures)
+	readTunnelReady(bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 2048)+"\n"), 1024), ready, failures, false)
 	select {
 	case <-failures:
 	case port := <-ready:
@@ -1001,9 +1005,9 @@ func TestReadTunnelReadyRejectsOversizedLine(t *testing.T) {
 }
 
 func TestReadTunnelReadyMapsEarlyExitToFriendlyError(t *testing.T) {
-	ready := make(chan string, 1)
+	ready := make(chan tunnelPorts, 1)
 	failures := make(chan error, 1)
-	readTunnelReady(bufio.NewReader(strings.NewReader("")), ready, failures)
+	readTunnelReady(bufio.NewReader(strings.NewReader("")), ready, failures, false)
 	select {
 	case err := <-failures:
 		if err == nil || err.Error() == "EOF" || !strings.Contains(err.Error(), "exited before reporting readiness") {
@@ -1839,7 +1843,7 @@ INSERT INTO TunnelConfigs (Id, Name, Kind) VALUES ('b2a0a6b0-69c8-4f3e-a4cb-f339
 }
 
 func TestOpenVPNTunnelReadsOnlyBoundedPostReadyFailureStages(t *testing.T) {
-	ready, failures := make(chan string, 1), make(chan error, 1)
+	ready, failures := make(chan tunnelPorts, 1), make(chan error, 1)
 	input := "READY 12345\nDIAL_FAILURE dns\nDIAL_FAILURE dns\n" +
 		"DIAL_FAILURE dns private-name.test\n" +
 		strings.Repeat("x", 2048) + "DIAL_FAILURE address-family\n" +
@@ -1848,7 +1852,7 @@ func TestOpenVPNTunnelReadsOnlyBoundedPostReadyFailureStages(t *testing.T) {
 	readOpenVPNTunnel(bufio.NewReaderSize(strings.NewReader(input), 1024), ready, failures, func(stage string) {
 		stages = append(stages, stage)
 	})
-	if len(failures) != 0 || len(ready) != 1 || <-ready != "12345" {
+	if len(failures) != 0 || len(ready) != 1 || (<-ready).vpn != "12345" {
 		t.Fatal("could not read OpenVPN readiness")
 	}
 	if strings.Join(stages, ",") != "dns,connect,address-family" {
@@ -1859,5 +1863,20 @@ func TestOpenVPNTunnelReadsOnlyBoundedPostReadyFailureStages(t *testing.T) {
 	})
 	if len(failures) != 1 || len(ready) != 0 {
 		t.Fatal("invalid READY line accepted")
+	}
+}
+
+func TestBrowserSOCKSReadiness(t *testing.T) {
+	for _, line := range []string{"READY 1080 12345", "READY 1080 0", "READY 1080 65536", "READY 1080 01080", "READY 1080 host:123", "READY 1080 123 456"} {
+		for _, allow := range []bool{false, true} {
+			ready, failures := make(chan tunnelPorts, 1), make(chan error, 1)
+			ok := readTunnelReady(bufio.NewReader(strings.NewReader(line+"\n")), ready, failures, allow)
+			if want := allow && line == "READY 1080 12345"; ok != want {
+				t.Fatalf("allowBrowser=%v, readiness %q: accepted=%v", allow, line, ok)
+			}
+			if ok && <-ready != (tunnelPorts{"1080", "12345"}) {
+				t.Fatal("incorrect SOCKS ports")
+			}
+		}
 	}
 }

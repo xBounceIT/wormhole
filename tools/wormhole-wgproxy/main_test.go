@@ -9,9 +9,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/conn/bindtest"
+	"golang.zx2c4.com/wireguard/device"
 )
 
 func newMemoryBind() conn.Bind {
@@ -309,5 +312,62 @@ func TestReadConfigRejectsInvalidJSON(t *testing.T) {
 	_ = write.Close()
 	if _, err := readConfig(); err == nil {
 		t.Fatal("readConfig accepted invalid JSON")
+	}
+}
+
+type handshakeTestBind struct {
+	conn.Bind
+	attempted chan struct{}
+}
+
+func (b handshakeTestBind) Send(packets [][]byte, endpoint conn.Endpoint) error {
+	for _, packet := range packets {
+		if len(packet) == device.MessageInitiationSize {
+			select {
+			case b.attempted <- struct{}{}:
+			default:
+			}
+		}
+	}
+	return nil
+}
+
+func TestWireGuardBrowserRequiresAllowedIPsAndLivePeer(t *testing.T) {
+	for _, tc := range []struct {
+		prefixes []string
+		split    bool
+	}{{nil, false}, {[]string{"0.0.0.0/0", "::/0"}, false}, {[]string{"10.0.0.0/8"}, true}} {
+		cfg := config{BrowserSplitTunnel: true, InterfacePrivateKey: testKey(1), PeerPublicKey: testKey(33), InterfaceAddress: "10.0.0.2/32", PeerEndpoint: "127.0.0.1:51820", AllowedIps: tc.prefixes}
+		handshake := make(chan struct{}, 1)
+		d, stop, err := startWireGuardWithBind(context.Background(), cfg, func() conn.Bind { return handshakeTestBind{newMemoryBind(), handshake} })
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, ok := d.(sockstun.BrowserDialers)
+		if (ok && pair.Browser != nil) != tc.split {
+			stop()
+			t.Fatal("unexpected browser port")
+		}
+		if tc.split {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			if c, err := pair.Browser.DialContext(ctx, "tcp", "1.1.1.1:443"); err == nil {
+				c.Close()
+				stop()
+				t.Fatal("unauthenticated peer allowed external TCP")
+			}
+			select {
+			case <-handshake:
+			default:
+				t.Error("idle peer did not initiate a handshake for the browser")
+			}
+		}
+		stop()
+	}
+	now := time.Unix(10000, 0)
+	var stamp peerHandshake
+	sample := []byte("last_handshake_time_sec=9999\n")
+	if _, err := stamp.Write(sample); err != nil || !stamp.current(now) || stamp.current(now.Add(4*time.Minute)) || stamp.current(now.Add(-2*time.Second)) {
+		t.Fatal("wrong peer handshake lifetime")
 	}
 }

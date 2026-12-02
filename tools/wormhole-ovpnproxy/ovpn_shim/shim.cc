@@ -83,6 +83,9 @@
   #include <openvpn/tun/extern/fw.hpp>
   #include <openvpn/tun/client/tunbase.hpp>
   #include <openvpn/common/options.hpp>
+  #include <openvpn/addr/addrpair.hpp>
+  #include <openvpn/client/rgopt.hpp>
+  #include <openvpn/client/dns.hpp>
   #include <openvpn/buffer/buffer.hpp>
   #include <openvpn/frame/frame.hpp>
   #include <openvpn/io/io.hpp>
@@ -228,6 +231,56 @@ static PushedAddresses parse_pushed_addresses(const openvpn::OptionList& opt) {
     }
   }
   return out;
+}
+
+// Use the same address/mask and redirect parsers as OpenVPN3's TunProp.
+// An incomplete or unrepresentable policy grants no off-tunnel access.
+static std::string browser_route_policy(const openvpn::OptionList& opt, const PushedAddresses& pushed) {
+  std::string routes;
+  try {
+    const openvpn::RedirectGatewayFlags redirect(opt);
+    if (redirect.redirect_gateway_ipv4_enabled()) routes += "vpn 0.0.0.0/0\n";
+    if (redirect.redirect_gateway_ipv6_enabled()) routes += "vpn ::/0\n";
+    for (bool v6 : {false, true}) {
+      const auto* indices = opt.get_index_ptr(v6 ? "route-ipv6" : "route");
+      if (!indices) continue;
+      for (auto index : *indices) {
+        const auto& route = opt[index];
+        const auto pair = openvpn::IP::AddrMaskPair::from_string(
+            route.get(1, 256), v6 ? "" : route.get_optional(2, 256), "route");
+        if (!pair.is_canonical() || (pair.version() == openvpn::IP::Addr::V6) != v6) return {};
+        const auto gateway = route.get_optional(v6 ? 2 : 3, 256);
+        const bool direct = gateway == "net_gateway";
+        if (!direct && !gateway.empty() && gateway != "vpn_gateway" &&
+            gateway != (v6 ? pushed.v6_gateway : pushed.v4_gateway)) return {};
+        routes += direct ? "direct " : "vpn ";
+        routes += pair.addr.to_string() + "/" + std::to_string(pair.netmask.prefix_len()) + "\n";
+        if (routes.size() >= 65536) return {};
+      }
+    }
+    const openvpn::DnsOptionsParser dns(opt, true);
+    auto protect_domain = [&](const openvpn::DnsDomain& domain) {
+      const auto name = domain.to_string();
+      if (name.empty() || name.size() > 253 || name.find_first_of("\r\n") != std::string::npos)
+        return false;
+      routes += "domain " + name + "\n";
+      return routes.size() < 65536;
+    };
+    for (const auto& domain : dns.search_domains)
+      if (!protect_domain(domain)) return {};
+    for (const auto& server : dns.servers)
+      for (const auto& domain : server.second.domains)
+        if (!protect_domain(domain)) return {};
+    // Connected subnets and point-to-point peers can also have public addresses.
+    for (const auto& subnet : {pushed.v4_cidr, pushed.v6_cidr}) {
+      if (!subnet.empty()) routes += "protect " + subnet + "\n";
+    }
+    if (!pushed.v4_gateway.empty()) routes += "protect " + pushed.v4_gateway + "/32\n";
+    if (!pushed.v6_gateway.empty()) routes += "protect " + pushed.v6_gateway + "/128\n";
+  } catch (const std::exception&) {
+    return {};
+  }
+  return routes;
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +454,8 @@ class WormholeClient final : public OpenVPNClient {
     std::fflush(stderr);
 
     std::lock_guard<std::mutex> lk(state_m_);
+    if (connected_ && (ev.name == "RECONNECTING" || ev.name == "DISCONNECTED" || ev.fatal))
+      browser_routes_retired_ = true;
     if (ev.name == "DYNAMIC_CHALLENGE") {
       // The server wants an OpenVPN data-channel challenge/response (CRV1) — e.g. a
       // WatchGuard AuthPoint 2FA prompt presented at the OpenVPN auth layer, not the web
@@ -456,6 +511,36 @@ class WormholeClient final : public OpenVPNClient {
   std::string last_error() {
     std::lock_guard<std::mutex> lk(state_m_);
     return last_error_;
+  }
+
+  void install_browser_routes(std::string routes) {
+    std::lock_guard<std::mutex> lk(state_m_);
+    if (connected_) {
+      browser_routes_retired_ = true;
+      state_cv_.notify_all();
+    }
+    browser_routes_ = std::move(routes);
+  }
+
+  void retire_browser_routes() {
+    std::lock_guard<std::mutex> lk(state_m_);
+    if (connected_) browser_routes_retired_ = true;
+    state_cv_.notify_all();
+  }
+
+  int copy_browser_routes(char* buf, int len) {
+    std::lock_guard<std::mutex> lk(state_m_);
+    if (!connected_ || terminated_ || browser_routes_retired_ ||
+        browser_routes_.empty() || browser_routes_.size() >= static_cast<size_t>(len)) return 1;
+    std::memcpy(buf, browser_routes_.c_str(), browser_routes_.size() + 1);
+    return 0;
+  }
+
+  bool browser_routes_active(bool wait) {
+    std::unique_lock<std::mutex> lk(state_m_);
+    auto retired = [this] { return browser_routes_retired_ || terminated_ || stopped_.load(); };
+    if (wait) state_cv_.wait(lk, retired);
+    return connected_ && !retired();
   }
 
   // Dump every NON-ZERO OpenVPN3 stat/error counter to stderr (captured by the parent as
@@ -1252,6 +1337,8 @@ class WormholeClient final : public OpenVPNClient {
   std::condition_variable state_cv_;
   bool connected_ = false;
   bool terminated_ = false;
+  bool browser_routes_retired_ = false;
+  std::string browser_routes_;
   std::string last_error_;
   // Set when a connect ended in an OpenVPN dynamic challenge (CRV1); the cookie is the
   // opaque CRV1:flags:stateID:user:text token to feed back via set_challenge on retry.
@@ -1292,6 +1379,7 @@ void WormholeTunClient::tun_start(const openvpn::OptionList& opt,
   // push-reply). All session fields are stored under fields_m_ so the Go thread's
   // assigned_cidr()/pushed_dns() reads after wait_connected see them coherently.
   auto pushed = parse_pushed_addresses(opt);
+  owner_->install_browser_routes(browser_route_policy(opt, pushed));
   {
     std::lock_guard<std::mutex> lk(fields_m_);
     for (const auto& d : pushed.dns) {
@@ -1334,12 +1422,13 @@ void WormholeTunClient::tun_start(const openvpn::OptionList& opt,
 }
 
 void WormholeTunClient::stop() {
+  owner_->retire_browser_routes();
   stopping_.store(true, std::memory_order_release);
   wake_inbound_waiters();
 }
 
 void WormholeTunClient::set_disconnect() {
-  // No special teardown — the io_context shutdown drains pending posts.
+  owner_->retire_browser_routes();
 }
 
 bool WormholeTunClient::tun_send(openvpn::BufferAllocated& buf) {
@@ -1574,6 +1663,23 @@ int ovpn_get_dns(ovpn_client_t* c, char* out_buf, int out_len) {
 #else
   (void)c; (void)out_buf; (void)out_len;
   return 100;
+#endif
+}
+
+int ovpn_get_browser_routes(ovpn_client_t* c, char* buf, int len) {
+#if HAVE_OPENVPN3
+  if (!c || !buf || len <= 0) return 1;
+  return reinterpret_cast<ClientWrapper*>(c)->client->copy_browser_routes(buf, len);
+#else
+  return 100;
+#endif
+}
+
+int ovpn_browser_routes_active(ovpn_client_t* c, int wait) {
+#if HAVE_OPENVPN3
+  return c && reinterpret_cast<ClientWrapper*>(c)->client->browser_routes_active(wait != 0);
+#else
+  return 0;
 #endif
 }
 

@@ -41,12 +41,13 @@ type tunnelRuntime struct {
 }
 
 type tunnelProcess struct {
-	identity  string
-	stdin     io.WriteCloser
-	command   *exec.Cmd
-	socks     string
-	exited    chan struct{}
-	closeOnce sync.Once
+	identity     string
+	stdin        io.WriteCloser
+	command      *exec.Cmd
+	socks        string
+	browserSocks string
+	exited       chan struct{}
+	closeOnce    sync.Once
 }
 
 type tunnelConfigSnapshot struct {
@@ -780,7 +781,7 @@ func startSingleTunnelProcess(ctx context.Context, snapshot tunnelConfigSnapshot
 		return nil, errors.New("could not configure VPN tunnel")
 	}
 
-	ready := make(chan string, 1)
+	ready := make(chan tunnelPorts, 1)
 	readErr := make(chan error, 1)
 	if snapshot.kind == 8 {
 		go readSSHJumpReady(ctx, bufio.NewReaderSize(stdout, 8192), stdin, ready, readErr)
@@ -789,10 +790,10 @@ func startSingleTunnelProcess(ctx context.Context, snapshot tunnelConfigSnapshot
 			logInfo("VPN SOCKS dial failed (provider=%s, stage=%s)", tunnelName(snapshot.kind), stage)
 		})
 	} else {
-		go readTunnelReady(bufio.NewReaderSize(stdout, 1024), ready, readErr)
+		go readTunnelReady(bufio.NewReaderSize(stdout, 1024), ready, readErr, sidecarHasBrowserRoutes(executable))
 	}
 	select {
-	case port := <-ready:
+	case ports := <-ready:
 		if snapshot.kind == 8 {
 			identity, err := sshJumpIdentity(snapshot.databasePath, snapshot.id, nil)
 			if err != nil || identity != snapshot.identity {
@@ -800,7 +801,10 @@ func startSingleTunnelProcess(ctx context.Context, snapshot tunnelConfigSnapshot
 				return nil, errors.New("SSH tunnel changed while authentication was in progress")
 			}
 		}
-		process.socks = net.JoinHostPort("127.0.0.1", port)
+		process.socks = net.JoinHostPort("127.0.0.1", ports.vpn)
+		if sidecarHasBrowserRoutes(executable) && ports.browser != "" {
+			process.browserSocks = net.JoinHostPort("127.0.0.1", ports.browser)
+		}
 		if upstream != nil {
 			keepUpstream = true
 			go func() { <-process.exited; upstream.close() }()
@@ -989,7 +993,9 @@ func prepareTunnelAuthentication(
 	return prepareFortinetAuthentication(ctx, raw)
 }
 
-func readTunnelReady(reader *bufio.Reader, ready chan<- string, failures chan<- error) bool {
+type tunnelPorts struct{ vpn, browser string }
+
+func readTunnelReady(reader *bufio.Reader, ready chan<- tunnelPorts, failures chan<- error, allowBrowser bool) bool {
 	lineBytes, err := reader.ReadSlice('\n')
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -1001,21 +1007,32 @@ func readTunnelReady(reader *bufio.Reader, ready chan<- string, failures chan<- 
 	}
 	line := string(lineBytes)
 	parts := strings.Fields(line)
-	if len(parts) != 2 || parts[0] != "READY" {
+	if (len(parts) != 2 && !(allowBrowser && len(parts) == 3)) || parts[0] != "READY" {
 		failures <- errors.New("VPN sidecar returned an invalid readiness response")
 		return false
 	}
-	port, err := strconv.Atoi(parts[1])
-	if err != nil || port < 1 || port > 65535 {
-		failures <- errors.New("VPN sidecar returned an invalid readiness response")
-		return false
+	for i := 1; i < len(parts); i++ {
+		port, err := strconv.Atoi(parts[i])
+		if err != nil || port < 1 || port > 65535 {
+			failures <- errors.New("VPN sidecar returned an invalid readiness response")
+			return false
+		}
+		parts[i] = strconv.Itoa(port)
 	}
-	ready <- strconv.Itoa(port)
+	ports := tunnelPorts{vpn: parts[1]}
+	if len(parts) == 3 {
+		if parts[1] == parts[2] {
+			failures <- errors.New("VPN sidecar returned duplicate SOCKS ports")
+			return false
+		}
+		ports.browser = parts[2]
+	}
+	ready <- ports
 	return true
 }
 
-func readOpenVPNTunnel(reader *bufio.Reader, ready chan<- string, failures chan<- error, emit func(string)) {
-	if !readTunnelReady(reader, ready, failures) {
+func readOpenVPNTunnel(reader *bufio.Reader, ready chan<- tunnelPorts, failures chan<- error, emit func(string)) {
+	if !readTunnelReady(reader, ready, failures, true) {
 		return
 	}
 	// Bound both parser memory and the number of log writes per failure stage.
@@ -1065,11 +1082,15 @@ func (runtime *tunnelRuntime) close() {
 	})
 }
 
-func (runtime *tunnelRuntime) socksEndpoint() string {
+func (runtime *tunnelRuntime) socksEndpoint(browserRoute bool) string {
 	if runtime == nil || runtime.entry == nil || runtime.entry.process == nil {
 		return ""
 	}
-	return runtime.entry.process.socks
+	process := runtime.entry.process
+	if browserRoute && process.browserSocks != "" {
+		return process.browserSocks
+	}
+	return process.socks
 }
 
 func (runtime *tunnelRuntime) exited() <-chan struct{} {
@@ -1198,6 +1219,7 @@ func tunnelSidecarCommand(kind int64, raw json.RawMessage) (string, []byte, erro
 	switch kind {
 	case 0:
 		payload, err := encode(map[string]any{
+			"browser_split_tunnel":   true,
 			"interface_private_key":  stringValue("InterfacePrivateKey"),
 			"interface_address":      stringValue("InterfaceAddress"),
 			"mtu":                    optionalJSONNumber(settings, "Mtu"),
@@ -1210,14 +1232,15 @@ func tunnelSidecarCommand(kind int64, raw json.RawMessage) (string, []byte, erro
 		})
 		return "wormhole-wgproxy", payload, err
 	case 1:
-		payload, err := encode(openVPNConfig(stringValue("ProfileOvpn"), stringValue("Username"), stringValue("Password")))
+		config := openVPNConfig(stringValue("ProfileOvpn"), stringValue("Username"), stringValue("Password"))
+		payload, err := encode(config)
 		return "wormhole-ovpnproxy", payload, err
 	case 9:
 		if fortinetUserAuth(settings) == 3 && (stringValue("SamlUid") == "" || stringValue("SamlToken") == "") {
 			return "", nil, errors.New("Fortinet IPsec requires SAML authentication")
 		}
 		config := map[string]any{
-			"host": stringValue("Host"), "port": numberValue("Port", 500),
+			"host": stringValue("Host"), "port": numberValue("Port", 500), "browser_split_tunnel": true,
 			"pre_shared_key": stringValue("PreSharedKey"), "local_id": stringValue("LocalId"), "remote_id": stringValue("RemoteId"),
 			"options": fortinetIPsecPublicOptions(settings),
 		}
@@ -1250,6 +1273,7 @@ func tunnelSidecarCommand(kind int64, raw json.RawMessage) (string, []byte, erro
 			"realm":                    valueUnless(useSSO, optionalJSONString(settings, "Realm")),
 			"totp_secret":              valueUnless(useSSO, optionalJSONString(settings, "TotpSecret")),
 			"saml_auth_id":             valueUnless(!useSSO, optionalJSONString(settings, "SamlAuthId")),
+			"browser_split_tunnel":     true,
 			"svpn_cookie":              valueUnless(!useSSO, optionalJSONString(settings, "SvpnCookie")),
 			"trust_server_certificate": tunnelSettingBool(settings, "TrustServerCertificate"),
 			"server_cert_sha256_pin":   optionalJSONString(settings, "ServerCertSha256Pin"),
@@ -1311,6 +1335,7 @@ func tunnelSidecarCommand(kind int64, raw json.RawMessage) (string, []byte, erro
 			"port":                     numberValue("Port", 443),
 			"username":                 stringValue("Username"),
 			"password":                 stringValue("Password"),
+			"browser_split_tunnel":     true,
 			"group":                    optionalJSONString(settings, "Group"),
 			"secondary_password":       optionalJSONString(settings, "SecondaryPassword"),
 			"totp_secret":              optionalJSONString(settings, "TotpSecret"),
@@ -1320,6 +1345,7 @@ func tunnelSidecarCommand(kind int64, raw json.RawMessage) (string, []byte, erro
 		return "wormhole-ciscoproxy", payload, err
 	case 7:
 		payload, err := encode(map[string]any{
+			"browser_split_tunnel":   true,
 			"vpn_protocol":           "forcepoint-ssl",
 			"host":                   stringValue("Host"),
 			"port":                   numberValue("Port", 443),
@@ -1341,8 +1367,16 @@ func valueUnless(condition bool, value any) any {
 	return value
 }
 
+func sidecarHasBrowserRoutes(name string) bool {
+	switch name {
+	case "wormhole-ovpnproxy", "wormhole-wgproxy", "wormhole-ciscoproxy", "wormhole-fortiproxy", "wormhole-fortiipsecproxy":
+		return true
+	}
+	return false
+}
+
 func openVPNConfig(profile, username, password string) map[string]any {
-	return map[string]any{"profile_ovpn": profile, "username": username, "password": password, "dial_failure_events": true}
+	return map[string]any{"profile_ovpn": profile, "username": username, "password": password, "dial_failure_events": true, "browser_split_tunnel": true}
 }
 
 func optionalJSONString(settings map[string]json.RawMessage, key string) any {

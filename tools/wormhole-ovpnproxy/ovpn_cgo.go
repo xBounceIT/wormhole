@@ -242,13 +242,13 @@ func connectWithChallenge(cfg config) (*C.ovpn_client_t, netip.Prefix, error) {
 // wireguard-go netstack. The cleanup function tears down both — pump goroutines first,
 // then the C++ session, then the netstack, then the C++ client object — so no thread
 // outlives the objects it dereferences.
-func startOpenVpn(ctx context.Context, cfg config) (sockstun.Dialer, func(), error) {
+func startOpenVpn(ctx context.Context, disconnected context.CancelFunc, cfg config) (vpnDialers, func(), error) {
 	// Connect, transparently answering one OpenVPN-layer dynamic challenge with
 	// cfg.ChallengeResponse if the server issues one (see connectWithChallenge). On success we
 	// own a CONNECTED client and its assigned interface prefix.
 	client, pfx, err := connectWithChallenge(cfg)
 	if err != nil {
-		return nil, nil, err
+		return vpnDialers{}, nil, err
 	}
 	cleanupClient := func() { C.ovpn_free(client) }
 
@@ -273,7 +273,7 @@ func startOpenVpn(ctx context.Context, cfg config) (sockstun.Dialer, func(), err
 	if err != nil {
 		C.ovpn_stop(client)
 		cleanupClient()
-		return nil, nil, fmt.Errorf("netstack CreateNetTUN: %w", err)
+		return vpnDialers{}, nil, fmt.Errorf("netstack CreateNetTUN: %w", err)
 	}
 
 	// 5. Two-way packet pumps. Inbound: shim → tunDev.Write (server-to-client IP packets
@@ -293,10 +293,12 @@ func startOpenVpn(ctx context.Context, cfg config) (sockstun.Dialer, func(), err
 	outboundDone := make(chan struct{})
 	go func() {
 		defer close(inboundDone)
+		defer disconnected()
 		pumpInbound(pumpCtx, client, tunDev, counters, packetDiag)
 	}()
 	go func() {
 		defer close(outboundDone)
+		defer disconnected()
 		pumpOutbound(pumpCtx, client, tunDev, counters, packetDiag)
 	}()
 
@@ -312,9 +314,13 @@ func startOpenVpn(ctx context.Context, cfg config) (sockstun.Dialer, func(), err
 	//      pumpOutbound's blocking dev.Read with ErrClosed.
 	//   5. <-outboundDone — pumpOutbound has fully exited, no more *client deref.
 	//   6. cleanupClient (ovpn_free) — safe because both pumps are gone.
+	var routesDone chan struct{}
 	cleanup := func() {
 		pumpCancel()
 		C.ovpn_stop(client)
+		if routesDone != nil {
+			<-routesDone
+		}
 		<-inboundDone
 		_ = tunDev.Close()
 		<-outboundDone
@@ -325,12 +331,32 @@ func startOpenVpn(ctx context.Context, cfg config) (sockstun.Dialer, func(), err
 	if len(dnsAddrs) > 0 {
 		resolver.primary = tnet.LookupContextHost
 	}
-	return tnetDialer{
+	vpn := tnetDialer{
 		dialer:   tunnelDialer{tunnel: tnet, resolver: resolver},
 		counters: counters,
 		client:   client,
 		diag:     packetDiag,
-	}, cleanup, nil
+	}
+	dialers := vpnDialers{vpn: vpn}
+	if cfg.BrowserSplitTunnel {
+		buf := make([]byte, 65536)
+		ptr := (*C.char)(unsafe.Pointer(&buf[0]))
+		if C.ovpn_get_browser_routes(client, ptr, C.int(len(buf))) == 0 {
+			browser := vpn
+			browser.dialer.browserRoutes = sockstun.ParseBrowserRoutes(C.GoString(ptr), dnsAddrs)
+			if browser.dialer.browserRoutes != nil {
+				browser.dialer.direct = &net.Dialer{}
+				dialers.browser = browser
+				routesDone = make(chan struct{})
+				go func() {
+					defer close(routesDone)
+					C.ovpn_browser_routes_active(client, 1)
+					disconnected()
+				}()
+			}
+		}
+	}
+	return dialers, cleanup, nil
 }
 
 // pushedDNS pulls the server-pushed DNS resolver list out of the shim and parses it
@@ -449,7 +475,7 @@ func pumpOutbound(ctx context.Context, client *C.ovpn_client_t, dev tun.Device, 
 // tnetDialer wraps netstack.Net so it satisfies sockstun.Dialer.
 //
 // Hostnames use pushed DNS first, with an optional public DNS fallback transported
-// by the same netstack. Neither path uses the OS resolver or direct connections.
+// by the same netstack. Only the browser dialer can select OS TCP after DNS.
 //
 // Dial only addresses of the installed family to avoid waiting for an unroutable
 // IPv6 candidate on an IPv4-only tunnel (and vice versa).
@@ -461,6 +487,9 @@ type tnetDialer struct {
 }
 
 func (d tnetDialer) DialContext(ctx context.Context, network, address string) (conn net.Conn, err error) {
+	if d.dialer.browserRoutes != nil && C.ovpn_browser_routes_active(d.client, 0) == 0 {
+		return nil, errors.New("browser VPN route expired")
+	}
 	start := time.Now()
 	before := d.snapshotCounters()
 	shimBefore := d.snapshotShimStats()

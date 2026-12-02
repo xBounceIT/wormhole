@@ -79,14 +79,14 @@ func readExactly(t *testing.T, connection net.Conn, size int) []byte {
 	return buffer
 }
 
-func runFailedRequest(t *testing.T, request []byte, dial Dialer) []byte {
+func runFailedRequest(t *testing.T, ctx context.Context, request []byte, dial Dialer) []byte {
 	t.Helper()
 	client, server := net.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer server.Close()
-		handle(context.Background(), server, dial, &recordingLogger{})
+		handle(ctx, server, dial, &recordingLogger{})
 	}()
 
 	if _, err := client.Write([]byte{0x05, 0x01, 0x00}); err != nil {
@@ -127,11 +127,11 @@ func TestHandleRejectsUnsupportedNegotiation(t *testing.T) {
 }
 
 func TestHandleRejectsUnsupportedCommandAndAddressType(t *testing.T) {
-	reply := runFailedRequest(t, []byte{0x05, 0x02, 0x00, 0x01}, &dialResult{})
+	reply := runFailedRequest(t, context.Background(), []byte{0x05, 0x02, 0x00, 0x01}, &dialResult{})
 	if len(reply) != 10 || reply[1] != 0x07 {
 		t.Fatalf("command rejection = %v", reply)
 	}
-	reply = runFailedRequest(t, []byte{0x05, 0x01, 0x00, 0x09}, &dialResult{})
+	reply = runFailedRequest(t, context.Background(), []byte{0x05, 0x01, 0x00, 0x09}, &dialResult{})
 	if len(reply) != 10 || reply[1] != 0x08 {
 		t.Fatalf("address rejection = %v", reply)
 	}
@@ -145,12 +145,13 @@ func TestHandleParsesTargetsAndReportsDialFailure(t *testing.T) {
 	}{
 		{name: "IPv4", request: []byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xbb}, want: "tcp 127.0.0.1:443"},
 		{name: "domain", request: append([]byte{0x05, 0x01, 0x00, 0x03, 11}, append([]byte("example.com"), 0x00, 0x50)...), want: "tcp example.com:80"},
+		{name: "mapped IPv6 on strict endpoint", request: append([]byte{0x05, 0x01, 0x00, 0x04}, append(net.ParseIP("::ffff:1.2.3.4").To16(), 0, 80)...), want: "tcp 1.2.3.4:80"},
 		{name: "IPv6", request: append([]byte{0x05, 0x01, 0x00, 0x04}, append(net.ParseIP("::1").To16(), 0x20, 0xfb)...), want: "tcp [::1]:8443"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dial := &dialResult{err: errors.New("unreachable\r\nreason")}
-			reply := runFailedRequest(t, test.request, dial)
+			reply := runFailedRequest(t, context.Background(), test.request, dial)
 			if dial.address != test.want || dial.dialID == 0 {
 				t.Fatalf("dial = %q id=%d, want %q", dial.address, dial.dialID, test.want)
 			}
@@ -158,6 +159,15 @@ func TestHandleParsesTargetsAndReportsDialFailure(t *testing.T) {
 				t.Fatalf("failure reply = %v", reply)
 			}
 		})
+	}
+}
+
+func TestBrowserSOCKSPreservesMappedFamilyForPolicy(t *testing.T) {
+	request := append([]byte{5, 1, 0, 4}, net.ParseIP("::ffff:1.2.3.4").To16()...)
+	dial := &dialResult{err: errors.New("offline")}
+	runFailedRequest(t, context.WithValue(context.Background(), browserEndpointKey{}, true), append(request, 0, 80), dial)
+	if dial.address != "tcp [::ffff:1.2.3.4]:80" {
+		t.Fatal(dial.address)
 	}
 }
 
@@ -275,4 +285,36 @@ func TestOSDialerConnectsToLocalListener(t *testing.T) {
 		t.Fatal("listener did not accept the connection")
 	}
 	_ = peer.Close()
+}
+
+func TestShutdownClosesPartialHandshakeAndHalfClosedStream(t *testing.T) {
+	for _, established := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		client, server := net.Pipe()
+		upstream, peer := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			handle(ctx, server, &dialResult{connection: upstream}, &recordingLogger{})
+		}()
+		if established {
+			client.Write([]byte{5, 1, 0})
+			readExactly(t, client, 2)
+			client.Write([]byte{5, 1, 0, 1, 10, 0, 0, 1, 0, 80})
+			readExactly(t, client, 10)
+			peer.Close()
+		} else {
+			client.Write([]byte{5})
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Errorf("shutdown stalled (established=%v)", established)
+		}
+		client.Close()
+		server.Close()
+		peer.Close()
+		upstream.Close()
+	}
 }
