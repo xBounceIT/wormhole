@@ -15,7 +15,7 @@ const (
 	sshTerminalHistoryRebaseLines = sshTerminalMaxScrollbackLines + 512
 )
 
-var errTerminalEmulatorPanic = errors.New("terminal emulator rejected remote output")
+var errTerminalEmulator = errors.New("terminal emulator rejected remote output")
 
 // sshTerminalCell is the renderer-neutral representation of one terminal cell.
 // The ANSI parser and all cursor/screen state live in Go; the renderer only paints
@@ -170,6 +170,10 @@ func (terminal *sshTerminalEmulator) write(data []byte) (*sshTerminalFrame, bool
 	if len(data) == 0 {
 		return nil, false, nil
 	}
+	if terminal == nil || terminal.vt == nil || terminal.state == nil ||
+		(terminal.historyVT != nil && terminal.historyState == nil) {
+		return nil, false, errTerminalEmulator
+	}
 
 	terminal.pending = append(terminal.pending, data...)
 	complete := completeUTF8Prefix(terminal.pending)
@@ -248,7 +252,7 @@ func writeTerminalSafely(
 		}
 		frame = nil
 		changed = false
-		err = errTerminalEmulatorPanic
+		err = errTerminalEmulator
 	}()
 	return terminal.write(data)
 }

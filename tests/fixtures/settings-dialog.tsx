@@ -670,7 +670,12 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     });
     const { slides, version } = latestRelease;
 
-    for (const currentVersion of [version.replace(/0$/, '1'), `${version}-preview.1`, '0.0.0']) {
+    for (const currentVersion of [
+      version.replace(/0$/, '1'),
+      `${version}-preview.1`,
+      '2.5.0',
+      '0.0.0',
+    ]) {
       let checked = false;
       await mountApp({
         currentVersion,
@@ -689,7 +694,8 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     assert.equal(claims, 1, 'StrictMode must send one claim');
     assert.equal(overlayState(), 'true', 'Native session surfaces must stay below the dialog');
     assert.equal(title(), slides[0].title);
-    assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
+    if (slides.length === 1) assert.equal(button('Back'), undefined);
+    else assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
     const bounds = carousel()!.getBoundingClientRect();
     assert.ok(bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0);
 

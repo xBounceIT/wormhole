@@ -90,7 +90,7 @@ test('shared connection fields show Browser and Home page in create, edit and Qu
     .join('\n');
   const protocolLabel = source.slice(
     source.indexOf('function protocolLabel('),
-    source.indexOf('function ProtocolIcon('),
+    source.indexOf('function collectFolders('),
   );
   const transformed = await transformWithOxc(
     `
@@ -105,6 +105,7 @@ test('shared connection fields show Browser and Home page in create, edit and Qu
     function Harness({ mode, initial }) {
       const connectionEditorMode = mode;
       const [, setConnectionAuthenticationOverride] = useState(null);
+      const nativeSavedConnection = false;
       const [newConnectionForm, setNewConnectionForm] = useState({ protocol: 'ssh', host: '', port: '22', credential: 'existing', ...initial });
       state = newConnectionForm;
       return <div key={${tabsKey}}>${source.slice(start, end)}</div>;

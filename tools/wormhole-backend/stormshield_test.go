@@ -490,7 +490,7 @@ func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
 					defer process.close()
 				}
 				if prompts != before+1 {
-					t.Fatalf("start must still ask for one fresh OTP; prompts delta = %d", prompts-before)
+					t.Fatalf("start must still ask for one fresh OTP; prompts delta = %d; start error: %v", prompts-before, err)
 				}
 				if cold {
 					if err == nil || !strings.Contains(err.Error(), "connect again with a new one-time code") {

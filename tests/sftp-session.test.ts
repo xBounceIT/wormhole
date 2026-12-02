@@ -43,7 +43,7 @@ import { ConnectionLoading, ConnectionTransition } from '@/components/Connection
 import { Button } from '@/components/ui/button';
 import { requiresSshCertificateReplacement } from '@/runtime-credential-errors';
 import { isFileBrowserProtocol } from '@/file-protocol';
-${app.slice(app.indexOf('function protocolLabel('), app.indexOf('function ProtocolIcon('))}
+${app.slice(app.indexOf('function protocolLabel('), app.indexOf('function collectFolders('))}
 const SshCertificateEditorContext = createContext(null);
 ${connectionState}
 export ${sessionSurface}`;
@@ -134,7 +134,7 @@ app.whenReady().then(async () => {
     await window.webContents.debugger.sendCommand('Profiler.stopPreciseCoverage');
     const script = coverage.result.find(item => item.url === 'wormhole-sftp-session.js');
     assert.ok(script);
-    for (const name of ['IconButton', 'SftpBrowserSurface', 'SftpDirectoryTree', 'DirectoryTreeContent', 'SearchField', 'SftpColumnHeader', 'SftpSectionHeader', 'SftpEditorSettings', 'SftpEditedFiles', 'EditedFileList', 'SftpRecoveryNotice']) {
+    for (const name of ['IconButton', 'SftpBrowserSurface', 'SftpDirectoryTree', 'DirectoryTreeContent', 'SearchField', 'SftpColumnHeader', 'SftpSectionHeader', 'SftpEditorSettings', 'SftpEditedFiles', 'EditedFileList', 'SftpRecoveryNotice', 'VaultSftpRecovery']) {
       const fn = script.functions.find(item => item.functionName === name);
       assert.ok(fn, 'Missing ' + name);
       const ranges = script.functions.flatMap(item => item.ranges).filter(range => range.startOffset >= fn.ranges[0].startOffset && range.endOffset <= fn.ranges[0].endOffset);

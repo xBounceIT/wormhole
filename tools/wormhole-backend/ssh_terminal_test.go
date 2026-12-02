@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,6 +9,57 @@ import (
 
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vt10x"
 )
+
+type panickingTerminalReply struct{}
+
+func (panickingTerminalReply) Write([]byte) (int, error) { panic("test reply writer failed") }
+
+func TestSSHTerminalUnavailableStateReturnsAnError(t *testing.T) {
+	valid, err := newSSHTerminalEmulator(12, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, terminal := range []*sshTerminalEmulator{
+		nil,
+		{state: valid.state},
+		{vt: valid.vt},
+		{vt: valid.vt, state: valid.state, historyVT: valid.historyVT},
+	} {
+		if _, changed, err := terminal.write([]byte("text")); changed || err != errTerminalEmulator {
+			t.Fatalf("unavailable terminal returned changed=%v, err=%v", changed, err)
+		}
+	}
+}
+
+func TestSSHTerminalStatusQueriesKeepScreenAndRecoverWriterFailure(t *testing.T) {
+	terminal, err := newSSHTerminalEmulator(12, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := terminal.write([]byte("ok\x1b[5n\x1b[6n")); err != nil {
+		t.Fatal(err)
+	}
+	if cells := terminal.snapshot().Cells; cells[0].Character != "o" || cells[1].Character != "k" {
+		t.Fatal("status query altered the displayed text")
+	}
+	var reply bytes.Buffer
+	terminal.vt, err = vt10x.New(terminal.state, nil, &reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = terminal.write([]byte("\x1b[5n")); err != nil || reply.String() != "\x1b[0n" {
+		t.Fatalf("status reply %q, err %v", reply.String(), err)
+	}
+	terminal.vt, err = vt10x.New(terminal.state, nil, panickingTerminalReply{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := terminal
+	frame, changed, recovered, err := writeTerminalResilient(&terminal, []byte("\x1b[5n"))
+	if err != nil || !changed || !recovered || frame == nil || !frame.Full || terminal == original {
+		t.Fatal("failed reply writer did not reset the terminal")
+	}
+}
 
 func TestSSHTerminalEmulatorParsesANSIIntoCells(t *testing.T) {
 	emulator, err := newSSHTerminalEmulator(12, 3)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+
+	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vault"
 )
 
 // Browser credentials belong to a single connection attempt.
@@ -25,6 +27,10 @@ func fortinetSSLEditorSettings(raw json.RawMessage) (json.RawMessage, error) {
 	clearFortinetSSLCredentials(settings)
 	delete(settings, "UseSamlCallback")
 	return json.Marshal(settings)
+}
+
+func fortinetSAMLRealm(settings map[string]json.RawMessage) string {
+	return strings.TrimSpace(tunnelSettingString(settings, "Realm"))
 }
 
 // Every Fortinet SAML login uses the native isolated authentication window.
@@ -57,7 +63,7 @@ func prepareFortinetAuthentication(ctx context.Context, raw json.RawMessage) (js
 		Completion: "cookie", CookieName: "SVPNCOOKIE", RequireHTTPOnly: true,
 		IgnoreCertificateErrors: tunnelSettingBool(settings, "TrustServerCertificate"),
 	}
-	realm := strings.TrimSpace(tunnelSettingString(settings, "Realm"))
+	realm := fortinetSAMLRealm(settings)
 	useCallback := realm == ""
 	if useCallback {
 		start.RawQuery = "redirect=1"
@@ -81,9 +87,7 @@ func prepareFortinetAuthentication(ctx context.Context, raw json.RawMessage) (js
 	delete(settings, "UseSamlCallback")
 	clearFortinetSSLCredentials(settings)
 	if useCallback {
-		if len(value) == 0 || len(value) > 4096 || strings.IndexFunc(value, func(r rune) bool {
-			return r <= ' ' || r > '~'
-		}) >= 0 {
+		if !vault.ValidFortinetAuthID([]byte(value)) {
 			return nil, errors.New("Fortinet SAML returned an invalid authentication ID")
 		}
 		settings["SamlAuthId"], _ = json.Marshal(value)

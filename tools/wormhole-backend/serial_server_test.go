@@ -615,7 +615,7 @@ func TestSerialNativeSessionLifecyclePublishesFrames(t *testing.T) {
 	native.server = server
 	server.sessions[native.id] = native
 	native.publishTerminalData([]byte("hello\r\n"))
-	native.publishTerminalFrame(native.terminal.snapshot())
+	native.snapshot()
 	native.start()
 	deadline := time.Now().Add(time.Second)
 	for !native.isClosed() && time.Now().Before(deadline) {
@@ -629,7 +629,7 @@ func TestSerialNativeSessionLifecyclePublishesFrames(t *testing.T) {
 	}
 }
 
-func TestSerialNativeSessionRecoversTerminalEmulatorPanicWithoutClosingConnection(t *testing.T) {
+func TestSerialNativeSessionRecoversUnavailableTerminalWithoutClosingConnection(t *testing.T) {
 	var output synchronizedBuffer
 	server := &serialServer{
 		output:   &serialEventWriter{encoder: json.NewEncoder(&output)},
@@ -647,13 +647,13 @@ func TestSerialNativeSessionRecoversTerminalEmulatorPanicWithoutClosingConnectio
 	native.publishTerminalData([]byte("next frame"))
 
 	if native.isClosed() {
-		t.Fatal("terminal emulator panic closed the serial connection")
+		t.Fatal("terminal recovery closed the serial connection")
 	}
 	if server.sessions[native.id] != native {
-		t.Fatal("terminal emulator panic removed the active serial session")
+		t.Fatal("terminal recovery removed the active serial session")
 	}
 	if native.terminal == brokenTerminal || native.terminal.vt == nil {
-		t.Fatal("terminal emulator panic did not install a healthy replacement")
+		t.Fatal("terminal recovery did not install a healthy replacement")
 	}
 	if !native.terminalRecoveryLogged {
 		t.Fatal("terminal emulator recovery was not recorded")

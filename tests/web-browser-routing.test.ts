@@ -10,6 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Script } from 'node:vm';
+import { build } from 'vite';
 
 const require = createRequire(import.meta.url);
 
@@ -59,11 +60,46 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
     const tlsPort = Number(new URL(address).port);
     assert.ok(tlsPort > 0 && tlsPort <= 65535);
     const harnessPath = join(directory, 'routing.cjs');
+    const vaultModule = join(directory, 'vault-web.cjs');
+    const vaultEntry = join(directory, 'vault-entry.ts');
+    writeFileSync(
+      vaultEntry,
+      [
+        'export { VaultWebConnections, parseVaultWebRequest } from ' +
+          JSON.stringify(resolve('electron/vault-web-connections.ts')) +
+          ';',
+        'export { VaultWebIpc } from ' + JSON.stringify(resolve('electron/vault-web-ipc.ts')) + ';',
+        'export { vaultID } from ' + JSON.stringify(resolve('electron/vault-contract.ts')) + ';',
+        'export { webPlan, webRequest } from ' +
+          JSON.stringify(resolve('tests/fixtures/vault-web.ts')) +
+          ';',
+      ].join('\n'),
+    );
+    const output = await build({
+      configFile: false,
+      logLevel: 'silent',
+      build: {
+        ssr: true,
+        write: false,
+        minify: false,
+        rolldownOptions: {
+          input: vaultEntry,
+          output: { format: 'cjs' },
+          external: ['node:crypto'],
+        },
+      },
+    });
+    const chunks = (Array.isArray(output) ? output : [output])
+      .flatMap((o) => o.output)
+      .filter((o) => o.type === 'chunk');
+    assert.equal(chunks.length, 1);
+    writeFileSync(vaultModule, chunks[0].code);
     writeFileSync(
       harnessPath,
       `
       const assert = require('node:assert/strict');
       const { randomUUID } = require('node:crypto');
+      const { VaultWebConnections, parseVaultWebRequest, VaultWebIpc, vaultID, webPlan, webRequest } = require(${JSON.stringify(vaultModule)});
       const net = require('node:net');
       const http = require('node:http');
       const dgram = require('node:dgram');
@@ -89,6 +125,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       } };
 
       const authLockRequested = false;
+      const tunnelClosedMessage = 'The VPN connection stopped.';
       const validateWebTarget = value => value;
       const describeWebNavigationError = () => 'Navigation failed';
       const describeWebLoadFailure = () => 'Page unavailable';
@@ -287,7 +324,9 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             const tlsBrowser = manager.surfaces.get(sessionId);
             const contents = tlsBrowser.view.webContents;
             if (ignoreCertErrors) {
-              await waitFor(() => contents.getTitle() === 'HTTPS appliance', 'Opted-in TLS navigation');
+              // The title arrives before did-finish-load. Let the first navigation finish
+              // before observing the native failure for the other origin.
+              await waitFor(() => contents.getTitle() === 'HTTPS appliance' && !contents.isLoading(), 'Opted-in TLS navigation');
               await waitFor(() => contents.executeJavaScript("document.getElementById('brand')?.complete"), 'HTTPS image completion');
               assert.equal(await contents.executeJavaScript("document.getElementById('brand')?.naturalWidth"), 16, 'same-origin HTTPS image rendered');
               try {
@@ -304,7 +343,14 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
                 'Console WebSocket upgrade',
               );
               assert.equal(tlsBrowser.view.webContents.getTitle(), 'Console connected');
-              await assert.rejects(contents.loadURL('https://appliance.test/'), { code: /^ERR_CERT_/ });
+              await waitFor(() => !tlsBrowser.view.webContents.isLoading(), 'Console navigation finished');
+              const otherOrigin = 'https://appliance.test/';
+              let rejectedOrigin = false;
+              contents.on('did-fail-load', (_event, _code, description, url, mainFrame) => {
+                if (mainFrame && url === otherOrigin && description.startsWith('ERR_CERT_')) rejectedOrigin = true;
+              });
+              await assert.rejects(contents.loadURL(otherOrigin), { code: /^ERR_CERT_/ });
+              await waitFor(() => rejectedOrigin, 'Other TLS origin rejected');
             } else {
               await waitFor(() => tlsBrowser.tabs.snapshot('vpn').tabs[0].error, 'Strict TLS rejection');
             }
@@ -406,9 +452,11 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.deepEqual(svgPixels, { decoded: true, pixel: [255, 255, 255, 255] }, 'A third-party SVG must load and render through the browser VPN route');
           assert.ok(proxied.includes('assets.example.com'), 'External button images must use the same VPN route as the page');
           const outgoingFailures = httpFailures().length;
-          const badImage = 'http://assets.example.com:' + targetPort + '/http-status/500/fixture-secret?token=fixture-secret';
-          assert.equal(await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => resolve(true); image.onerror = () => resolve(false); image.src = ' + JSON.stringify(badImage) + '; })'), false);
-          await waitFor(() => httpFailures().length > outgoingFailures, 'Failed VPN image diagnostic');
+          const badResponse = 'http://assets.example.com:' + targetPort + '/http-status/500/fixture-secret?token=fixture-secret';
+          // Read the full response: Chromium can cancel a non-image body before
+          // an img element reaches onCompleted, which is not an HTTP observer failure.
+          assert.equal(await first.executeJavaScript('fetch(' + JSON.stringify(badResponse) + ').then(async response => { await response.text(); return response.status; })'), 500);
+          await waitFor(() => httpFailures().length > outgoingFailures, 'Failed VPN HTTP diagnostic');
           assert.deepEqual(httpFailures().slice(outgoingFailures), [
             { status: 500, method: 'GET', origin: 'http://assets.example.com:' + targetPort, resource: 'subresource' },
           ]);
@@ -438,18 +486,22 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             first.startPainting();
             first.invalidate();
           });
-          // A paint notification can precede the offscreen surface becoming capturable.
+          const greenPagePixel = color => Math.abs(color[0] - 40) < 5 && Math.abs(color[1] - 160) < 5 && Math.abs(color[2] - 80) < 5;
+          const previewPixel = (data, mount = false) => owner.webContents.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => { if (' + mount + ') document.body.append(image); const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const ctx = canvas.getContext("2d"); ctx.drawImage(image, 0, 0); resolve(Array.from(ctx.getImageData(400, 400, 1, 1).data)); }; image.onerror = () => resolve([]); image.src = ' + JSON.stringify(data) + '; })');
+          // A paint notification can expose a previous compositor frame. Wait for
+          // the actual green page before asking the manager for its own JPEG.
           await waitFor(async () => {
-            try { return !(await first.capturePage()).isEmpty(); }
-            catch { return false; }
-          });
+            try {
+              const frame = await first.capturePage();
+              return !frame.isEmpty() && greenPagePixel(await previewPixel(frame.toDataURL()));
+            } catch { return false; }
+          }, 'Updated page pixels');
           const pageBounds = { sessionId: 'routed', x: 0, y: 0, width: 900, height: 650, visible: true };
           const previewId = randomUUID();
           const preview = await manager.setBounds(owner, { ...pageBounds, visible: false, capturePreview: true, previewId });
           assert.ok(preview && preview.startsWith('data:image/jpeg;base64,'));
           assert.equal(record.view.getVisible(), true, 'Keep the live page until the renderer has painted');
-          const color = await owner.webContents.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => { document.body.append(image); const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const ctx = canvas.getContext("2d"); ctx.drawImage(image, 0, 0); resolve(Array.from(ctx.getImageData(400, 400, 1, 1).data)); }; image.onerror = () => resolve([]); image.src = ' + JSON.stringify(preview) + '; })');
-          assert.ok(Math.abs(color[0] - 40) < 5 && Math.abs(color[1] - 160) < 5 && Math.abs(color[2] - 80) < 5, 'The overlay must show page pixels, not an empty capture');
+          assert.ok(greenPagePixel(await previewPixel(preview, true)), 'The overlay must show page pixels, not an empty capture');
           await manager.setBounds(owner, { ...pageBounds, visible: false, previewId });
           assert.equal(record.view.getVisible(), false);
           await owner.webContents.executeJavaScript('document.querySelector("img").remove()');
@@ -523,12 +575,102 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           await manager.command(owner, { sessionId: 'routed', operation: 'navigate', url: 'http://127.0.0.1:' + targetPort + '/via-proxy' });
           await waitFor(() => requests.includes('/via-proxy'));
           assert.ok(proxied.includes('127.0.0.1'));
+          // Run the actual vault preparation actor and browser controller against real Chromium.
+          // Only native Go planning/route transport are faked here (covered by native-client tests).
+          const seed = webPlan(webRequest(), true), routedNode = randomUUID(), directNode = randomUUID();
+          const workspaceId = seed.binding.workspaceId;
+          let routeClosed, leases = 0, quickAdmissions = 0, quickRetirements = 0;
+          const quickRefs = new Map();
+          const closed = new Promise(resolve => { routeClosed = resolve; });
+          const nativePlan = q => {
+            const routed = q.nodeId === routedNode || Boolean(quickRefs.get(q.nodeId)?.tunnelId), p = webPlan(q, routed);
+            Object.assign(p.binding, { protocol: 'http', host: routed ? 'gateway.internal' : '127.0.0.1', port: targetPort,
+              tunnelConfigId: routed ? seed.binding.tunnelConfigId : '' });
+            p.route = routed ? { ...seed.route, ...p.binding } : null;
+            p.target = { url: 'http://' + p.binding.host + ':' + targetPort + (routed ? '/vault-routed' : '/vault-direct'),
+              protocol: 'http', host: p.binding.host, port: targetPort, ignoreCertErrors: false,
+              ...(routed ? { tunnelConfigId: p.binding.tunnelConfigId } : {}) };
+            if (quickRefs.has(q.nodeId)) p.temporary = true;
+            return p;
+          };
+          const nativeConnections = new VaultWebConnections({ workspaceId: () => workspaceId,
+            authorized: epoch => epoch === 2, plan: async q => nativePlan(q),
+            quickTarget: async (target, sessionId, epoch, accepted) => {
+              assert.equal(accepted(), true); quickAdmissions++;
+              const id = randomUUID(); quickRefs.set(id, target);
+              return { reference: { workspaceId, id, sessionId, epoch }, release: async () => {
+                if (!quickRefs.has(id)) return;
+                const token = nativeManager.vaultSessionOwners.get(sessionId);
+                if (token?.partition) {
+                  assert.equal(token.views?.size ?? 0, 0, 'No running view may outlive target retirement');
+                  assert.equal((await electronSession.fromPartition(token.partition).cookies.get({})).length, 0,
+                    'Profile cookies retire before native target authority');
+                }
+                quickRefs.delete(id); quickRetirements++;
+              } };
+            },
+            routes: {
+              acquire: async (q, epoch, ownerActive) => {
+                assert.equal(ownerActive(), true); leases++;
+                const binding = nativePlan({ ...q, epoch, workspaceId, credentialOverride: '', requestId: randomUUID() }).route;
+                const endpoint = '127.0.0.1:' + proxy.address().port;
+                return { binding, endpoint, active: true, closed, release: async () => routeClosed() };
+              }, close: async () => routeClosed(), closeAll: async () => routeClosed(),
+            },
+          });
+          const nativeManager = new WebSurfaceManager({ active: () => true, connections: nativeConnections });
+          // Both production lifetimes are singletons. Give this second test
+          // instance its own partition sequence instead of reusing legacy profiles.
+          nativeManager.isolatedPartitionSequence = 100;
+          const nativeOwners = new Set([owner.webContents]);
+          const nativeIpc = new VaultWebIpc({ workspace: () => true,
+            trusted: event => nativeOwners.has(event.sender), authorize: async run => run(),
+            open: (contents, request, current) => nativeManager.open(BrowserWindow.fromWebContents(contents), request, current),
+            close: (contents, id) => nativeManager.closeForContents(contents, id),
+            closeAll: () => nativeManager.stopVaultSessions(),
+          });
+          const nativeId = randomUUID();
+          const nativeResponse = await nativeIpc.open({ sender: owner.webContents }, { sessionId: nativeId, nodeId: routedNode, attempt: 1 });
+          assert.equal(nativeResponse.proxyUrl, undefined);
+          assert.equal(nativeResponse.browser.route, 'vpn');
+          const nativeRecord = nativeManager.surfaces.get(nativeId), nativeFirst = nativeRecord.view.webContents;
+          await waitFor(() => nativeFirst.getTitle() === 'Gateway' && !nativeFirst.isLoading());
+          await nativeFirst.executeJavaScript("document.cookie = 'nativeVault=private-session'; window.onbeforeunload = () => false; true");
+          await nativeManager.command(owner, { sessionId: nativeId, operation: 'new-tab' });
+          await nativeManager.command(owner, { sessionId: nativeId, operation: 'navigate', url: 'http://gateway.internal:' + targetPort + '/help' });
+          await waitFor(() => nativeRecord.view.webContents.getTitle() === 'Help');
+          const nativeSecond = nativeRecord.view.webContents, nativeSession = nativeFirst.session;
+          assert.equal(nativeSecond.session, nativeSession);
+          assert.equal(leases, 1);
+          const quickId = randomUUID();
+          await nativeIpc.open({ sender: owner.webContents }, { sessionId: quickId, attempt: 1, quickTarget: {
+            protocol: 'http', host: 'gateway.internal', port: targetPort, credentialId: '',
+            tunnelId: seed.binding.tunnelConfigId, sshAutoSudo: false, httpPath: '/vault-routed', ignoreCertificateErrors: false, rdp: null } });
+          const quickRecord = nativeManager.surfaces.get(quickId), quickFirst = quickRecord.view.webContents;
+          await waitFor(() => quickFirst.getTitle() === 'Gateway' && !quickFirst.isLoading());
+          await quickFirst.executeJavaScript("document.cookie = 'nativeQuick=private-session'; true");
+          const quickFirstId = quickRecord.tabs.activeId;
+          await nativeManager.command(owner, { sessionId: quickId, operation: 'new-tab' });
+          await nativeManager.command(owner, { sessionId: quickId, operation: 'navigate', url: 'http://gateway.internal:' + targetPort + '/help' });
+          await waitFor(() => quickRecord.view.webContents.getTitle() === 'Help');
+          const quickSecond = quickRecord.view.webContents;
+          assert.match(await quickSecond.executeJavaScript('document.cookie'), /nativeQuick=private-session/);
+          await nativeManager.command(owner, { sessionId: quickId, operation: 'close-tab', tabId: quickFirstId });
+          await waitFor(() => quickFirst.isDestroyed());
+          assert.equal(quickSecond.isDestroyed(), false);
+          assert.equal(leases, 2, 'Each browser owns one shared route, regardless of tab count');
+          assert.equal(quickAdmissions, 1); assert.equal(quickRetirements, 0);
+          assert.match(await nativeSecond.executeJavaScript('document.cookie'), /nativeVault=private-session/);
+          assert.match(await nativeSession.resolveProxy('http://127.0.0.1:' + targetPort), /^SOCKS5 /);
           const loopbackTab = record.view.webContents;
           await waitFor(() => loopbackTab.getURL().endsWith('/via-proxy') && !loopbackTab.isLoading());
           await first.executeJavaScript("document.querySelector('h1').textContent = 'Unsaved browser state'");
           const oldProxy = proxy;
           const oldProxyPort = proxy.address().port;
           exitSocks();
+          oldProxy.removeAllListeners('connection');
+          oldProxy.on('connection', (socket) => socket.destroy());
+          for (const socket of sockets) socket.destroy();
           assert.equal(record.vpn.status, 'disconnected');
           assert.equal(first.isDestroyed(), false);
           // A page may hide broken images in onerror: a missing broken-image badge is not proof
@@ -536,6 +678,30 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           const failedSvg = await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => resolve({ loaded: true }); image.onerror = () => { image.style.display = "none"; resolve({ loaded: false, hidden: image.style.display === "none", width: image.naturalWidth }); }; image.src = ' + JSON.stringify(externalSvg + '?disconnected') + '; })');
           assert.deepEqual(failedSvg, { loaded: false, hidden: true, width: 0 });
           assert.equal(requests.includes('/external-button.svg?disconnected'), false, 'External SVG requests must fail closed when the VPN stops');
+          await nativeManager.command(owner, { sessionId: nativeId, operation: 'navigate', url: 'http://127.0.0.1:' + targetPort + '/vault-no-direct-fallback' });
+          await waitFor(() => nativeRecord.tabs.snapshot('vpn').tabs.some(tab => tab.error));
+          assert.equal(requests.includes('/vault-no-direct-fallback'), false);
+          routeClosed();
+          await waitFor(() => nativeFirst.isDestroyed() && nativeSecond.isDestroyed(), 'Native route loss closes every tab');
+          await nativeIpc.closeAll();
+          assert.equal((await nativeSession.cookies.get({})).length, 0, 'Lock removes native authentication cookies');
+          assert.equal(quickRetirements, 1); assert.equal(quickRefs.size, 0);
+          const directId = randomUUID();
+          await nativeIpc.open({ sender: owner.webContents }, { sessionId: directId, nodeId: directNode, attempt: 1 });
+          const nativeDirect = nativeManager.surfaces.get(directId).view.webContents, directSession = nativeDirect.session;
+          await waitFor(() => nativeDirect.getTitle() === 'Gateway' && !nativeDirect.isLoading());
+          const quickDirectId = randomUUID();
+          await nativeIpc.open({ sender: owner.webContents }, { sessionId: quickDirectId, attempt: 1, quickTarget: { protocol: 'http', host: '127.0.0.1', port: targetPort, credentialId: '', tunnelId: '', sshAutoSudo: false, httpPath: '/vault-direct', ignoreCertificateErrors: false, rdp: null } });
+          const quickDirect = nativeManager.surfaces.get(quickDirectId).view.webContents;
+          await waitFor(() => quickDirect.getTitle() === 'Gateway' && !quickDirect.isLoading());
+          assert.equal(await directSession.resolveProxy('http://127.0.0.1:' + targetPort), 'DIRECT');
+          await directSession.cookies.set({ url: 'http://127.0.0.1:' + targetPort, name: 'nativeDirect', value: 'private-session' });
+          owner.webContents.reload();
+          await waitFor(() => nativeDirect.isDestroyed(), 'Root reload closes native direct tab');
+          await nativeIpc.closeAll();
+          assert.equal((await directSession.cookies.get({})).length, 0);
+          assert.equal(quickAdmissions, 2); assert.equal(quickRetirements, 2); assert.equal(quickRefs.size, 0);
+          await waitFor(() => !owner.webContents.isLoading());
           await assert.rejects(manager.command(owner, { sessionId: 'routed', operation: 'navigate', url: 'http://127.0.0.1:' + targetPort + '/no-direct-fallback' }), /Reconnect the VPN/);
           await loopbackTab.executeJavaScript("location.href = '/no-direct-fallback'; true");
           assert.equal(await loopbackTab.executeJavaScript("fetch('/no-direct-fallback').then(() => 'loaded', () => 'blocked')"), 'blocked');
@@ -672,6 +838,21 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.equal(manager.surfaces.has('direct'), true);
           manager.close('forwarder');
           await waitFor(async () => (await forwarderSession.resolveProxy(origin + '/help')) === 'SOCKS5 127.0.0.1:0', 'Retired forwarder proxy');
+          const closingOwner = new BrowserWindow({ show: false });
+          await closingOwner.loadURL('data:text/html,<title>Closing browser owner</title>');
+          const closingContents = closingOwner.webContents; nativeOwners.add(closingContents);
+          const closingId = randomUUID();
+          await nativeIpc.open({ sender: closingContents }, { sessionId: closingId, attempt: 1,
+            quickTarget: { protocol: 'http', host: '127.0.0.1', port: targetPort, credentialId: '', tunnelId: '', sshAutoSudo: false, httpPath: '/vault-direct', ignoreCertificateErrors: false, rdp: null } });
+          const closingView = nativeManager.surfaces.get(closingId).view.webContents;
+          await waitFor(() => closingView.getTitle() === 'Gateway' && !closingView.isLoading());
+          closingOwner.destroy();
+          await waitFor(() => closingView.isDestroyed());
+          await nativeIpc.closeAll();
+          assert.equal(quickAdmissions, 3); assert.equal(quickRetirements, 3);
+          assert.equal(nativeManager.vaultSessionOwners.size, 0);
+          assert.equal(quickRefs.size, 0);
+
         } finally {
           manager.closeForWindow(owner);
           owner.destroy();

@@ -54,7 +54,11 @@ test('connected events accept omitted SMB fingerprints, validate metadata and us
     "  if (\n    value.type === 'connected'",
     "  if (value.type === 'terminal-output')",
   );
-  const icon = between(app, 'function ProtocolIcon(', 'function collectFolders(');
+  const component = readFileSync(
+    new URL('../src/components/ProtocolIcon.tsx', import.meta.url),
+    'utf8',
+  );
+  const icon = component.slice(component.indexOf('function ProtocolIcon('));
   const transformed = await transformWithOxc(icon, 'smb-icons.tsx', {
     jsx: { runtime: 'classic' },
   });

@@ -1843,7 +1843,7 @@ func TestSftpTransferValidationSeparatesLocalAndRemotePaths(t *testing.T) {
 	if err := validateSftpTransferCommand(command); err != nil {
 		t.Fatalf("valid remote-to-local transfer was rejected: %v", err)
 	}
-	command.Items[0].Name = "bad:name.txt"
+	command.Items[0].Name = "nested/name.txt"
 	if err := validateSftpTransferCommand(command); err == nil {
 		t.Fatal("unsafe transfer name was accepted")
 	}
@@ -2814,7 +2814,7 @@ func newSftpTestClient(t *testing.T) *sftp.Client {
 }
 
 func sftpTestPath(localPath string) string {
-	return "/" + filepath.ToSlash(localPath)
+	return pathpkg.Join("/", filepath.ToSlash(localPath))
 }
 
 func writeSftpTestFile(client *sftp.Client, path string, contents []byte) error {
@@ -3586,7 +3586,7 @@ func TestSSHNativeSessionDropsFramesAfterClose(t *testing.T) {
 	}
 }
 
-func TestSSHNativeSessionRecoversTerminalEmulatorPanicWithoutClosingConnection(t *testing.T) {
+func TestSSHNativeSessionRecoversUnavailableTerminalWithoutClosingConnection(t *testing.T) {
 	var output synchronizedBuffer
 	server := &sshServer{
 		output:   &sshEventWriter{encoder: json.NewEncoder(&output)},
@@ -3603,18 +3603,17 @@ func TestSSHNativeSessionRecoversTerminalEmulatorPanicWithoutClosingConnection(t
 	}
 	server.sessions[native.id] = native
 
-	// A nil vt parser forces the same panic boundary used for malformed remote terminal output.
 	native.publishVisibleTerminalDataLocked([]byte("/ # "))
 	native.publishVisibleTerminalDataLocked([]byte("next prompt"))
 
 	if native.isClosed() {
-		t.Fatal("terminal emulator panic closed the SSH transport")
+		t.Fatal("terminal recovery closed the SSH transport")
 	}
 	if server.sessions[native.id] != native {
-		t.Fatal("terminal emulator panic removed the active SSH session")
+		t.Fatal("terminal recovery removed the active SSH session")
 	}
 	if native.terminal == brokenTerminal || native.terminal.vt == nil {
-		t.Fatal("terminal emulator panic did not install a healthy replacement")
+		t.Fatal("terminal recovery did not install a healthy replacement")
 	}
 	if !native.terminalRecoveryLogged {
 		t.Fatal("terminal emulator recovery was not recorded")
