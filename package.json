@@ -140,6 +140,7 @@
     "rimraf": "file:vendor/rimraf-legacy-compat",
     "semver": "^7.8.6",
     "tailwindcss": "^4.3.4",
+    "tar": "file:vendor/node-gyp-tar-compat",
     "typescript": "^7.0.2",
     "vite": "^8.3.6",
     "wait-on": "^9.5.1",
@@ -225,6 +226,12 @@
     "http-cache-semantics": "$http-cache-semantics",
     "minimatch": "11.0.8",
     "glob": "$glob",
-    "deepmerge": "$deepmerge"
+    "deepmerge": "$deepmerge",
+    "app-builder-lib": {
+      "tar": "8.0.5"
+    },
+    "node-gyp": {
+      "tar": "$tar"
+    }
   }
 }
