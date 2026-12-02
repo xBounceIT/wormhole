@@ -201,7 +201,15 @@ function RdpSurfaceContent({
       window.removeEventListener('resize', reportBounds);
       hideNativeSurface(Boolean(onReady));
     };
-  }, [backend, isActive, isAuthorized, needsSurfaceBounds, onReady, sessionId, shouldShowNativeSurface]);
+  }, [
+    backend,
+    isActive,
+    isAuthorized,
+    needsSurfaceBounds,
+    onReady,
+    sessionId,
+    shouldShowNativeSurface,
+  ]);
 
   const isFailed = status === 'failed';
 
