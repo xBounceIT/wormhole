@@ -1837,3 +1837,27 @@ INSERT INTO TunnelConfigs (Id, Name, Kind) VALUES ('b2a0a6b0-69c8-4f3e-a4cb-f339
 		t.Fatalf("stored explicit route = (%v, %v), want (true, selected tunnel)", storedEnabled, storedConfig)
 	}
 }
+
+func TestOpenVPNTunnelReadsOnlyBoundedPostReadyFailureStages(t *testing.T) {
+	ready, failures := make(chan string, 1), make(chan error, 1)
+	input := "READY 12345\nDIAL_FAILURE dns\nDIAL_FAILURE dns\n" +
+		"DIAL_FAILURE dns private-name.test\n" +
+		strings.Repeat("x", 2048) + "DIAL_FAILURE address-family\n" +
+		"DIAL_FAILURE connect\r\nDIAL_FAILURE address-family\n"
+	var stages []string
+	readOpenVPNTunnel(bufio.NewReaderSize(strings.NewReader(input), 1024), ready, failures, func(stage string) {
+		stages = append(stages, stage)
+	})
+	if len(failures) != 0 || len(ready) != 1 || <-ready != "12345" {
+		t.Fatal("could not read OpenVPN readiness")
+	}
+	if strings.Join(stages, ",") != "dns,connect,address-family" {
+		t.Fatalf("unexpected returned stages: %v", stages)
+	}
+	readOpenVPNTunnel(bufio.NewReader(strings.NewReader("DIAL_FAILURE dns\n")), ready, failures, func(string) {
+		t.Error("emitted a diagnostic before stream readiness")
+	})
+	if len(failures) != 1 || len(ready) != 0 {
+		t.Fatal("invalid READY line accepted")
+	}
+}

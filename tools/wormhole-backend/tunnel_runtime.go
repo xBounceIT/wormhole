@@ -784,6 +784,10 @@ func startSingleTunnelProcess(ctx context.Context, snapshot tunnelConfigSnapshot
 	readErr := make(chan error, 1)
 	if snapshot.kind == 8 {
 		go readSSHJumpReady(ctx, bufio.NewReaderSize(stdout, 8192), stdin, ready, readErr)
+	} else if executable == "wormhole-ovpnproxy" {
+		go readOpenVPNTunnel(bufio.NewReaderSize(stdout, 1024), ready, readErr, func(stage string) {
+			logInfo("VPN SOCKS dial failed (provider=%s, stage=%s)", tunnelName(snapshot.kind), stage)
+		})
 	} else {
 		go readTunnelReady(bufio.NewReaderSize(stdout, 1024), ready, readErr)
 	}
@@ -985,28 +989,68 @@ func prepareTunnelAuthentication(
 	return prepareFortinetAuthentication(ctx, raw)
 }
 
-func readTunnelReady(reader *bufio.Reader, ready chan<- string, failures chan<- error) {
+func readTunnelReady(reader *bufio.Reader, ready chan<- string, failures chan<- error) bool {
 	lineBytes, err := reader.ReadSlice('\n')
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			failures <- errors.New("VPN sidecar exited before reporting readiness")
-			return
+			return false
 		}
 		failures <- errors.New("VPN sidecar readiness check failed")
-		return
+		return false
 	}
 	line := string(lineBytes)
 	parts := strings.Fields(line)
 	if len(parts) != 2 || parts[0] != "READY" {
 		failures <- errors.New("VPN sidecar returned an invalid readiness response")
-		return
+		return false
 	}
 	port, err := strconv.Atoi(parts[1])
 	if err != nil || port < 1 || port > 65535 {
 		failures <- errors.New("VPN sidecar returned an invalid readiness response")
-		return
+		return false
 	}
 	ready <- strconv.Itoa(port)
+	return true
+}
+
+func readOpenVPNTunnel(reader *bufio.Reader, ready chan<- string, failures chan<- error, emit func(string)) {
+	if !readTunnelReady(reader, ready, failures) {
+		return
+	}
+	// Bound both parser memory and the number of log writes per failure stage.
+	last := make(map[string]time.Time, 3)
+	for {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// Discard the remainder of an oversized record without logging it.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = reader.ReadSlice('\n')
+			}
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil {
+			return
+		}
+		var stage string
+		switch strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r") {
+		case "DIAL_FAILURE dns":
+			stage = "dns"
+		case "DIAL_FAILURE connect":
+			stage = "connect"
+		case "DIAL_FAILURE address-family":
+			stage = "address-family"
+		default:
+			continue
+		}
+		now := time.Now()
+		if now.Sub(last[stage]) >= time.Second {
+			last[stage] = now
+			emit(stage)
+		}
+	}
 }
 
 func (runtime *tunnelRuntime) close() {
@@ -1298,7 +1342,7 @@ func valueUnless(condition bool, value any) any {
 }
 
 func openVPNConfig(profile, username, password string) map[string]any {
-	return map[string]any{"profile_ovpn": profile, "username": username, "password": password}
+	return map[string]any{"profile_ovpn": profile, "username": username, "password": password, "dial_failure_events": true}
 }
 
 func optionalJSONString(settings map[string]json.RawMessage, key string) any {
