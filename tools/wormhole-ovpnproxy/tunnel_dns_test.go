@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -33,12 +34,22 @@ func tunnelDNSPeer(t *testing.T, answer func(string, dnsmessage.Question) dnsmes
 		go func() {
 			defer peer.Close()
 			var size [2]byte
-			if _, err := io.ReadFull(peer, size[:]); err != nil {
-				return
-			}
-			query := make([]byte, binary.BigEndian.Uint16(size[:]))
-			if _, err := io.ReadFull(peer, query); err != nil {
-				return
+			var query []byte
+			if network == "tcp" {
+				if _, err := io.ReadFull(peer, size[:]); err != nil {
+					return
+				}
+				query = make([]byte, binary.BigEndian.Uint16(size[:]))
+				if _, err := io.ReadFull(peer, query); err != nil {
+					return
+				}
+			} else {
+				query = make([]byte, 512)
+				n, err := peer.Read(query)
+				if err != nil {
+					return
+				}
+				query = query[:n]
 			}
 			var request dnsmessage.Message
 			if err := request.Unpack(query); err != nil || len(request.Questions) != 1 {
@@ -55,8 +66,11 @@ func tunnelDNSPeer(t *testing.T, answer func(string, dnsmessage.Question) dnsmes
 				t.Error(err)
 				return
 			}
-			binary.BigEndian.PutUint16(size[:], uint16(len(wire)))
-			_, _ = peer.Write(append(size[:], wire...))
+			if network == "tcp" {
+				binary.BigEndian.PutUint16(size[:], uint16(len(wire)))
+				wire = append(size[:], wire...)
+			}
+			_, _ = peer.Write(wire)
 		}()
 		return client, nil
 	}
@@ -317,12 +331,12 @@ func TestTunnelDNSTimeoutsLeaveTimeForResourceConnection(t *testing.T) {
 
 func TestPublicDNSName(t *testing.T) {
 	for _, host := range []string{"images.example.com", "cdn.example.co.uk", "IMAGES.EXAMPLE.COM", "d123.cloudfront.net", "assets.github.io", "github.io", "my-host.example.com", "_service.example.com", strings.Repeat("a", 63) + ".com"} {
-		if !publicDNSName(host) {
+		if !sockstun.PublicDNSName(host) {
 			t.Errorf("public host rejected: %s", host)
 		}
 	}
 	for _, host := range []string{"", "intranet", "printer.local", "vpn.internal", "db.corp", "example.test", "com", "co.uk", "192.0.2.1", "2001:db8::1", "1.0.0.127.in-addr.arpa", "1.ip6.arpa", "service.onion", "token@example.com", "a\nb.example.com", "bücher.de", "foo..com", "-host.example.com", "host-.example.com", strings.Repeat("a", 64) + ".com", strings.Repeat("a.", 127) + "com"} {
-		if publicDNSName(host) {
+		if sockstun.PublicDNSName(host) {
 			t.Errorf("private or non-host name accepted: %s", host)
 		}
 	}

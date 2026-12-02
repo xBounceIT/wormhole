@@ -1,4 +1,4 @@
-package main
+package sockstun
 
 import (
 	"context"
@@ -7,17 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"strings"
 
-	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
 // Use DNS wire messages directly: net.Resolver also reads host files, consults
 // system lookup policy and probes OS routes when sorting multi-address answers.
-func lookupTunnelDNS(ctx context.Context, tunnel sockstun.Dialer, server, host string, types []dnsmessage.Type) ([]string, error) {
+func LookupTunnelDNS(ctx context.Context, tunnel Dialer, server, host string, types []dnsmessage.Type) ([]string, error) {
 	type result struct {
 		addrs []string
 		err   error
@@ -34,18 +32,37 @@ func lookupTunnelDNS(ctx context.Context, tunnel sockstun.Dialer, server, host s
 	for range types {
 		result := <-results
 		addrs = append(addrs, result.addrs...)
-		lookupErr = errors.Join(lookupErr, result.err)
+		if result.err != nil && !errors.Is(result.err, errNoDNSAddress) {
+			lookupErr = errors.Join(lookupErr, result.err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(addrs) > 0 {
-		return addrs, nil
+	if lookupErr != nil {
+		return nil, lookupErr
 	}
-	return nil, lookupErr
+	if len(addrs) == 0 {
+		return nil, errNoDNSAddress
+	}
+	return addrs, nil
 }
 
-func lookupTunnelDNSFamily(ctx context.Context, tunnel sockstun.Dialer, server, host string, qtype dnsmessage.Type) ([]string, error) {
+func lookupTunnelDNSFamily(ctx context.Context, tunnel Dialer, server, host string, qtype dnsmessage.Type) ([]string, error) {
+	answers, err := lookupDNSFamilyOver(ctx, tunnel, server, host, qtype, "udp")
+	if errors.Is(err, errDNSTruncated) {
+		return lookupDNSFamilyOver(ctx, tunnel, server, host, qtype, "tcp")
+	}
+	return answers, err
+}
+
+// An authoritative empty family permits dialing the other family. A timeout or
+// malformed reply cannot rule out a protected answer.
+var errNoDNSAddress = errors.New("DNS response contains no addresses for the requested name")
+var errDNSTruncated = errors.New("truncated VPN DNS reply")
+var errDNSNameNotFound = errors.New("VPN DNS name does not exist")
+
+func lookupDNSFamilyOver(ctx context.Context, tunnel Dialer, server, host string, qtype dnsmessage.Type, network string) ([]string, error) {
 	name, err := dnsmessage.NewName(strings.TrimSuffix(host, ".") + ".")
 	if err != nil {
 		return nil, err
@@ -59,18 +76,18 @@ func lookupTunnelDNSFamily(ctx context.Context, tunnel sockstun.Dialer, server, 
 	if err != nil {
 		return nil, err
 	}
-	response, err := exchangeTunnelDNS(ctx, tunnel, server, request, wire, "udp")
+	response, err := exchangeTunnelDNS(ctx, tunnel, server, request, wire, network)
 	if err != nil {
 		return nil, err
 	}
 	if response.Truncated {
-		response, err = exchangeTunnelDNS(ctx, tunnel, server, request, wire, "tcp")
-		if err != nil {
-			return nil, err
-		}
+		return nil, errDNSTruncated
 	}
-	if response.Truncated || response.RCode != dnsmessage.RCodeSuccess {
-		return nil, fmt.Errorf("DNS server %s returned %v (truncated=%v)", server, response.RCode, response.Truncated)
+	if response.RCode == dnsmessage.RCodeNameError {
+		return nil, errDNSNameNotFound
+	}
+	if response.RCode != dnsmessage.RCodeSuccess {
+		return nil, fmt.Errorf("DNS server %s returned %v", server, response.RCode)
 	}
 	// Follow only records belonging to the requested name/CNAME chain. Public
 	// recursive DNS must include the final addresses; never query an alias that
@@ -92,21 +109,47 @@ func lookupTunnelDNSFamily(ctx context.Context, tunnel sockstun.Dialer, server, 
 					addrs = append(addrs, netip.AddrFrom16(body.AAAA).String())
 				}
 			case *dnsmessage.CNAMEResource:
-				alias = body.CNAME.String()
+				next := body.CNAME.String()
+				if alias != "" && !strings.EqualFold(alias, next) {
+					return nil, errors.New("conflicting DNS aliases")
+				}
+				alias = next
 			}
 		}
 		if len(addrs) > 0 {
+			if alias != "" {
+				return nil, errors.New("DNS alias also has addresses")
+			}
 			return addrs, nil
 		}
 		if alias == "" {
-			return nil, errors.New("DNS response contains no addresses for the requested name")
+			if (len(response.Answers) == 0 && len(response.Authorities) == 0) || hasEnclosingSOA(name, response.Authorities) {
+				return nil, errNoDNSAddress
+			}
+			return nil, errors.New("no DNS records for the requested name or alias")
 		}
 		name, _ = dnsmessage.NewName(alias)
 	}
 	return nil, errors.New("DNS response CNAME chain exceeded eight hops")
 }
 
-func exchangeTunnelDNS(ctx context.Context, tunnel sockstun.Dialer, server string, request dnsmessage.Message, wire []byte, network string) (dnsmessage.Message, error) {
+// A recursive reply may carry the terminal alias's negative answer in the
+// authority section (RFC 2308 section 2.2), without setting the AA bit.
+func hasEnclosingSOA(name dnsmessage.Name, authorities []dnsmessage.Resource) bool {
+	host := strings.ToLower(name.String())
+	for _, rr := range authorities {
+		if rr.Header.Class != dnsmessage.ClassINET || rr.Header.Type != dnsmessage.TypeSOA {
+			continue
+		}
+		zone := strings.ToLower(rr.Header.Name.String())
+		if zone == "." || host == zone || strings.HasSuffix(host, "."+zone) {
+			return true
+		}
+	}
+	return false
+}
+
+func exchangeTunnelDNS(ctx context.Context, tunnel Dialer, server string, request dnsmessage.Message, wire []byte, network string) (dnsmessage.Message, error) {
 	conn, err := tunnel.DialContext(ctx, network, server)
 	if err != nil {
 		return dnsmessage.Message{}, err
@@ -119,7 +162,7 @@ func exchangeTunnelDNS(ctx context.Context, tunnel sockstun.Dialer, server strin
 			return dnsmessage.Message{}, err
 		}
 	}
-	_, datagram := conn.(net.PacketConn)
+	datagram := network == "udp"
 	if !datagram {
 		framed := make([]byte, len(wire)+2)
 		binary.BigEndian.PutUint16(framed, uint16(len(wire)))

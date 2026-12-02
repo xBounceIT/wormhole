@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createContext, runInContext } from 'node:vm';
+import type { WebContents } from 'electron';
 import { EventEmitter, getEventListeners } from 'node:events';
+import { readFileSync } from 'node:fs';
 import {
   WebBrowserTabs,
   isAbortedWebNavigation,
@@ -12,6 +15,7 @@ import {
   isWebBrowserFavicon,
   readWebBrowserFavicon,
   fetchWebBrowserFavicon,
+  fetchDocumentFavicon,
   browserHttpFailure,
   browserNetworkFailure,
   webBrowserFaviconByteLimit,
@@ -127,7 +131,7 @@ test('favicon reads accept image MIME types and stop invalid, empty and oversize
   let cancelled = false;
   const oversized = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(new Uint8Array(webBrowserFaviconByteLimit + 1));
+      controller.enqueue(new Uint8Array(1024 * 1024 + 1));
     },
     cancel() {
       cancelled = true;
@@ -155,6 +159,103 @@ test('favicon reads accept image MIME types and stop invalid, empty and oversize
     ),
     /Read failed/,
   );
+});
+
+test('a cancelled guest favicon releases the fetch for that document only', async () => {
+  const requests: AbortSignal[] = [];
+  const guest = createContext({
+    AbortController,
+    AbortSignal,
+    fetch: (_url: string, init: RequestInit) => {
+      const signal = init.signal!;
+      requests.push(signal);
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      );
+    },
+  });
+  const contents = {
+    isDestroyed: () => false,
+    executeJavaScriptInIsolatedWorld: async (_world: number, scripts: { code: string }[]) =>
+      runInContext(scripts[0].code, guest),
+  } as unknown as WebContents;
+  const read = (signal: AbortSignal) =>
+    fetchDocumentFavicon(
+      contents,
+      'https://portal.test/favicon.ico',
+      () => Buffer.alloc(0),
+      Date.now() + 5000,
+      signal,
+    );
+  const old = new AbortController();
+  const next = new AbortController();
+  const a = read(old.signal);
+  const b = read(next.signal);
+  old.abort();
+  assert.equal(requests[0].aborted, true);
+  assert.equal(requests[1].aborted, false);
+  next.abort();
+  await Promise.all([assert.rejects(a), assert.rejects(b)]);
+  assert.equal(requests[1].aborted, true);
+  assert.equal(await read(next.signal), undefined);
+  assert.equal(requests.length, 2);
+});
+
+test('binary favicons require a recognized format and bounded ICO frame offsets', async () => {
+  const ico = Buffer.alloc(26);
+  ico.writeUInt16LE(1, 2);
+  ico.writeUInt16LE(1, 4);
+  ico[6] = ico[7] = 32;
+  ico.writeUInt32LE(4, 14);
+  ico.writeUInt32LE(22, 18);
+  const read = (bytes: Buffer, mime = 'application/octet-stream') =>
+    readWebBrowserFavicon(
+      new Response(Uint8Array.from(bytes), { headers: { 'content-type': mime } }),
+    );
+  for (const mime of ['application/octet-stream', '', 'image/ico', 'image/vnd.microsoft.icon']) {
+    assert.equal(await read(ico, mime), 'data:image/x-icon;base64,' + ico.toString('base64'));
+  }
+  for (const [offset, length] of [
+    [4, 4],
+    [22, 5],
+    [22, 0],
+    [0xffffffff, 4],
+  ]) {
+    const invalid = Buffer.from(ico);
+    invalid.writeUInt32LE(length, 14);
+    invalid.writeUInt32LE(offset, 18);
+    assert.equal(await read(invalid), undefined);
+  }
+  assert.equal(await read(ico.subarray(0, 12)), undefined);
+  assert.equal(await read(Buffer.from('<html>sign in</html>')), undefined);
+  assert.equal(await read(ico, 'text/html'), undefined);
+});
+
+test('large PNG icons are resized only with bounded dimensions and output', async () => {
+  const png = readFileSync(new URL('../Assets/LinuxIcons/512x512.png', import.meta.url));
+  const small = readFileSync(new URL('../Assets/LinuxIcons/32x32.png', import.meta.url));
+  const response = (bytes: Buffer) =>
+    new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'image/png' } });
+  assert.ok(png.length > webBrowserFaviconByteLimit);
+  assert.equal(
+    await readWebBrowserFavicon(response(png), () => small),
+    'data:image/png;base64,' + small.toString('base64'),
+  );
+  assert.equal(await readWebBrowserFavicon(response(png), () => png), undefined);
+  for (const [offset, value] of [
+    [0, 0],
+    [8, 1024],
+    [12, 0],
+    [16, 2049],
+    [20, 0xffffffff],
+  ]) {
+    const invalid = Buffer.from(png);
+    invalid.writeUInt32BE(value, offset);
+    assert.equal(
+      await readWebBrowserFavicon(response(invalid), () => assert.fail('Unexpected decode')),
+      undefined,
+    );
+  }
 });
 
 test('native favicon transport bounds response bytes and releases every request on completion or failure', async () => {

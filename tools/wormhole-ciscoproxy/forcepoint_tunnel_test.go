@@ -41,7 +41,7 @@ func TestForcepointCarriesTCPOverNativeFramesWithoutHostSockets(t *testing.T) {
 	sess.lastReply.Store(time.Now().UnixNano())
 	done := make(chan struct{})
 	go func() {
-		runForcepoint(ctx, sess, clientEndpoint, 20*time.Millisecond)
+		runForcepoint(ctx, cancel, sess, clientEndpoint, 20*time.Millisecond)
 		close(done)
 	}()
 	var bridge sync.WaitGroup
@@ -154,7 +154,7 @@ func TestForcepointDeadPeerAndExpiredAuthenticationCloseTransport(t *testing.T) 
 			defer cancel()
 			done := make(chan struct{})
 			go func() {
-				runForcepoint(ctx, sess, endpoint, 10*time.Millisecond)
+				runForcepoint(ctx, cancel, sess, endpoint, 10*time.Millisecond)
 				close(done)
 			}()
 			go func() {

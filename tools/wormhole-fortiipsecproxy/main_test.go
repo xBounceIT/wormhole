@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	ipsec "github.com/n0madic/go-ipsec"
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 )
 
 func fixtureConfig() config {
@@ -253,7 +255,23 @@ func TestPeerDeathClosesPublishedListener(t *testing.T) {
 	if _, err := fmt.Fscanf(bufio.NewReader(output), "READY %d\n", &port); err != nil {
 		t.Fatal(err)
 	}
+	socket, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	socket.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := socket.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(socket, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		t.Fatalf("SOCKS greeting: %v %v", greeting, err)
+	}
 	peerDied()
+	if _, err := socket.Read(greeting[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("idle SOCKS connection survived peer loss: %v", err)
+	}
 	select {
 	case err := <-done:
 		if err != nil {
@@ -269,33 +287,25 @@ func TestPeerDeathClosesPublishedListener(t *testing.T) {
 	}
 }
 
-func TestContextListenerPreservesTCPHalfClose(t *testing.T) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	client, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	server, err := (contextListener{listener, context.Background()}).Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	if err := server.(*contextConn).CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	client.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := client.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatal("TCP half-close was hidden by lifetime wrapper", err)
-	}
-	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
-	if err := (&contextConn{Conn: left}).CloseWrite(); err != nil {
-		t.Fatal(err)
+func TestIPsecBrowserRequiresCompleteAssignedRoutes(t *testing.T) {
+	local := netip.MustParsePrefix("10.0.0.2/32")
+	subnet := netip.MustParsePrefix("8.8.8.0/24")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		prefixes []netip.Prefix
+		split    bool
+	}{{nil, false}, {[]netip.Prefix{subnet, {}}, false}, {[]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, false}, {[]netip.Prefix{subnet}, true}} {
+		d, split := ipsecBrowserDialers(nil, ipsec.FortinetBrowserNetwork{Subnets: tc.prefixes, Local: []netip.Prefix{local}, Lifetime: ctx})
+		if split != tc.split {
+			t.Fatalf("unexpected IPsec policy %v", tc.prefixes)
+		}
+		if split {
+			browser := d.(sockstun.BrowserDialers).Browser
+			if conn, err := browser.DialContext(context.Background(), "tcp", "1.1.1.1:443"); err == nil {
+				conn.Close()
+				t.Fatal("expired IPsec policy remained usable")
+			}
+		}
 	}
 }

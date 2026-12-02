@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,8 @@ func Serve(ctx context.Context, ln net.Listener, dial Dialer, log Logger) error 
 // only, CONNECT command, DOMAINNAME / IPv4 / IPv6 address types. Anything else gets a
 // polite error reply. Mirrors the logic that used to live inline in wgproxy.
 func handle(ctx context.Context, c net.Conn, dial Dialer, log Logger) {
+	stopClient := context.AfterFunc(ctx, func() { c.Close() })
+	defer stopClient()
 	if err := c.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
 		return
 	}
@@ -152,7 +155,13 @@ func handle(ctx context.Context, c net.Conn, dial Dialer, log Logger) {
 		if _, err := io.ReadFull(c, buf); err != nil {
 			return
 		}
-		host = net.IP(buf).String()
+		ip := netip.AddrFrom16([16]byte(buf))
+		// Browser policy classifies the original wire family. Ordinary provider
+		// dialers have always received mapped SOCKS addresses in dotted form.
+		if ctx.Value(browserEndpointKey{}) != true {
+			ip = ip.Unmap()
+		}
+		host = ip.String()
 	default:
 		writeReply(c, 0x08)
 		return
@@ -209,13 +218,9 @@ func pump(ctx context.Context, client, upstream net.Conn) {
 	go copy1(upstream, client)
 	go copy1(client, upstream)
 
-	select {
-	case <-done:
-	case <-ctx.Done():
-		_ = client.Close()
-		_ = upstream.Close()
-		<-done
-	}
+	stop := context.AfterFunc(ctx, func() { upstream.Close() })
+	defer stop()
+	<-done
 	<-done
 }
 

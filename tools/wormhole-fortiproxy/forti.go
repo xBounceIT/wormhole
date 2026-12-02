@@ -20,15 +20,18 @@ import (
 	"time"
 
 	"github.com/pquerna/otp/totp"
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 )
 
 // session is the outcome of a successful FortiGate login + tunnel upgrade. From this point
 // the byte channel on Conn carries PPP-over-Fortinet-encap frames in both directions.
 type session struct {
-	Conn       *tls.Conn
-	AssignedIP netip.Addr
-	MTU        int
-	DNS        []netip.Addr
+	onIPCPReady   func(context.Context)
+	browserRoutes *sockstun.BrowserRoutes
+	Conn          *tls.Conn
+	AssignedIP    netip.Addr
+	MTU           int
+	DNS           []netip.Addr
 }
 
 // fortinetUserAgent matches the spoofed UA openconnect's fortinet.c sends in
@@ -144,10 +147,11 @@ func fortiLogin(ctx context.Context, cfg config) (*session, error) {
 	}
 
 	return &session{
-		Conn:       tlsConn,
-		AssignedIP: cfgXML.AssignedIP,
-		MTU:        cfgXML.MTU,
-		DNS:        cfgXML.DNS,
+		Conn:          tlsConn,
+		AssignedIP:    cfgXML.AssignedIP,
+		browserRoutes: cfgXML.browserRoutes,
+		MTU:           cfgXML.MTU,
+		DNS:           cfgXML.DNS,
 	}, nil
 }
 
@@ -654,9 +658,10 @@ func (c *challenge) respond(code string, cfg config) {
 }
 
 type tunnelConfigXML struct {
-	AssignedIP netip.Addr
-	MTU        int
-	DNS        []netip.Addr
+	browserRoutes *sockstun.BrowserRoutes
+	AssignedIP    netip.Addr
+	MTU           int
+	DNS           []netip.Addr
 }
 
 // FortiGate XML schema — two layouts are observed in the wild, both accepted here:
@@ -688,7 +693,21 @@ func parseTunnelConfigXML(b []byte) (tunnelConfigXML, error) {
 		IPv4 string `xml:"ipv4,attr"`
 		Addr string `xml:"addr,attr"`
 	}
+	type routeBlock struct {
+		Negate  string `xml:"negate,attr"`
+		Entries []struct {
+			XMLName xml.Name
+			IP      string `xml:"ip,attr"`
+			Mask    string `xml:"mask,attr"`
+		} `xml:",any"`
+	}
 	type ipv4El struct {
+		Blocks   []routeBlock `xml:"split-tunnel-info"`
+		SplitDNS []struct {
+			Domains    string     `xml:"domains,attr"`
+			Attributes []xml.Attr `xml:",any,attr"`
+		} `xml:"split-dns"`
+
 		// Layout A: attribute on the ipv4 element itself.
 		AssignedAddrAttr string `xml:"assigned-addr,attr"`
 		// Layout B: nested <assigned-addr ipv4="..."/> element.
@@ -729,6 +748,44 @@ func parseTunnelConfigXML(b []byte) (tunnelConfigXML, error) {
 			out.DNS = append(out.DNS, a)
 		}
 	}
+	var includes, excludes []netip.Prefix
+	for _, block := range root.IPv4.Blocks {
+		if len(block.Entries) == 0 || (block.Negate != "" && block.Negate != "0" && block.Negate != "1") {
+			return out, nil
+		}
+		for _, entry := range block.Entries {
+			if entry.XMLName.Local != "addr" {
+				return out, nil
+			}
+			prefix := sockstun.IPv4Route(entry.IP, entry.Mask)
+			if block.Negate == "1" {
+				excludes = append(excludes, prefix)
+			} else {
+				includes = append(includes, prefix)
+			}
+		}
+	}
+	out.browserRoutes = sockstun.RoutesFromPrefixes(includes, excludes, append([]netip.Addr{addr}, out.DNS...))
+
+	if out.browserRoutes != nil {
+		for _, rule := range root.IPv4.SplitDNS {
+			if !out.browserRoutes.ProtectDomains(rule.Domains) {
+				out.browserRoutes = nil
+				break
+			}
+			for _, attr := range rule.Attributes {
+				if strings.HasPrefix(attr.Name.Local, "dnsserver") {
+					ip, err := netip.ParseAddr(attr.Value)
+					if err != nil {
+						out.browserRoutes = nil
+						return out, nil
+					}
+					out.browserRoutes.Protect(netip.PrefixFrom(ip, ip.BitLen()))
+				}
+			}
+		}
+	}
+
 	return out, nil
 }
 

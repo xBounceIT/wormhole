@@ -142,13 +142,12 @@ func pump(ctx context.Context, client, upstream net.Conn) {
 	go copy1(upstream, client)
 	go copy1(client, upstream)
 
-	select {
-	case <-done:
-	case <-ctx.Done():
-		_ = client.Close()
-		_ = upstream.Close()
-		<-done
-	}
+	stop := context.AfterFunc(ctx, func() {
+		client.Close()
+		upstream.Close()
+	})
+	defer stop()
+	<-done
 	<-done
 }
 

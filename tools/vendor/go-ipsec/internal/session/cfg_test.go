@@ -167,3 +167,31 @@ func TestAppendTrafficSelectorsIPv6Gate(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitBrowserSubnets(t *testing.T) {
+	v6 := netip.MustParseAddr("2001:db8:20::").As16()
+	cp := &ikemsg.ConfigPayload{CfgType: ikemsg.ConfigReply, Attributes: []ikemsg.ConfigAttr{
+		{Type: ikemsg.ConfigAttrInternalIP4Subnet, Value: []byte{10, 22, 0, 0, 255, 255, 0, 0}},
+		{Type: ikemsg.ConfigAttrInternalIP6Subnet, Value: append(v6[:], 64)},
+		{Type: ikemsg.ConfigAttrInternalIP4Subnet, Value: []byte{8, 8, 8, 0, 255, 0, 4, 0}},
+		{Type: ikemsg.ConfigAttrInternalIP6Subnet, Value: []byte{255}},
+	}}
+	reply := parseCPReply(cp)
+	cp.CfgType = ikemsg.ConfigRequest
+	if len(parseCPReply(cp).Subnets) != 0 {
+		t.Fatal("configuration request granted browser routes")
+	}
+	if len(reply.Subnets) != 4 || reply.Subnets[0].String() != "10.22.0.0/16" || reply.Subnets[1].String() != "2001:db8:20::/64" || reply.Subnets[2].IsValid() || reply.Subnets[3].IsValid() {
+		t.Fatalf("bad subnet assignment %v", reply.Subnets)
+	}
+}
+
+func TestAmbiguousNetmaskInvalidatesBrowserRoutes(t *testing.T) {
+	netmask := ikemsg.ConfigAttr{Type: ikemsg.ConfigAttrInternalIP4Netmask, Value: []byte{255, 255, 255, 0}}
+	for _, masks := range [][]ikemsg.ConfigAttr{{netmask, netmask}, {{Type: netmask.Type, Value: []byte{255, 0, 255, 0}}}} {
+		a := parseCPReply(&ikemsg.ConfigPayload{CfgType: ikemsg.ConfigReply, Attributes: append(masks, ikemsg.ConfigAttr{Type: ikemsg.ConfigAttrInternalIP4Subnet, Value: []byte{10, 0, 0, 0, 255, 0, 0, 0}})})
+		if len(a.Subnets) != 2 || a.Subnets[0].IsValid() {
+			t.Fatal("incomplete IPv4 assignment allowed split routing")
+		}
+	}
+}

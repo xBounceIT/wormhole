@@ -118,7 +118,7 @@ func startCisco(ctx context.Context, outerCancel context.CancelFunc, cfg config)
 
 	go func() {
 		defer close(loopDone)
-		runCSTP(loopCtx, sess, ch)
+		runCSTP(loopCtx, loopCancel, sess, ch)
 	}()
 
 	// Propagate gateway-initiated teardown back to the OUTER ctx (gateway DISCONNECT/TERMINATE
@@ -142,7 +142,11 @@ func startCisco(ctx context.Context, outerCancel context.CancelFunc, cfg config)
 	arm := closeReadyOnce
 
 	started = true
-	return newNetstackDialer(netStack, sess.AssignedIP, sess.DNS), arm, cleanup, nil
+	dial := newNetstackDialer(netStack, sess.AssignedIP, sess.DNS)
+	if cfg.BrowserSplitTunnel {
+		return dial.withBrowser(sess.browserRoutes, func(context.Context) context.Context { return loopCtx }), arm, cleanup, nil
+	}
+	return dial, arm, cleanup, nil
 }
 
 type cstpState struct {
@@ -163,8 +167,7 @@ type cstpState struct {
 // runCSTP drives the CSTP data plane for the lifetime of the session: reads STF frames off the
 // TLS stream, responds to DPD/keepalive control packets, and forwards IPv4 payloads to the
 // netstack. Outbound IPv4 packets pulled from the channel are STF-framed and written back.
-func runCSTP(ctx context.Context, sess *session, ch *channel.Endpoint) {
-	cstpCtx, cancel := context.WithCancel(ctx)
+func runCSTP(cstpCtx context.Context, cancel context.CancelFunc, sess *session, ch *channel.Endpoint) {
 	defer cancel()
 
 	interval := defaultDPDInterval

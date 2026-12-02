@@ -1,4 +1,4 @@
-import type { ClientRequest } from 'electron';
+import type { ClientRequest, WebContents } from 'electron';
 
 type BrowserRequestResource = 'document' | 'subresource' | 'favicon';
 
@@ -45,6 +45,8 @@ export const webBrowserTabLimit = 32;
 export const webBrowserUrlLimit = 8192;
 export const webBrowserFaviconByteLimit = 65_536;
 export const webBrowserFaviconUrlLimit = Math.ceil(webBrowserFaviconByteLimit / 3) * 4 + 64;
+const faviconDownloadLimit = 1024 * 1024;
+const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 const webBrowserFaviconTypes = new Set([
   'image/png',
@@ -64,37 +66,176 @@ export function isWebBrowserFavicon(value: unknown): value is string {
   return !!match && webBrowserFaviconTypes.has(match[1]);
 }
 
-/** Only bounded image bytes cross into the workspace; remote URLs stay in their browser session. */
-export async function readWebBrowserFavicon(response: Response): Promise<string | undefined> {
-  const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  if (
-    !response.ok ||
-    !mime ||
-    !webBrowserFaviconTypes.has(mime) ||
-    Number(response.headers.get('content-length')) > webBrowserFaviconByteLimit ||
-    !response.body
-  ) {
+type ResizeFaviconPng = (bytes: Buffer) => Buffer;
+
+function faviconResponseType(contentType?: string) {
+  const mime = contentType?.split(';')[0].trim().toLowerCase();
+  if (!mime || mime === 'application/octet-stream') return 'binary';
+  if (['image/ico', 'image/icon', 'image/vnd.microsoft.icon'].includes(mime)) return 'image/x-icon';
+  return webBrowserFaviconTypes.has(mime) ? mime : undefined;
+}
+
+function faviconReadLimit(mime: string, resizePng?: ResizeFaviconPng) {
+  return mime === 'binary' || mime === 'image/x-icon' || (mime === 'image/png' && resizePng)
+    ? faviconDownloadLimit
+    : webBrowserFaviconByteLimit;
+}
+
+/** Repack one directory entry, preserving both PNG and bitmap ICO frames. */
+function smallIcoFrame(bytes: Buffer) {
+  if (bytes.length < 6 || bytes.readUInt32LE(0) !== 0x00010000) return;
+  const count = bytes.readUInt16LE(4);
+  const directoryEnd = 6 + count * 16;
+  if (directoryEnd > bytes.length) return;
+  let best: { entry: number; offset: number; length: number; distance: number } | undefined;
+  for (let entry = 6; entry < directoryEnd; entry += 16) {
+    const length = bytes.readUInt32LE(entry + 8);
+    const offset = bytes.readUInt32LE(entry + 12);
+    if (
+      !length ||
+      offset < directoryEnd ||
+      offset + length > bytes.length ||
+      length + 22 > webBrowserFaviconByteLimit
+    )
+      continue;
+    const distance =
+      Math.abs((bytes[entry] || 256) - 32) + Math.abs((bytes[entry + 1] || 256) - 32);
+    if (!best || distance < best.distance) best = { entry, offset, length, distance };
+  }
+  if (!best) return;
+  const icon = Buffer.concat([
+    bytes.subarray(0, 6),
+    bytes.subarray(best.entry, best.entry + 16),
+    bytes.subarray(best.offset, best.offset + best.length),
+  ]);
+  icon.writeUInt16LE(1, 4);
+  icon.writeUInt32LE(22, 18);
+  return icon;
+}
+
+function encodeFavicon(mime: string, bytes: Buffer, resizePng?: ResizeFaviconPng) {
+  if (!bytes.length) return;
+  if (mime === 'binary') {
+    if (bytes.subarray(0, 8).equals(pngSignature)) mime = 'image/png';
+    else if (bytes.length >= 6 && bytes.readUInt32LE(0) === 0x00010000) mime = 'image/x-icon';
+    else return;
+  }
+  if (mime === 'image/x-icon') {
+    const frame = smallIcoFrame(bytes);
+    if (!frame) return;
+    bytes = frame;
+  } else if (bytes.length > webBrowserFaviconByteLimit) {
+    // Bound the decoded surface before passing a large PNG to the native image decoder.
+    if (
+      mime !== 'image/png' ||
+      !resizePng ||
+      !bytes.subarray(0, 8).equals(pngSignature) ||
+      bytes.readUInt32BE(8) !== 13 ||
+      bytes.readUInt32BE(12) !== 0x49484452 ||
+      bytes.readUInt32BE(16) > 2048 ||
+      bytes.readUInt32BE(20) > 2048
+    )
+      return;
+    bytes = resizePng(bytes);
+  }
+  if (bytes.length && bytes.length <= webBrowserFaviconByteLimit)
+    return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+// Also serialized into the guest's isolated world. Use only Web APIs here.
+async function readFaviconBytes(response: Response, limit: number) {
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
-    return undefined;
+    return;
   }
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   try {
-    while (true) {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      size += value.byteLength;
-      if (size > webBrowserFaviconByteLimit) return undefined;
+      length += value.length;
+      if (length > limit) return;
       chunks.push(value);
     }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { type: response.headers.get('content-type'), bytes };
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  return size ? `data:${mime};base64,${Buffer.concat(chunks).toString('base64')}` : undefined;
+}
+
+let documentFaviconSequence = 0;
+
+/** Only the guest owns a per-origin TLS exception. Native requests have no WebContents. */
+export async function fetchDocumentFavicon(
+  contents: WebContents,
+  url: string,
+  resizePng: ResizeFaviconPng,
+  deadline: number,
+  signal: AbortSignal,
+) {
+  if (signal.aborted || Date.now() >= deadline) return;
+  const id = ++documentFaviconSequence;
+  const run = (code: string) => contents.executeJavaScriptInIsolatedWorld(1001, [{ code }]);
+  const abort = () => {
+    if (!contents.isDestroyed())
+      void run(
+        `if (globalThis.wormholeFavicon?.id === ${id}) globalThis.wormholeFavicon.controller.abort();`,
+      ).catch(() => undefined);
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    const result = await run(`(async () => {
+      if (Date.now() >= ${deadline}) return;
+      const controller = new AbortController();
+      globalThis.wormholeFavicon?.controller.abort();
+      globalThis.wormholeFavicon = { id: ${id}, controller };
+      try {
+        const response = await fetch(${JSON.stringify(url)}, {
+          mode: 'same-origin', credentials: 'same-origin', referrerPolicy: 'no-referrer',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(0, ${deadline} - Date.now()))]),
+        });
+        return await (${readFaviconBytes.toString()})(response, ${faviconDownloadLimit});
+      } finally {
+        if (globalThis.wormholeFavicon?.id === ${id}) delete globalThis.wormholeFavicon;
+      }
+    })()`);
+    if (
+      signal.aborted ||
+      !(result?.bytes instanceof Uint8Array) ||
+      result.bytes.length > faviconDownloadLimit
+    )
+      return;
+    const mime = faviconResponseType(result.type);
+    if (mime) return encodeFavicon(mime, Buffer.from(result.bytes), resizePng);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+/** Only bounded image bytes cross into the workspace; remote URLs stay in their browser session. */
+export async function readWebBrowserFavicon(
+  response: Response,
+  resizePng?: ResizeFaviconPng,
+): Promise<string | undefined> {
+  const mime = faviconResponseType(response.headers.get('content-type') ?? undefined);
+  if (!mime) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const result = await readFaviconBytes(response, faviconReadLimit(mime, resizePng));
+  if (result) return encodeFavicon(mime, Buffer.from(result.bytes.buffer), resizePng);
 }
 
 type WebBrowserFaviconClient = {
+  resizePng?: ResizeFaviconPng;
   fetchData: (url: string, signal: AbortSignal) => Promise<Response>;
   request: (url: string, pageOrigin: string) => ClientRequest;
 };
@@ -109,7 +250,7 @@ export async function fetchWebBrowserFavicon(
 ): Promise<string | undefined> {
   if (signal.aborted || sourceUrl.length > webBrowserFaviconUrlLimit) return;
   if (sourceUrl.startsWith('data:image/')) {
-    return readWebBrowserFavicon(await client.fetchData(sourceUrl, signal));
+    return readWebBrowserFavicon(await client.fetchData(sourceUrl, signal), client.resizePng);
   }
   const pageOrigin = new URL(pageUrl).origin;
   const url = routeUrl(sourceUrl);
@@ -131,13 +272,12 @@ export async function fetchWebBrowserFavicon(
         const value = response.headers[name];
         return Array.isArray(value) ? value[0] : value;
       };
-      const mime = header('content-type')?.split(';')[0].trim().toLowerCase();
+      const mime = faviconResponseType(header('content-type'));
       if (
         response.statusCode < 200 ||
         response.statusCode >= 300 ||
         !mime ||
-        !webBrowserFaviconTypes.has(mime) ||
-        Number(header('content-length')) > webBrowserFaviconByteLimit
+        Number(header('content-length')) > faviconReadLimit(mime, client.resizePng)
       ) {
         finish();
         return;
@@ -147,14 +287,17 @@ export async function fetchWebBrowserFavicon(
       response.on('data', (chunk) => {
         if (settled) return;
         size += chunk.byteLength;
-        if (size > webBrowserFaviconByteLimit) finish();
+        if (size > faviconReadLimit(mime, client.resizePng)) finish();
         else chunks.push(chunk);
       });
-      response.once('end', () =>
-        finish(
-          size ? `data:${mime};base64,${Buffer.concat(chunks).toString('base64')}` : undefined,
-        ),
-      );
+      response.once('end', () => {
+        if (settled) return;
+        try {
+          finish(encodeFavicon(mime, Buffer.concat(chunks), client.resizePng));
+        } catch {
+          finish();
+        }
+      });
       response.on('error', () => finish());
       response.once('aborted', () => finish());
     });

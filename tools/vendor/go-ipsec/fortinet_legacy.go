@@ -39,30 +39,33 @@ func DialFortinet(ctx context.Context, cfg Config) (FortinetClient, error) {
 }
 
 type legacyClient struct {
-	cfg           Config
-	conn          *net.UDPConn
-	rawESP        transport.Conn
-	peer          *net.UDPAddr
-	nattPort      int
-	control       *legacyControl
-	renewing      *legacyControl
-	controlConfig ikev1.Config
-	failed        chan error
-	done          chan struct{}
-	once          sync.Once
-	mu            sync.RWMutex
-	sa            *esp.SA
-	previousSA    *esp.SA
-	previousUntil time.Time
-	rekey         chan struct{}
-	tun           *tunnel.Tunnel
-	stack         *tun2net.Net
-	dns           []netip.Addr
-	dialContext   context.Context
-	volume        uint64
-	dhcp          *dhcp.Client
-	lease         *dhcp.Lease
-	leaseCancel   context.CancelFunc
+	browserSubnets []netip.Prefix
+	browserLocal   netip.Prefix
+	retireBrowser  context.CancelFunc
+	cfg            Config
+	conn           *net.UDPConn
+	rawESP         transport.Conn
+	peer           *net.UDPAddr
+	nattPort       int
+	control        *legacyControl
+	renewing       *legacyControl
+	controlConfig  ikev1.Config
+	failed         chan error
+	done           chan struct{}
+	once           sync.Once
+	mu             sync.RWMutex
+	sa             *esp.SA
+	previousSA     *esp.SA
+	previousUntil  time.Time
+	rekey          chan struct{}
+	tun            *tunnel.Tunnel
+	stack          *tun2net.Net
+	dns            []netip.Addr
+	dialContext    context.Context
+	volume         uint64
+	dhcp           *dhcp.Client
+	lease          *dhcp.Lease
+	leaseCancel    context.CancelFunc
 }
 
 func dialLegacy(ctx context.Context, cfg Config) (*legacyClient, error) {
@@ -311,14 +314,13 @@ func (c *legacyClient) install(r ikev1.Result) error {
 	if !address.IsValid() {
 		return errors.New("IPsec gateway did not assign an IPv4 address")
 	}
-	c.mu.RLock()
-	existingTunnel := c.tun
-	c.mu.RUnlock()
-	if existingTunnel != nil && existingTunnel.Config().LocalIP != address {
-		return errors.New("IPsec renewal changed the client address")
-	}
 	tc := tun2net.TunConfig{LocalIP: address, Netmask: netip.MustParseAddr("255.255.255.255"), DNS: dns, MTU: 1400}
 	c.mu.Lock()
+	c.updateBrowserSubnets(r.ModeCfg, address, dns)
+	if c.tun != nil && c.tun.Config().LocalIP != address {
+		c.mu.Unlock()
+		return errors.New("IPsec renewal changed the client address")
+	}
 	if c.tun != nil {
 		c.previousSA = c.sa
 		c.previousUntil = time.Now().Add(30 * time.Second)
@@ -405,6 +407,10 @@ func (c *legacyClient) Close() error {
 			c.rawESP.Close()
 		}
 		c.mu.Lock()
+		if c.retireBrowser != nil {
+			c.retireBrowser()
+			c.retireBrowser = nil
+		}
 		control, renewing := c.control, c.renewing
 		c.renewing = nil
 		clear(c.controlConfig.PSK)

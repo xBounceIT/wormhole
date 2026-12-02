@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -27,19 +26,20 @@ import (
 )
 
 type config struct {
-	Options      *ipsec.FortinetOptions `json:"options"`
-	Username     string                 `json:"username"`
-	Password     string                 `json:"password"`
-	ClientCert   string                 `json:"client_cert"`
-	ClientKey    string                 `json:"client_key"`
-	CaCert       string                 `json:"ca_cert"`
-	Host         string                 `json:"host"`
-	Port         int                    `json:"port"`
-	PreSharedKey string                 `json:"pre_shared_key"`
-	LocalID      string                 `json:"local_id"`
-	RemoteID     string                 `json:"remote_id"`
-	SamlUID      string                 `json:"saml_uid"`
-	SamlToken    string                 `json:"saml_token"`
+	BrowserSplitTunnel bool                   `json:"browser_split_tunnel"`
+	Options            *ipsec.FortinetOptions `json:"options"`
+	Username           string                 `json:"username"`
+	Password           string                 `json:"password"`
+	ClientCert         string                 `json:"client_cert"`
+	ClientKey          string                 `json:"client_key"`
+	CaCert             string                 `json:"ca_cert"`
+	Host               string                 `json:"host"`
+	Port               int                    `json:"port"`
+	PreSharedKey       string                 `json:"pre_shared_key"`
+	LocalID            string                 `json:"local_id"`
+	RemoteID           string                 `json:"remote_id"`
+	SamlUID            string                 `json:"saml_uid"`
+	SamlToken          string                 `json:"saml_token"`
 }
 
 // Three admitted 4096-byte strings can expand sixfold under JSON escaping.
@@ -187,44 +187,6 @@ func (quietLogger) Logf(string, ...any) {}
 
 type connectFunc func(context.Context, ipsec.Config) (tunnelClient, error)
 
-// Bound idle SOCKS handshakes to the tunnel lifetime as well as active streams.
-// sockstun's context-aware pump starts only after its greeting has completed.
-type contextListener struct {
-	net.Listener
-	ctx context.Context
-}
-type contextConn struct {
-	net.Conn
-	done chan struct{}
-	once sync.Once
-}
-
-func (c *contextConn) Close() error {
-	c.once.Do(func() { close(c.done) })
-	return c.Conn.Close()
-}
-func (c *contextConn) CloseWrite() error {
-	if writer, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return writer.CloseWrite()
-	}
-	return nil
-}
-func (l contextListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	wrapped := &contextConn{Conn: c, done: make(chan struct{})}
-	go func() {
-		select {
-		case <-l.ctx.Done():
-			_ = wrapped.Close()
-		case <-wrapped.done:
-		}
-	}()
-	return wrapped, nil
-}
-
 func run(ctx context.Context, input io.Reader, output io.Writer, connect connectFunc) error {
 	reader := bufio.NewReaderSize(input, maxConfigBytes+1)
 	cfg, err := readConfig(reader)
@@ -293,16 +255,49 @@ func run(ctx context.Context, input io.Reader, output io.Writer, connect connect
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return errors.New("could not start Fortinet IPsec proxy")
+	var dial sockstun.Dialer = vpnDialer{client}
+	if cfg.BrowserSplitTunnel {
+		n := ipsec.BrowserNetwork(ctx, client)
+		var split bool
+		dial, split = ipsecBrowserDialers(dial, n)
+		if split {
+			stop := context.AfterFunc(n.Lifetime, cancel)
+			defer stop()
+		}
 	}
-	defer listener.Close()
-	if _, err := fmt.Fprintf(output, "READY %d\n", listener.Addr().(*net.TCPAddr).Port); err != nil {
-		return errors.New("could not publish Fortinet IPsec proxy")
+	return sockstun.ServeEndpoints(ctx, output, dial, nil, func(ctx context.Context, ln net.Listener, d sockstun.Dialer) error {
+		return sockstun.Serve(ctx, ln, d, quietLogger{})
+	})
+}
+
+func ipsecBrowserDialers(dial sockstun.Dialer, n ipsec.FortinetBrowserNetwork) (sockstun.Dialer, bool) {
+	var includes []netip.Prefix
+	has4, has6 := false, false
+	for _, local := range n.Local {
+		if local.IsValid() {
+			if local.Addr().Is4() {
+				has4 = true
+			} else {
+				has6 = true
+			}
+		}
 	}
-	go func() { <-ctx.Done(); _ = listener.Close() }()
-	return sockstun.Serve(ctx, contextListener{listener, ctx}, vpnDialer{client}, quietLogger{})
+	for _, prefix := range n.Subnets {
+		if !prefix.IsValid() || (prefix.Addr().Is4() && has4) || (prefix.Addr().Is6() && has6) {
+			includes = append(includes, prefix)
+		}
+	}
+	if routes := sockstun.RoutesFromPrefixes(includes, nil, n.DNS); routes != nil {
+		for _, local := range n.Local {
+			if local.IsValid() {
+				routes.Protect(local)
+			}
+		}
+		pair := sockstun.WithBrowserRoutes(vpnDialer{n.Tunnel}, routes, sockstun.LookupBrowserDNS(n.Tunnel, n.DNS, has4, has6), func(context.Context) context.Context { return n.Lifetime })
+		pair.Dialer = dial
+		return pair, true
+	}
+	return dial, false
 }
 
 func main() {

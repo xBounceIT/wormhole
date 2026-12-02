@@ -6,7 +6,7 @@
 // Protocol with the parent (mirrors wormhole-wgproxy):
 //
 //   - stdin:  one JSON object on the first line, then EOF acts as the shutdown signal.
-//   - stdout: a single line "READY <port>\n" once the SOCKS5 listener is up AND the
+//   - stdout: "READY <port> [browser-port]\n" once the listeners are up AND the
 //             OpenVPN session is in the CONNECTED state.
 //   - stderr: structured log lines (one per event, free-form text).
 //
@@ -56,8 +56,9 @@ type config struct {
 	ChallengeResponse string `json:"challenge_response"`
 	// Stormshield gateways may omit DNS or push internal-only resolvers. Public
 	// lookups can then use public resolvers, still exclusively through the tunnel.
-	PublicDNSFallback bool `json:"public_dns_fallback"`
-	DialFailureEvents bool `json:"dial_failure_events"`
+	PublicDNSFallback  bool `json:"public_dns_fallback"`
+	DialFailureEvents  bool `json:"dial_failure_events"`
+	BrowserSplitTunnel bool `json:"browser_split_tunnel"`
 	// Stable Windows adapter IDs and effective profile remotes for the OUTER OpenVPN
 	// transport. The native shim prefers DNS through those adapters, falls back to the
 	// system resolver when physical DNS is blocked, and refreshes the current interface
@@ -71,6 +72,11 @@ type transportRemote struct {
 	Host     string `json:"host"`
 	Port     string `json:"port"`
 	Protocol string `json:"protocol"`
+}
+
+type vpnDialers struct {
+	vpn     sockstun.Dialer
+	browser sockstun.Dialer
 }
 
 func logf(format string, args ...any) {
@@ -127,18 +133,18 @@ func run(cliMock bool) error {
 		}
 	}()
 
-	var dial sockstun.Dialer
+	var dial vpnDialers
 	var cleanup func()
 
 	if mock {
 		logf("mock mode: skipping OpenVPN, dialing via OS sockets")
-		dial = sockstun.OSDialer{}
+		dial.vpn = sockstun.OSDialer{}
 		cleanup = func() {}
 	} else {
 		if cfg.ProfileOvpn == "" {
 			return fmt.Errorf("profile_ovpn is required in real (non-mock) mode")
 		}
-		d, c, err := startOpenVpn(ctx, cfg)
+		d, c, err := startOpenVpn(ctx, cancel, cfg)
 		if err != nil {
 			return fmt.Errorf("openvpn start: %w", err)
 		}
@@ -147,26 +153,17 @@ func run(cliMock bool) error {
 	}
 	defer cleanup()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("socks5 listen: %w", err)
-	}
-	defer ln.Close()
+	return serveVPN(ctx, dial, cfg.DialFailureEvents && !mock, os.Stdout)
+}
 
-	port := ln.Addr().(*net.TCPAddr).Port
-	fmt.Fprintf(os.Stdout, "READY %d\n", port)
-	_ = os.Stdout.Sync()
-	logf("socks5 listening on 127.0.0.1:%d", port)
+func serveVPN(ctx context.Context, dial vpnDialers, reportFailures bool, out io.Writer) error {
+	return sockstun.ServeEndpoints(ctx, out, sockstun.BrowserDialers{Dialer: dial.vpn, Browser: dial.browser}, nil, func(ctx context.Context, ln net.Listener, d sockstun.Dialer) error {
+		if reportFailures {
+			d = newReportingTunnelDialer(ctx, d, out)
+		}
+		return sockstun.Serve(ctx, ln, d, stderrLogger{})
+	})
 
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-
-	if cfg.DialFailureEvents && !mock {
-		dial = newReportingTunnelDialer(ctx, dial, os.Stdout)
-	}
-	return sockstun.Serve(ctx, ln, dial, stderrLogger{})
 }
 
 func validateTransportIsolation(cfg config) error {

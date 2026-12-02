@@ -21,6 +21,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   net as electronNet,
   Notification,
   screen,
@@ -199,6 +200,7 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  fetchDocumentFavicon,
   browserHttpFailure,
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
@@ -521,6 +523,7 @@ type NativeBackendCommand = {
   keysym?: number;
   tunnelConfigId?: string;
   dedicated?: boolean;
+  browserRoute?: boolean;
   promptId?: string;
   value?: string;
   cancelled?: boolean;
@@ -3491,6 +3494,7 @@ class NativeBackendProcess {
     tunnelConfigId?: string;
     progressSessionId?: string;
     dedicated?: boolean;
+    browserRoute?: boolean;
   }): Promise<{
     active: boolean;
     socksEndpoint: string;
@@ -3506,6 +3510,7 @@ class NativeBackendProcess {
         tunnelConfigId: request.tunnelConfigId,
         progressSessionId: request.progressSessionId,
         dedicated: request.dedicated,
+        browserRoute: request.browserRoute,
       },
       tunnelTestTimeoutMs,
     );
@@ -5051,6 +5056,7 @@ class WebSurfaceManager {
         this.tunnelLeaseOwners.set(request.sessionId, owner);
         openingTunnelBackend = getNativeBackend();
         tunnelRoute = await openingTunnelBackend.acquireTunnelRoute({
+          browserRoute: true,
           onExit: () => this.webTunnelExited(request.sessionId, leaseId),
           leaseId,
           nodeId: request.nodeId,
@@ -6992,6 +6998,7 @@ class WebSurfaceManager {
       this.tunnelLeaseOwners.set(sessionId, owner);
       const backend = getNativeBackend();
       const route = await backend.acquireTunnelRoute({
+        browserRoute: true,
         onExit: () => this.webTunnelExited(sessionId, leaseId),
         leaseId,
         tunnelConfigId: vpn.configId,
@@ -7237,6 +7244,7 @@ class WebSurfaceManager {
     this.observeBrowserRequests(contents, record);
     let faviconRequest: AbortController | undefined;
     let faviconSources: string | undefined;
+    let canLoadDocumentIcon = false;
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     contents.on('before-input-event', (event, input) => {
       if (
@@ -7484,23 +7492,28 @@ class WebSurfaceManager {
       if (leave && isCurrent()) event.preventDefault();
       else update({ isLoading: false });
     });
-    contents.on('did-navigate', () => {
+    contents.on('did-navigate', (_event, _url, httpResponseCode) => {
       faviconRequest?.abort();
       faviconSources = undefined;
+      canLoadDocumentIcon = httpResponseCode >= 200 && httpResponseCode < 400;
       update({ favicon: undefined });
     });
-    contents.on('page-favicon-updated', (_event, favicons: string[]) => {
+    const loadFavicon = (favicons: string[]) => {
       if (record.disposed || record.tabs.get(tabId) !== view || !authSession.isAccessAllowed)
         return;
+      const pageUrl = contents.getURL();
+      const page = URL.parse(pageUrl);
+      if (!page || !['http:', 'https:'].includes(page.protocol) || !routeNavigation(pageUrl))
+        return;
+      const defaultIcon = new URL('/favicon.ico', page).href;
+      const declared = favicons.slice(0, 4);
       const candidates = [
         ...new Set(
-          favicons
-            .slice(0, 4)
-            .filter(
-              (candidate) =>
-                candidate.length <= webBrowserFaviconUrlLimit &&
-                (candidate.startsWith('data:image/') || !!routeNavigation(candidate)),
-            ),
+          [...declared, defaultIcon].filter(
+            (candidate) =>
+              candidate.length <= webBrowserFaviconUrlLimit &&
+              (candidate.startsWith('data:image/') || !!routeNavigation(candidate)),
+          ),
         ),
       ];
       const sources = JSON.stringify(candidates);
@@ -7509,17 +7522,27 @@ class WebSurfaceManager {
       faviconRequest?.abort();
       const request = new AbortController();
       faviconRequest = request;
-      const pageUrl = contents.getURL();
       const epoch = authSession.authorizationEpoch;
+      const deadline = Date.now() + 5_000;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
+      const leaseId = record.tunnelLeaseId;
       const isCurrent = () =>
         !request.signal.aborted &&
         isAuthorizationEpochCurrent(epoch) &&
         !record.disposed &&
+        record.tunnelLeaseId === leaseId &&
         !contents.isDestroyed() &&
-        contents.getURL() === pageUrl;
-      const timeout = setTimeout(() => request.abort(), 5_000);
-      timeout.unref();
+        URL.parse(contents.getURL())?.origin === page.origin &&
+        !!routeNavigation(pageUrl);
+      const resizePng = (bytes: Buffer) => {
+        const icon = nativeImage.createFromBuffer(bytes);
+        const { width, height } = icon.getSize();
+        return icon.isEmpty()
+          ? Buffer.alloc(0)
+          : icon.resize(width >= height ? { width: 32 } : { height: 32 }).toPNG();
+      };
       const client: Parameters<typeof fetchWebBrowserFavicon>[0] = {
+        resizePng,
         fetchData: (url, signal) => contents.session.fetch(url, { signal, credentials: 'omit' }),
         request: (url, origin) => {
           const nativeRequest = electronNet.request({
@@ -7536,6 +7559,7 @@ class WebSurfaceManager {
           });
           nativeRequest.once('response', ({ statusCode }) => {
             if (!isCurrent()) return;
+            if (statusCode === 404 && url === defaultIcon && !declared.includes(url)) return;
             const details = browserHttpFailure(statusCode, 'GET', responseUrl, 'favicon');
             if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
           });
@@ -7557,20 +7581,41 @@ class WebSurfaceManager {
         let favicon: string | undefined;
         for (const url of candidates) {
           if (!isCurrent()) return;
+          if (signal.aborted) break;
+          const routed = routeNavigation(url);
+          if (
+            record.target.ignoreCertErrors &&
+            page.protocol === 'https:' &&
+            page.origin === new URL(record.navigation.navigateUrl).origin &&
+            routed &&
+            URL.parse(routed)?.origin === page.origin
+          ) {
+            favicon = await fetchDocumentFavicon(
+              contents,
+              routed,
+              resizePng,
+              deadline,
+              signal,
+            ).catch(() => undefined);
+            if (!isCurrent()) return;
+            if (favicon) break;
+          }
           favicon = await fetchWebBrowserFavicon(
             client,
             pageUrl,
             url,
             routeNavigation,
-            request.signal,
+            signal,
           ).catch(() => undefined);
           if (favicon) break;
         }
-        if (isCurrent()) update({ favicon });
-      })()
-        .catch(() => undefined)
-        .finally(() => clearTimeout(timeout));
-    });
+        if (isCurrent()) {
+          if (!favicon) faviconSources = undefined;
+          update({ favicon });
+        }
+      })().catch(() => undefined);
+    };
+    contents.on('page-favicon-updated', (_event, favicons) => loadFavicon(favicons));
     contents.on('did-navigate-in-page', () => update());
     contents.on('page-title-updated', () => update());
     contents.on('did-start-loading', () => update({ isLoading: true, error: undefined }));
@@ -7579,6 +7624,7 @@ class WebSurfaceManager {
       // Chromium can finish loading its own error document after did-fail-load.
       // Retain the failure until the user starts another navigation.
       update({ isLoading: false });
+      if (canLoadDocumentIcon && !faviconSources) loadFavicon([]);
     });
     contents.on(
       'did-fail-load',
@@ -7592,6 +7638,9 @@ class WebSurfaceManager {
         // ERR_ABORTED is the normal companion to client-side redirects and must not turn a viable
         // connection into a failed tab.
         if (!isMainFrame || errorCode === -3 || record.disposed) return;
+        canLoadDocumentIcon = false;
+        faviconRequest?.abort();
+        faviconSources = undefined;
         recordDiagnostic('ERR', 'Browser navigation failed', { errorCode });
         update({ isLoading: false, error: describeWebLoadFailure(errorCode, errorDescription) });
       },

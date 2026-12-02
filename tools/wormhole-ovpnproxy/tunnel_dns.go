@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 	"golang.org/x/net/dns/dnsmessage"
-	"golang.org/x/net/publicsuffix"
 )
 
 // Both the pushed-DNS lookup and the fallback dialer belong to the same netstack.
@@ -31,7 +29,7 @@ func (r tunnelDNSResolver) LookupContextHost(ctx context.Context, host string) (
 	// The netstack resolver appends a dot itself. Normalize an already absolute
 	// name to avoid turning it into an invalid DNS question with two trailing dots.
 	host = strings.TrimSuffix(host, ".")
-	allowFallback := r.fallback && publicDNSName(host)
+	allowFallback := r.fallback && sockstun.PublicDNSName(host)
 	var primaryErr error
 	if r.primary != nil {
 		primaryCtx := ctx
@@ -84,7 +82,7 @@ func (r tunnelDNSResolver) LookupContextHost(ctx context.Context, host string) (
 	var fallbackErr error
 	for _, server := range servers {
 		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		addrs, err := lookupTunnelDNS(lookupCtx, r.tunnel, net.JoinHostPort(server, "53"), host, types)
+		addrs, err := sockstun.LookupTunnelDNS(lookupCtx, r.tunnel, net.JoinHostPort(server, "53"), host, types)
 		cancel()
 		if err == nil && len(addrs) > 0 {
 			return addrs, nil
@@ -96,38 +94,4 @@ func (r tunnelDNSResolver) LookupContextHost(ctx context.Context, host string) (
 	}
 	return nil, fmt.Errorf("cannot resolve %s through VPN DNS: %w", host,
 		errors.Join(primaryErr, fallbackErr, errors.New("public tunnel DNS returned no usable addresses")))
-}
-
-func publicDNSName(host string) bool {
-	// Single-label names, private suffixes (.local/.internal/.corp), literals and
-	// reverse zones must stay with the VPN's own DNS. An ICANN suffix alone is not
-	// a host; require a registrable domain as well.
-	host = strings.ToLower(host)
-	if len(host) == 0 || len(host) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, c := range []byte(label) {
-			if c != '-' && c != '_' && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
-				return false
-			}
-		}
-	}
-	if _, err := netip.ParseAddr(host); err == nil || strings.HasSuffix(host, ".arpa") || strings.HasSuffix(host, ".onion") {
-		return false
-	}
-	suffix, icann := publicsuffix.PublicSuffix(host)
-	// Public hosting/CDN suffixes (cloudfront.net, github.io, etc.) are in the
-	// PSL's PRIVATE section. Their parent ICANN suffix still makes them public.
-	for !icann {
-		_, parent, found := strings.Cut(suffix, ".")
-		if !found {
-			return false
-		}
-		suffix, icann = publicsuffix.PublicSuffix(parent)
-	}
-	return host != suffix
 }

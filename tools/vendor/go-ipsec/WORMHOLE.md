@@ -122,3 +122,5 @@ operating system remain integration checks; compilation is not interoperability.
 
 The completed adversarial finding ledger, clean-cycle evidence and final
 verification are recorded in `REVIEW.md`.
+
+The browser can read explicit IKEv2 CFG_REPLY subnets and IKEv1 Mode Config Unity split includes. An incomplete list disables split routing. A changed IKEv1 assignment retires the browser route before the new security association takes effect.

@@ -83,9 +83,10 @@ type ModeCfgReply struct {
 	// Banner, Domain and SplitInclude are the Cisco Unity attributes: a login
 	// message, a default search domain, and the destinations to route into the
 	// tunnel instead of taking a default route.
-	Banner       string
-	Domain       string
-	SplitInclude []*net.IPNet
+	Banner              string
+	Domain              string
+	SplitInclude        []*net.IPNet
+	InvalidSplitInclude bool
 
 	// AppVersion is the peer's free-text version string, for logs.
 	AppVersion string

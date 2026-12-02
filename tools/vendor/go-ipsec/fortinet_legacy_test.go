@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -243,5 +244,23 @@ func TestFortinetOptionsRejectUnsupportedOrMalformedProfiles(t *testing.T) {
 	cfg := Config{Server: "bad address", FortinetOptions: &options}
 	if _, err := dialLegacy(context.Background(), cfg); err == nil {
 		t.Fatal("invalid server accepted")
+	}
+}
+
+func TestBrowserSubnetsRetireOnModeConfigChange(t *testing.T) {
+	c := &legacyClient{cfg: Config{FortinetOptions: &FortinetOptions{}}}
+	net1 := &net.IPNet{IP: net.IPv4(8, 8, 8, 0), Mask: net.CIDRMask(24, 32)}
+	cfg := &ikev1.ModeCfgReply{SplitInclude: []*net.IPNet{net1}}
+	ip := netip.MustParseAddr("10.0.0.1")
+	c.updateBrowserSubnets(cfg, ip, nil)
+	network := BrowserNetwork(context.Background(), c)
+	c.updateBrowserSubnets(cfg, ip, nil)
+	if len(network.Subnets) != 1 || network.Subnets[0].String() != "8.8.8.0/24" || network.Lifetime.Err() != nil {
+		t.Fatal("valid mode config not retained")
+	}
+	cfg.InvalidSplitInclude = true
+	c.updateBrowserSubnets(cfg, ip, nil)
+	if network.Lifetime.Err() == nil || len(BrowserNetwork(context.Background(), c).Subnets) != 0 {
+		t.Fatal("obsolete IPsec split routes survived renegotiation")
 	}
 }
