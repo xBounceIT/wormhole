@@ -1,23 +1,44 @@
 import type { ClientRequest } from 'electron';
 
-export function browserHttpFailure(
-  status: number,
-  method: string,
-  address: string,
-  resource: 'document' | 'subresource' | 'favicon',
-) {
-  if (!Number.isInteger(status) || status < 400 || status > 599) return;
+type BrowserRequestResource = 'document' | 'subresource' | 'favicon';
+
+function browserRequestMetadata(method: string, address: string, resource: BrowserRequestResource) {
   const url = URL.parse(address);
   if (!url || !['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return;
   // Paths, queries, fragments and credentials can contain secrets. Keep only the origin.
   return {
-    status,
     method: /^(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|CONNECT|TRACE)$/.test(method)
       ? method
       : 'OTHER',
     origin: url.origin.slice(0, 256),
     resource,
   };
+}
+
+export function browserHttpFailure(
+  status: number,
+  method: string,
+  address: string,
+  resource: BrowserRequestResource,
+) {
+  if (!Number.isInteger(status) || status < 400 || status > 599) return;
+  const metadata = browserRequestMetadata(method, address, resource);
+  if (metadata) return { status, ...metadata };
+}
+
+export function browserNetworkFailure(
+  error: string,
+  method: string,
+  address: string,
+  resource: BrowserRequestResource,
+  route: 'direct' | 'vpn',
+) {
+  // Native errors can contain arbitrary messages. Only accept Chromium's symbolic code.
+  const code = /^net::(ERR_[A-Z0-9_]{1,60})$/.exec(error)?.[1];
+  // Redirects, tab closure and superseded favicon fetches use ERR_ABORTED normally.
+  if (!code || code === 'ERR_ABORTED') return;
+  const metadata = browserRequestMetadata(method, address, resource);
+  if (metadata) return { code, ...metadata, route };
 }
 
 export const webBrowserTabLimit = 32;

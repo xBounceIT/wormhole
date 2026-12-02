@@ -286,6 +286,7 @@ import {
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
   browserHttpFailure,
+  browserNetworkFailure,
   webBrowserFaviconUrlLimit,
   resolveWebBrowserAddress,
   webBrowserTabLimit,
@@ -8461,17 +8462,19 @@ class WebSurfaceManager {
     }
   }
 
-  private observeBrowserHttpResponses(contents: Electron.WebContents, record: WebSurfaceRecord) {
+  private observeBrowserRequests(contents: Electron.WebContents, record: WebSurfaceRecord) {
     const { id, session } = contents;
     this.diagnosticGuests.set(id, record);
     contents.once('destroyed', () => this.diagnosticGuests.delete(id));
     if (this.diagnosticSessions.has(session)) return;
     this.diagnosticSessions.add(session);
+    const activeGuest = (id: number | undefined) => {
+      const guest = id === undefined ? undefined : this.diagnosticGuests.get(id);
+      return guest && !guest.disposed && authSession.isAccessAllowed ? guest : undefined;
+    };
     // Observe a dedicated browser partition once, without touching its request/redirect policy.
     session.webRequest.onCompleted(({ webContentsId, statusCode, method, url, resourceType }) => {
-      const owner =
-        webContentsId === undefined ? undefined : this.diagnosticGuests.get(webContentsId);
-      if (!owner || owner.disposed || !authSession.isAccessAllowed) return;
+      if (!activeGuest(webContentsId)) return;
       const details = browserHttpFailure(
         statusCode,
         method,
@@ -8480,6 +8483,18 @@ class WebSurfaceManager {
       );
       // Persist each completed response, even when multiple independent requests fail alike.
       if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
+    });
+    session.webRequest.onErrorOccurred(({ webContentsId, error, method, url, resourceType }) => {
+      const guest = activeGuest(webContentsId);
+      if (!guest) return;
+      const details = browserNetworkFailure(
+        error,
+        method,
+        url,
+        resourceType === 'mainFrame' ? 'document' : 'subresource',
+        guest.route,
+      );
+      if (details) recordDiagnostic('INF', 'Browser network request failed', details, true);
     });
   }
 
@@ -8492,7 +8507,7 @@ class WebSurfaceManager {
     const contents = view.webContents;
     const cookieCheckpoint = this.vaultSessionOwners.get(sessionId)?.cookies;
     if (cookieCheckpoint) contents.on('did-finish-load', () => cookieCheckpoint.ready());
-    this.observeBrowserHttpResponses(contents, record);
+    this.observeBrowserRequests(contents, record);
     let faviconRequest: AbortController | undefined;
     let faviconSources: string | undefined;
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
@@ -8801,6 +8816,17 @@ class WebSurfaceManager {
             if (!isCurrent()) return;
             const details = browserHttpFailure(statusCode, 'GET', responseUrl, 'favicon');
             if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
+          });
+          nativeRequest.once('error', (error) => {
+            if (!isCurrent()) return;
+            const details = browserNetworkFailure(
+              error.message,
+              'GET',
+              responseUrl,
+              'favicon',
+              record.route,
+            );
+            if (details) recordDiagnostic('INF', 'Browser network request failed', details, true);
           });
           return nativeRequest;
         },

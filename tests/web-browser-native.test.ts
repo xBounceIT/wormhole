@@ -17,6 +17,7 @@ import {
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
   browserHttpFailure,
+  browserNetworkFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
@@ -82,6 +83,7 @@ after(async () => {
       'closeForContents',
       'backendStopped',
       'configureWebContents',
+      'observeBrowserRequests',
       'failBrowserTab',
       'sendEvent',
       'openExtensionTabInSession',
@@ -214,6 +216,9 @@ function browserHarness({
           },
           onCompleted(handler: unknown) {
             sessions.get(partition)!.responseObserver = handler;
+          },
+          onErrorOccurred(handler: unknown) {
+            sessions.get(partition)!.networkObserver = handler;
           },
         },
       });
@@ -412,6 +417,7 @@ function browserHarness({
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
     browserHttpFailure,
+    browserNetworkFailure,
     webBrowserFaviconUrlLimit,
     AbortController,
     clipboard: { writeText: (text: string) => copiedLinks.push(text) },
@@ -1384,6 +1390,69 @@ test('native popup links create sibling tabs and preserve opener support', async
   h.authSession.isAccessAllowed = false;
   assert.equal(popup.opens({ url: 'https://docs.internal/' }).action, 'deny');
   h.manager.close('browser-1');
+});
+
+test('browser request observers log only active managed guests in a shared partition', async () => {
+  const h = browserHarness();
+  await h.open();
+  const record = h.manager.surfaces.get('browser-1');
+  const first = record.view.webContents;
+  const session = h.sessions.get(record.partition)!;
+  const observeResponse = session.responseObserver;
+  const observeNetworkError = session.networkObserver;
+  assert.equal(typeof observeResponse, 'function');
+  assert.equal(typeof observeNetworkError, 'function');
+  if (typeof observeResponse !== 'function' || typeof observeNetworkError !== 'function') return;
+  await h.command('new-tab');
+  const secondId = record.view.webContents.id;
+  assert.notEqual(secondId, first.id);
+  assert.equal(session.networkObserver, observeNetworkError, 'Observe each partition only once');
+
+  const request = {
+    error: 'net::ERR_SOCKS_CONNECTION_FAILED',
+    url: 'https://cdn.example.test/private-path?token=fixture-secret',
+    method: 'GET',
+    resourceType: 'image',
+    webContentsId: secondId,
+  };
+  observeNetworkError({ ...request, webContentsId: undefined });
+  observeResponse({ ...request, webContentsId: 999, statusCode: 404 });
+  observeNetworkError({ ...request, error: 'net::ERR_ABORTED' });
+  assert.equal(h.diagnostics.length, 0);
+  observeNetworkError(request);
+  observeResponse({
+    ...request,
+    webContentsId: first.id,
+    resourceType: 'mainFrame',
+    statusCode: 503,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(h.diagnostics)), [
+    [
+      'INF',
+      'Browser network request failed',
+      {
+        code: 'ERR_SOCKS_CONNECTION_FAILED',
+        method: 'GET',
+        origin: 'https://cdn.example.test',
+        resource: 'subresource',
+        route: 'vpn',
+      },
+      true,
+    ],
+    [
+      'INF',
+      'Browser HTTP request failed',
+      { status: 503, method: 'GET', origin: 'https://cdn.example.test', resource: 'document' },
+      true,
+    ],
+  ]);
+
+  h.authSession.isAccessAllowed = false;
+  observeNetworkError(request);
+  h.manager.close('browser-1');
+  h.authSession.isAccessAllowed = true;
+  observeNetworkError(request);
+  assert.equal(h.diagnostics.length, 2, 'Locked and closed guests are never logged');
 });
 
 test('page failures, aborted loads and tab crashes keep the browser route alive', async () => {

@@ -13,6 +13,7 @@ import {
   readWebBrowserFavicon,
   fetchWebBrowserFavicon,
   browserHttpFailure,
+  browserNetworkFailure,
   webBrowserFaviconByteLimit,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
@@ -46,6 +47,28 @@ test('HTTP diagnostics record only bounded 4xx and 5xx status and safe request m
     browserHttpFailure(500, 'GET', `https://${'x'.repeat(400)}.test/`, 'subresource')?.origin
       .length,
     256,
+  );
+});
+
+test('network diagnostics omit secrets, routine aborts and non-Chromium errors', () => {
+  const url =
+    'https://fixture-secret:fixture-secret@assets.example.test:8443/path?key=fixture-secret#fragment';
+  assert.deepEqual(
+    browserNetworkFailure('net::ERR_SOCKS_CONNECTION_FAILED', 'GET', url, 'subresource', 'vpn'),
+    {
+      code: 'ERR_SOCKS_CONNECTION_FAILED',
+      method: 'GET',
+      origin: 'https://assets.example.test:8443',
+      resource: 'subresource',
+      route: 'vpn',
+    },
+  );
+  for (const error of ['net::ERR_ABORTED', 'net::ERR_FAILED: fixture-secret', 'fixture-secret']) {
+    assert.equal(browserNetworkFailure(error, 'GET', url, 'subresource', 'vpn'), undefined);
+  }
+  assert.equal(
+    browserNetworkFailure('net::ERR_FAILED', 'GET', 'data:image/svg+xml,test', 'favicon', 'direct'),
+    undefined,
   );
 });
 

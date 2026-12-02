@@ -138,8 +138,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
         fallbackPath: () => fixturePath.join(fixtureRoot, 'fallback.log'),
         now: () => new Date(2026, 0, 1, 12),
       });
-      const failureMarker = 'Browser HTTP request failed ';
-      const httpFailures = () => {
+      const requestFailures = (failureMarker) => {
         const file = fixturePath.join(fixtureRoot, 'logs', 'wormhole-20260101.log');
         if (!fixtureFs.existsSync(file)) return [];
         return fixtureFs.readFileSync(file, 'utf8').split('\\n').filter(line => line.includes(failureMarker)).map(line => {
@@ -148,6 +147,8 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           return JSON.parse(line.slice(line.indexOf(failureMarker) + failureMarker.length));
         });
       };
+      const httpFailures = () => requestFailures('Browser HTTP request failed ');
+      const networkFailures = () => requestFailures('Browser network request failed ');
       const reportWarning = () => {};
       const afterBitwardenPopupInputEvent = operation => operation();
       const releaseNativeTunnelLease = async () => {};
@@ -277,6 +278,11 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               return;
             }
             proxied.push(host);
+            if (host === 'offline-assets.example.com') {
+              client.off('data', receive);
+              client.end(Buffer.from([5, 4, 0, 1, 0, 0, 0, 0, 0, 0]));
+              return;
+            }
             const leftover = buffer.subarray(packetLength);
             client.pause();
             client.off('data', receive);
@@ -446,12 +452,31 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.deepEqual(svgPixels, { decoded: true, pixel: [255, 255, 255, 255] }, 'A third-party SVG must load and render through the browser VPN route');
           assert.ok(proxied.includes('assets.example.com'), 'External button images must use the same VPN route as the page');
           const outgoingFailures = httpFailures().length;
-          const badImage = 'http://assets.example.com:' + targetPort + '/http-status/500/fixture-secret?token=fixture-secret';
-          assert.equal(await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => resolve(true); image.onerror = () => resolve(false); image.src = ' + JSON.stringify(badImage) + '; })'), false);
-          await waitFor(() => httpFailures().length > outgoingFailures, 'Failed VPN image diagnostic');
+          const badResponse = 'http://assets.example.com:' + targetPort + '/http-status/500/fixture-secret?token=fixture-secret';
+          // Read the full response: Chromium can cancel a non-image body before
+          // an img element reaches onCompleted, which is not an HTTP observer failure.
+          assert.equal(await first.executeJavaScript('fetch(' + JSON.stringify(badResponse) + ').then(async response => { await response.text(); return response.status; })'), 500);
+          await waitFor(() => httpFailures().length > outgoingFailures, 'Failed VPN HTTP diagnostic');
           assert.deepEqual(httpFailures().slice(outgoingFailures), [
             { status: 500, method: 'GET', origin: 'http://assets.example.com:' + targetPort, resource: 'subresource' },
           ]);
+          // A live tunnel can refuse an external destination before any HTTP response.
+          const offlineOrigin = 'http://offline-assets.example.com:' + targetPort;
+          const offlineIcon = offlineOrigin + '/fixture-secret.svg?token=fixture-secret';
+          const offlineFailures = () => networkFailures().filter(item => item.origin === offlineOrigin);
+          const httpCountBeforeOffline = httpFailures().length;
+          assert.equal(await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => resolve(true); image.onerror = () => resolve(false); image.src = ' + JSON.stringify(offlineIcon) + '; })'), false);
+          await waitFor(() => offlineFailures().some(item => item.resource === 'subresource'), 'VPN image network failure');
+          first.emit('page-favicon-updated', {}, [offlineIcon]);
+          await waitFor(() => offlineFailures().some(item => item.resource === 'favicon'), 'VPN favicon network failure');
+          assert.ok(proxied.includes('offline-assets.example.com'), 'The failed origin was requested over SOCKS');
+          assert.equal(requests.includes('/fixture-secret.svg?token=fixture-secret'), false);
+          assert.equal(httpFailures().length, httpCountBeforeOffline, 'No HTTP response existed for the failed resource');
+          for (const item of offlineFailures()) {
+            assert.equal(item.route, 'vpn');
+            assert.equal(item.method, 'GET');
+            assert.match(item.code, /^ERR_SOCKS_CONNECTION_(FAILED|HOST_UNREACHABLE)$/);
+          }
           // Renderer menus must retain real page pixels while their native sibling is hidden.
           await first.executeJavaScript("document.body.style.background = 'rgb(40, 160, 80)'; window.overlayState = 42; true");
           const originalLease = record.tunnelLeaseId;
@@ -461,18 +486,22 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             first.startPainting();
             first.invalidate();
           });
-          // A paint notification can precede the offscreen surface becoming capturable.
+          const greenPagePixel = color => Math.abs(color[0] - 40) < 5 && Math.abs(color[1] - 160) < 5 && Math.abs(color[2] - 80) < 5;
+          const previewPixel = (data, mount = false) => owner.webContents.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => { if (' + mount + ') document.body.append(image); const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const ctx = canvas.getContext("2d"); ctx.drawImage(image, 0, 0); resolve(Array.from(ctx.getImageData(400, 400, 1, 1).data)); }; image.onerror = () => resolve([]); image.src = ' + JSON.stringify(data) + '; })');
+          // A paint notification can expose a previous compositor frame. Wait for
+          // the actual green page before asking the manager for its own JPEG.
           await waitFor(async () => {
-            try { return !(await first.capturePage()).isEmpty(); }
-            catch { return false; }
-          });
+            try {
+              const frame = await first.capturePage();
+              return !frame.isEmpty() && greenPagePixel(await previewPixel(frame.toDataURL()));
+            } catch { return false; }
+          }, 'Updated page pixels');
           const pageBounds = { sessionId: 'routed', x: 0, y: 0, width: 900, height: 650, visible: true };
           const previewId = randomUUID();
           const preview = await manager.setBounds(owner, { ...pageBounds, visible: false, capturePreview: true, previewId });
           assert.ok(preview && preview.startsWith('data:image/jpeg;base64,'));
           assert.equal(record.view.getVisible(), true, 'Keep the live page until the renderer has painted');
-          const color = await owner.webContents.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => { document.body.append(image); const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const ctx = canvas.getContext("2d"); ctx.drawImage(image, 0, 0); resolve(Array.from(ctx.getImageData(400, 400, 1, 1).data)); }; image.onerror = () => resolve([]); image.src = ' + JSON.stringify(preview) + '; })');
-          assert.ok(Math.abs(color[0] - 40) < 5 && Math.abs(color[1] - 160) < 5 && Math.abs(color[2] - 80) < 5, 'The overlay must show page pixels, not an empty capture');
+          assert.ok(greenPagePixel(await previewPixel(preview, true)), 'The overlay must show page pixels, not an empty capture');
           await manager.setBounds(owner, { ...pageBounds, visible: false, previewId });
           assert.equal(record.view.getVisible(), false);
           await owner.webContents.executeJavaScript('document.querySelector("img").remove()');
