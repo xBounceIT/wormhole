@@ -889,9 +889,22 @@ func TestTunnelSidecarStartupFailureInvalidatesOnlyActionableProviderCaches(t *t
 	if err := os.WriteFile(stormshieldPath, []byte("cache"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = tunnelSidecarStartupFailure(snapshot, json.RawMessage(`{"_WormholeStormshieldOptimisticCache":true}`), "wormhole-ovpnproxy", "transport failed", 1)
+	settings = json.RawMessage(`{"_WormholeStormshieldOptimisticCache":true,"Mode":0,"UseOtp":true}`)
+	for _, stderr := range []string{"AUTH_FAILED", "TRANSPORT_ERROR CONNECTION_TIMEOUT", "transport failed", ""} {
+		message := tunnelSidecarStartupFailure(snapshot, settings, "wormhole-ovpnproxy", stderr, 1)
+		if _, err := os.Stat(stormshieldPath); err != nil {
+			t.Fatalf("Stormshield startup failure %q cleared the cache: %v", stderr, err)
+		}
+		if !strings.Contains(message.Error(), "new code") || strings.Contains(message.Error(), "cleared") {
+			t.Fatalf("Stormshield startup failure %q guidance = %v", stderr, message)
+		}
+	}
+	message = tunnelSidecarStartupFailure(snapshot, settings, "wormhole-ovpnproxy", "VERIFY ERROR certificate expired", 1)
 	if _, err := os.Stat(stormshieldPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("optimistic Stormshield cache was retained: %v", err)
+		t.Fatalf("rejected Stormshield cache was retained: %v", err)
+	}
+	if !strings.Contains(message.Error(), "cleared") {
+		t.Fatalf("Stormshield cache reset was not explained: %v", message)
 	}
 
 	snapshot.kind = 5
