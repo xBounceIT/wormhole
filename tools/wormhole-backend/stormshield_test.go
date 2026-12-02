@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -412,9 +413,14 @@ func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
 		})
 	}
 	downloads := make(chan string, 12)
+	var hashUnavailable atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/auth/v1/sslvpn/hash":
+			if hashUnavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			_, _ = w.Write([]byte(hash))
 		case "/auth/config.html":
 			if r.Method != http.MethodPost || r.ParseForm() != nil {
@@ -474,7 +480,7 @@ func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
 			dir := t.TempDir()
 			snapA := tunnelConfigSnapshot{databasePath: filepath.Join(dir, "workspace-a.db"), id: tunnelA, kind: 4}
 			snapB := tunnelConfigSnapshot{databasePath: filepath.Join(dir, tc.databaseB), id: tc.idB, kind: 4}
-			start := func(base tunnelConfigSnapshot, user string, cold bool) {
+			prepare := func(base tunnelConfigSnapshot, user string) tunnelConfigSnapshot {
 				snapshot := base // A fresh process start receives a fresh protected settings payload.
 				snapshot.prompt = prompt
 				snapshot.settings, _ = json.Marshal(map[string]any{
@@ -482,6 +488,10 @@ func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
 					"Username": user, "Password": "fixture-password", "Mode": 0, "UseOtp": true,
 					"TrustServerCertificate": true,
 				})
+				return snapshot
+			}
+			start := func(base tunnelConfigSnapshot, user string, cold bool) {
+				snapshot := prepare(base, user)
 				before := prompts
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
@@ -520,6 +530,23 @@ func TestStormshieldStartsKeepDownloadedProfileIsolated(t *testing.T) {
 			start(snapB, "profile-b", true)
 			start(snapB, "profile-b", false)
 			start(snapA, "profile-a", false)
+			hashUnavailable.Store(true)
+			defer hashUnavailable.Store(false)
+			snapshot := prepare(snapA, "profile-a")
+			// A local fixture rejects the OTP after the optional hash endpoint
+			// became temporarily unavailable. The next fresh OTP should go to
+			// the data plane directly, without downloading another profile.
+			ctx := withTunnelPromptHandler(context.Background(), prompt)
+			effective, err := prepareStormshieldProfile(ctx, snapshot.settings, snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message := tunnelSidecarStartupFailure(snapshot, effective, "wormhole-ovpnproxy", "AUTH_FAILED fixture rejection", 1); !strings.Contains(message.Error(), "new code") {
+				t.Fatalf("rejected OTP guidance = %v", message)
+			}
+			start(snapA, "profile-a", false)
+			start(snapB, "profile-b", false)
+			hashUnavailable.Store(false)
 			if snapA.id != snapB.id || snapA.databasePath != snapB.databasePath {
 				stormshieldCache.clear(snapB)
 				start(snapA, "profile-a", false)

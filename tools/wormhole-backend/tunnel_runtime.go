@@ -859,7 +859,13 @@ func tunnelSidecarStartupFailure(
 				return errors.New("couldn't start the VPN tunnel: the cached WatchGuard profile was rejected and has been cleared; reconnect to download a fresh profile")
 			}
 		case 4:
-			if tunnelSettingBool(values, "_WormholeStormshieldOptimisticCache") {
+			// A missing portal hash does not mean the cached profile is stale.
+			// Only discard it when OpenVPN supplies evidence of a profile or
+			// certificate problem, never after an OTP or transport failure.
+			profileRejected := strings.Contains(lower, "ovpn_load_profile failed") ||
+				strings.Contains(lower, "verify error") || strings.Contains(lower, "cert_verify_fail")
+			if tunnelSettingBool(values, "_WormholeStormshieldOptimisticCache") &&
+				profileRejected && !authFailure && !transientTransport {
 				path := stormshieldCachePath(snapshot, providerCacheIdentity(4, values))
 				if path != "" {
 					removeProtectedTunnelFileIfCurrent(snapshot, path)
