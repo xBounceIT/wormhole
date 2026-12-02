@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -11,7 +23,7 @@ const require = createRequire(import.meta.url);
 const braces = require('braces');
 const CachePolicy = require('http-cache-semantics');
 
-test('every locked dependency affected by the October advisories uses a patched release', () => {
+test('every locked copy of selected advisory dependencies uses a patched release', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   const semver = require('semver');
   for (const [dependency, minimum] of [
@@ -22,9 +34,13 @@ test('every locked dependency affected by the October advisories uses a patched 
     ['follow-redirects', '1.16.1'],
     ['ip-address', '10.7.4'],
     ['hono', '4.13.11'],
+    ['cross-spawn', '7.1.0'],
+    ['tar', '8.0.5'],
   ]) {
-    const entries = Object.entries(lock.packages).filter(([location]) =>
-      location.endsWith(`node_modules/${dependency}`),
+    const entries = Object.entries(lock.packages).filter(
+      ([location, metadata]) =>
+        !metadata.link &&
+        (metadata.name === dependency || location.endsWith('node_modules/' + dependency)),
     );
     // CLI updates can remove transitive packages; validate every remaining copy.
     for (const [location, metadata] of entries) {
@@ -32,6 +48,74 @@ test('every locked dependency affected by the October advisories uses a patched 
     }
   }
 });
+
+test('cross-spawn preserves ordinary build-tool arguments', () => {
+  const buildRequire = createRequire(require.resolve('builder-util'));
+  const { sync } = buildRequire('cross-spawn');
+  const argument = 'ordinary build argument with spaces';
+  const child = sync(process.execPath, ['-p', 'process.argv[1]', argument], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), argument);
+});
+
+test(
+  'packager and node-gyp extract a regular archive from their actual input types',
+  { timeout: 10000 },
+  async (t) => {
+    const packager = createRequire(require.resolve('app-builder-lib'))('tar');
+    const rebuild = createRequire(require.resolve('@electron/rebuild'));
+    const nodeGyp = createRequire(rebuild.resolve('node-gyp'))('tar');
+    const sandbox = mkdtempSync(join(tmpdir(), 'wormhole-tar-'));
+    const source = join(sandbox, 'package');
+    const archive = join(sandbox, 'fixture.tar.gz');
+    const input = join(source, 'fixture.h');
+    const ignored = join(source, 'fixture.txt');
+    const destination = join(sandbox, 'output');
+    const output = join(destination, 'fixture.h');
+    const contents = 'ordinary build artifact';
+    mkdirSync(source);
+    mkdirSync(destination);
+    t.after(() => {
+      for (const file of [output, join(destination, 'fixture.txt'), archive, input, ignored]) {
+        try {
+          unlinkSync(file);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+      for (const dir of [destination, source, sandbox]) rmdirSync(dir);
+    });
+    writeFileSync(input, contents);
+    writeFileSync(ignored, 'not a header');
+    await packager.create({ cwd: sandbox, file: archive, gzip: true }, [
+      'package/fixture.h',
+      'package/fixture.txt',
+    ]);
+    const extractOptions = { cwd: destination, strip: 1, filter: (path) => path.endsWith('.h') };
+    for (const extract of [
+      () => packager.extract({ ...extractOptions, file: archive }),
+      () => nodeGyp.extract({ ...extractOptions, file: archive }),
+      () =>
+        pipeline(createReadStream(archive, { highWaterMark: 97 }), nodeGyp.extract(extractOptions)),
+    ]) {
+      await extract();
+      assert.equal(readFileSync(output, 'utf8'), contents);
+      assert.equal(existsSync(join(destination, 'fixture.txt')), false);
+      unlinkSync(output);
+    }
+    await assert.rejects(
+      pipeline(createReadStream(archive), nodeGyp.extract(extractOptions), {
+        signal: AbortSignal.abort(),
+      }),
+      { name: 'AbortError' },
+    );
+    assert.equal(existsSync(output), false);
+  },
+);
 
 test('redirects strip object and array credential headers only when crossing origins', async (t) => {
   const consumerRequire = createRequire(require.resolve('axios'));
