@@ -99,6 +99,7 @@ import { isWormholeShortcutSuppressed, markWormholeShortcutSuppressed } from './
 import { buildMcpConfig, type McpClient } from './mcp-config';
 import {
   isUpdateInstallable,
+  macUpdateInstructions,
   shouldShowReleaseNotes,
   shouldOfferUpdate,
   updateStatusMessage,
@@ -161,16 +162,11 @@ import {
   shouldFinishSftpClose,
   shouldRefreshSftpPane,
   nextSftpOperationRefreshRequests,
-  nextSftpTransferRefreshRequests,
+  applySftpTransferEvent,
   removeSftpTransferRow,
-  settleSftpTransferRows,
   sftpTransferItemKey,
-  updateSftpTransferError,
   type SftpBrowserState,
-  type SftpConflict,
   type SftpPaneState,
-  type SftpTransferDestination,
-  type SftpTransferRow,
 } from './sftp-state';
 import {
   AlertCircle,
@@ -2489,6 +2485,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     }
     setUpdateBusy(true);
     setUpdateDownloadProgress(0);
+    const platform = window.wormhole.platform;
     setUpdateStatus('Downloading…');
     try {
       const installerPath = await window.wormhole.downloadUpdate({
@@ -2497,8 +2494,13 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         ...(latest.installerSha256 ? { installerSha256: latest.installerSha256 } : {}),
         ...(latest.installerSize != null ? { installerSize: latest.installerSize } : {}),
       });
-      const platform = window.wormhole.platform;
-      setUpdateStatus(platform === 'linux' ? 'Opening download location…' : 'Launching installer…');
+      setUpdateStatus(
+        platform === 'darwin'
+          ? 'Download verified. Closing Wormhole and opening the disk image…'
+          : platform === 'linux'
+            ? 'Opening download location…'
+            : 'Launching installer…',
+      );
       const installation = await window.wormhole.installUpdate(installerPath);
       if (installation.appWillQuit) return;
       setUpdateStatus(
@@ -2853,6 +2855,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                       error: event.error,
                     }),
                 knownOperationIds,
+                treeRevisions: event.error
+                  ? session.sftp.treeRevisions
+                  : {
+                      ...session.sftp.treeRevisions,
+                      [event.pane]: event.requestId,
+                    },
                 refreshRequests: nextSftpOperationRefreshRequests(session.sftp.refreshRequests, {
                   id: event.requestId,
                   pane: event.pane,
@@ -2862,126 +2870,10 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               },
             };
           }
-          if (event.type === 'sftp.conflict') {
-            if (
-              !session.sftp ||
-              session.sftp.status === 'closing' ||
-              !session.sftp.knownTransferIds?.[event.transferId]
-            ) {
-              return session;
-            }
-            const conflict: SftpConflict = {
-              transferId: event.transferId,
-              itemId: event.itemId,
-              direction: event.direction,
-              displayName: event.displayName,
-              path: event.path,
-              incomingSize: event.incomingSize,
-              existingSize: event.existingSize,
-              existingIsDirectory: event.existingIsDirectory,
-            };
-            return { ...session, sftp: { ...session.sftp, conflict } };
-          }
-          if (event.type === 'sftp.transfer') {
-            if (
-              !session.sftp ||
-              session.sftp.status === 'closing' ||
-              !session.sftp.knownTransferIds?.[event.transferId]
-            ) {
-              return session;
-            }
-            if (
-              event.transferState === 'batch-failed' ||
-              event.transferState === 'batch-completed' ||
-              event.transferState === 'batch-cancelled'
-            ) {
-              const knownTransferIds = {
-                ...(session.sftp.knownTransferIds ?? {}),
-              };
-              delete knownTransferIds[event.transferId];
-              const { [event.transferId]: destination, ...transferDestinations } =
-                session.sftp.transferDestinations ?? {};
-              const currentPath =
-                destination?.pane === 'local' ? session.sftp.local?.path : session.sftp.path;
-              const refreshRequests = nextSftpTransferRefreshRequests(
-                session.sftp.refreshRequests,
-                event.transferId,
-                destination,
-                currentPath,
-              );
-              return {
-                ...session,
-                sftp: {
-                  ...session.sftp,
-                  knownTransferIds,
-                  transferDestinations:
-                    Object.keys(transferDestinations).length > 0 ? transferDestinations : undefined,
-                  refreshRequests,
-                  ...updateSftpTransferError(
-                    session.sftp,
-                    event.transferId,
-                    event.transferState === 'batch-failed' ? event.error : undefined,
-                  ),
-                  conflict:
-                    session.sftp.conflict?.transferId === event.transferId
-                      ? undefined
-                      : session.sftp.conflict,
-                  transfers:
-                    event.transferState === 'batch-failed'
-                      ? settleSftpTransferRows(
-                          session.sftp.transfers ?? [],
-                          event.transferId,
-                          'failed',
-                          event.error,
-                        )
-                      : event.transferState === 'batch-cancelled'
-                        ? settleSftpTransferRows(
-                            session.sftp.transfers ?? [],
-                            event.transferId,
-                            'cancelled',
-                          )
-                        : session.sftp.transfers,
-                },
-              } as Session;
-            }
-            if (!event.itemId || !event.direction || !event.displayName) return session;
-            const transfers = [...(session.sftp.transfers ?? [])];
-            const index = transfers.findIndex(
-              (transfer) =>
-                transfer.transferId === event.transferId && transfer.itemId === event.itemId,
-            );
-            const previous = index >= 0 ? transfers[index] : undefined;
-            const nextTransfer: SftpTransferRow = {
-              transferId: event.transferId,
-              itemId: event.itemId,
-              direction: event.direction,
-              displayName: event.displayName,
-              expectedBytes: event.expectedBytes ?? previous?.expectedBytes ?? 0,
-              bytesTransferred: event.bytesTransferred ?? previous?.bytesTransferred ?? 0,
-              state:
-                event.transferState === 'progress'
-                  ? 'progress'
-                  : event.transferState === 'running'
-                    ? 'running'
-                    : event.transferState,
-              error: event.error,
-            };
-            if (index >= 0) transfers[index] = nextTransfer;
-            else transfers.push(nextTransfer);
-            return {
-              ...session,
-              sftp: {
-                ...session.sftp,
-                transfers,
-                ...updateSftpTransferError(session.sftp, event.transferId),
-                conflict:
-                  session.sftp.conflict?.transferId === event.transferId &&
-                  session.sftp.conflict.itemId === event.itemId &&
-                  event.transferState !== 'failed'
-                    ? undefined
-                    : session.sftp.conflict,
-              },
-            } as Session;
+          if (event.type === 'sftp.conflict' || event.type === 'sftp.transfer') {
+            if (!session.sftp) return session;
+            const sftp = applySftpTransferEvent(session.sftp, event);
+            return sftp === session.sftp ? session : { ...session, sftp };
           }
           if (event.type === 'sftp.closed') {
             return shouldApplySftpClosed(session.sftp) ? { ...session, sftp: undefined } : session;
@@ -4967,7 +4859,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 transferError: undefined,
                 transferErrorTransferId: undefined,
                 conflict: undefined,
-                knownTransferIds: {},
                 knownOperationIds: {},
               },
             }
@@ -5367,7 +5258,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       });
   }
 
-  function startSftpTransfer(
+  async function startSftpTransfer(
     sessionId: string,
     direction: 'local-to-remote' | 'remote-to-local' | 'local-to-local',
     destinationPath: string,
@@ -5381,10 +5272,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     const session = sessions.find((candidate) => candidate.id === sessionId);
     if (!session?.backendSessionId || !session.sftp || session.sftp.status === 'closing') return;
     const transferId = `sftp-transfer-${++sftpPaneRequestSequence.current}`;
-    const destination: SftpTransferDestination = {
-      pane: direction === 'local-to-remote' ? 'remote' : 'local',
-      path: destinationPath,
-    };
     setSessions((current) =>
       current.map((candidate) =>
         candidate.id === sessionId && candidate.sftp
@@ -5392,83 +5279,51 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               ...candidate,
               sftp: {
                 ...candidate.sftp,
-                knownTransferIds: {
-                  ...(candidate.sftp.knownTransferIds ?? {}),
-                  [transferId]: true,
-                },
-                transferDestinations: {
-                  ...(candidate.sftp.transferDestinations ?? {}),
-                  [transferId]: destination,
+                pendingTransfers: {
+                  ...candidate.sftp.pendingTransfers,
+                  [transferId]: {
+                    pane: direction === 'local-to-remote' ? 'remote' : 'local',
+                    path: destinationPath,
+                    preparing: true,
+                  },
                 },
               },
             }
           : candidate,
       ),
     );
-    const api = window.wormhole;
-    if (!api) {
-      setSessions((current) =>
-        current.map((candidate) => {
-          if (candidate.id !== sessionId || !candidate.sftp) return candidate;
-          const knownTransferIds = {
-            ...(candidate.sftp.knownTransferIds ?? {}),
-          };
-          delete knownTransferIds[transferId];
-          const { [transferId]: _, ...transferDestinations } =
-            candidate.sftp.transferDestinations ?? {};
-          return {
-            ...candidate,
-            sftp: {
-              ...candidate.sftp,
-              knownTransferIds,
-              transferDestinations:
-                Object.keys(transferDestinations).length > 0 ? transferDestinations : undefined,
-              transferErrorTransferId: transferId,
-              transferError: 'The SFTP service is unavailable.',
-            },
-          };
-        }),
-      );
-      return;
-    }
-    void api
-      .startSftpTransfer(session.backendSessionId, {
+    try {
+      if (!window.wormhole) throw new Error('The file transfer service is unavailable.');
+      await window.wormhole.startSftpTransfer(session.backendSessionId, {
         transferId,
         direction,
         destinationPath,
         items,
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        setSessions((current) =>
-          current.map((candidate) => {
-            if (
-              candidate.id !== sessionId ||
-              !candidate.sftp ||
-              !candidate.sftp.knownTransferIds?.[transferId]
-            ) {
-              return candidate;
-            }
-            const knownTransferIds = {
-              ...(candidate.sftp.knownTransferIds ?? {}),
-            };
-            delete knownTransferIds[transferId];
-            const { [transferId]: _, ...transferDestinations } =
-              candidate.sftp.transferDestinations ?? {};
-            return {
-              ...candidate,
-              sftp: {
-                ...candidate.sftp,
-                knownTransferIds,
-                transferDestinations:
-                  Object.keys(transferDestinations).length > 0 ? transferDestinations : undefined,
-                transferErrorTransferId: transferId,
-                transferError: message,
-              },
-            };
-          }),
-        );
       });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setSessions((current) =>
+        current.map((candidate) => {
+          if (
+            candidate.id !== sessionId ||
+            !candidate.sftp ||
+            !candidate.sftp.pendingTransfers?.[transferId]
+          ) {
+            return candidate;
+          }
+          const { [transferId]: _, ...pendingTransfers } = candidate.sftp.pendingTransfers;
+          return {
+            ...candidate,
+            sftp: {
+              ...candidate.sftp,
+              pendingTransfers,
+              transferErrorTransferId: transferId,
+              transferError: message,
+            },
+          };
+        }),
+      );
+    }
   }
 
   function decideSftpConflict(
@@ -5522,7 +5377,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
             if (
               candidate.id !== sessionId ||
               !candidate.sftp ||
-              !candidate.sftp.knownTransferIds?.[transferId]
+              !candidate.sftp.pendingTransfers?.[transferId]
             ) {
               return candidate;
             }
@@ -10161,9 +10016,9 @@ function clearSftpCancelRequestsForTransfer(requests: Set<string>, transferId: s
 
 function clearSftpCancelRequestsForBrowser(
   requests: Set<string>,
-  browser: Pick<SftpBrowserState, 'knownTransferIds'> | undefined,
+  browser: Pick<SftpBrowserState, 'pendingTransfers'> | undefined,
 ) {
-  for (const transferId of Object.keys(browser?.knownTransferIds ?? {})) {
+  for (const transferId of Object.keys(browser?.pendingTransfers ?? {})) {
     clearSftpCancelRequestsForTransfer(requests, transferId);
   }
 }
@@ -17420,6 +17275,9 @@ function SettingsPage({
               />
               {updateMessage ? (
                 <p className="text-[11px] text-muted-foreground">{updateMessage}</p>
+              ) : null}
+              {updateAvailable && window.wormhole?.platform === 'darwin' ? (
+                <p className="text-[11px] text-muted-foreground">{macUpdateInstructions}</p>
               ) : null}
               {update.downloadProgress !== null ? (
                 <div className="max-w-sm">

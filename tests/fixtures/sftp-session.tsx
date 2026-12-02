@@ -2,6 +2,7 @@ import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { SftpBrowserSurface, SftpFilePane } from '../../src/components/SftpBrowser';
 import { SftpDirectoryTree } from '../../src/components/SftpDirectoryTree';
+import { applySftpTransferEvent, type SftpBrowserState } from '../../src/sftp-state';
 import { runSftpSearchTests } from './sftp-search';
 import { runSftpKeyboardScopeTests } from './sftp-keyboard';
 import {
@@ -18,6 +19,17 @@ import { SessionSurface } from 'virtual:sftp-session-surface';
 declare const assert: typeof import('node:assert/strict');
 declare function pressSftpSessionKey(key: string): Promise<void>;
 declare function moveSftpSessionPointer(x: number, y: number): Promise<void>;
+
+function directory(parent: string, name: string) {
+  return {
+    name,
+    fullPath: `${parent === '/' ? '' : parent}/${name}`,
+    isDirectory: true,
+    isSymbolicLink: false,
+    size: 0,
+    lastModifiedUtc: '2026-10-25T10:30:00Z',
+  };
+}
 
 async function runSftpTreeRequestTests(root: ReturnType<typeof createRoot>) {
   const original = window.wormhole;
@@ -58,6 +70,7 @@ async function runSftpTreeRequestTests(root: ReturnType<typeof createRoot>) {
                   sessionId={sessionId}
                   pane={pane}
                   path={`/${pane}/home`}
+                  rootEntries={[directory(`/${pane}/home`, 'child')]}
                   revision={revision}
                   height={140}
                   onHeightChange={() => {}}
@@ -107,12 +120,24 @@ async function runSftpTreeRequestTests(root: ReturnType<typeof createRoot>) {
     } as WormholeSshEvent;
     for (const listener of listeners) listener(event);
   };
+  const expandChildren = async () => {
+    await React.act(async () => {
+      for (const pane of ['local', 'remote']) {
+        document
+          .querySelector<HTMLButtonElement>(`[aria-label="Expand /${pane}/home/child"]`)!
+          .click();
+      }
+    });
+    await tick();
+  };
   try {
     await render('initial');
+    assert.equal(requests.length, 0, 'Both trees reuse the pane listings');
+    await expandChildren();
     assert.equal(requests.length, 2);
     assert.deepEqual(requests.map((request) => request.path).sort(), [
-      '/local/home',
-      '/remote/home',
+      '/local/home/child',
+      '/remote/home/child',
     ]);
     await render('refresh-1');
     await render('refresh-2');
@@ -123,7 +148,7 @@ async function runSftpTreeRequestTests(root: ReturnType<typeof createRoot>) {
     );
     assertUniqueActivePaths();
     const rejected = [...active.values()].find(
-      (request) => request.pane === 'remote' && request.path === '/remote/home',
+      (request) => request.pane === 'remote' && request.path === '/remote/home/child',
     )!;
     await React.act(async () => {
       active.delete(rejected.requestId);
@@ -150,7 +175,7 @@ async function runSftpTreeRequestTests(root: ReturnType<typeof createRoot>) {
       for (const request of [...active.values()])
         settle(
           request,
-          request.pane === 'remote' && request.path === '/remote/home'
+          request.pane === 'remote' && request.path === '/remote/home/child'
             ? 'Permission denied'
             : undefined,
         );
@@ -165,6 +190,7 @@ async function runSftpTreeRequestTests(root: ReturnType<typeof createRoot>) {
     assert.equal(retired.length, 2);
     const beforeReconnect = requests.length;
     await render('pending-before-reconnect', 'replacement');
+    await expandChildren();
     assert.equal(
       requests.length,
       beforeReconnect + 2,
@@ -400,6 +426,7 @@ async function runSftpCheckboxTests(root: ReturnType<typeof createRoot>) {
                 state={{
                   status,
                   path: bulk ? '/bulk' : `/${pane}`,
+                  previousPath: status === 'opening' ? `/${pane}` : undefined,
                   truncated: false,
                   entries: bulk
                     ? Array.from({ length: 200 }, (_, index) => ({
@@ -571,6 +598,11 @@ async function runSftpCheckboxTests(root: ReturnType<typeof createRoot>) {
     assert.ok(!checked(folder) && !checked(alpha) && !checked(zulu));
   }
   await render('opening');
+  assert.equal(
+    document.querySelectorAll('[data-sftp-index]').length,
+    6,
+    'Refresh keeps both listings visible',
+  );
   for (const row of document.querySelectorAll('[data-sftp-index]')) {
     await key(row, 'ArrowDown');
     await key(row, 'Enter');
@@ -683,14 +715,6 @@ export async function runSftpSessionTests() {
   };
   const treeRequests: string[] = [];
   const treeFailures: Array<'reply' | 'reject'> = [];
-  const directory = (parent: string, name: string) => ({
-    name,
-    fullPath: `${parent === '/' ? '' : parent}/${name}`,
-    isDirectory: true,
-    isSymbolicLink: false,
-    size: 0,
-    lastModifiedUtc: '2026-10-25T10:30:00Z',
-  });
   const remoteTreeEntries = new Map([
     [
       '/',
@@ -710,8 +734,6 @@ export async function runSftpSessionTests() {
     ],
     ['/home/ubuntu', [directory('/home/ubuntu', '.cache'), directory('/home/ubuntu', '.ssh')]],
   ]);
-  let deferRemoteRoot = true;
-  const delayedTreeReplies = new Map<string, () => void>();
   let files: WormholeSftpEditView[] = [];
   let editFailure = '';
   const emit = (event: WormholeSshEvent) => {
@@ -775,9 +797,7 @@ export async function runSftpSessionTests() {
                 entries: remoteTreeEntries.get(path) ?? [],
               },
         );
-      if (deferRemoteRoot && pane === 'remote' && path === '/remote')
-        delayedTreeReplies.set(path, reply);
-      else queueMicrotask(reply);
+      queueMicrotask(reply);
     },
     sftpEdit: async (sessionId, request) => {
       actions.push(request);
@@ -1039,16 +1059,7 @@ export async function runSftpSessionTests() {
   assertTreePathVisible('remote', '/home/ubuntu');
   const remotePath = document.querySelector<HTMLInputElement>('[aria-label="Remote path"]')!;
   remotePath.focus();
-  assert.equal(delayedTreeReplies.size, 1);
-  assert.equal(delayedTreeReplies.has('/remote'), true);
-  assert.ok(
-    !treeRequests.includes('remote:/') && !treeRequests.includes('remote:/home'),
-    'A current-folder tree must not read ancestor directories',
-  );
-  await React.act(async () => {
-    deferRemoteRoot = false;
-    delayedTreeReplies.get('/remote')!();
-  });
+  assert.deepEqual(treeRequests, [], 'Showing a folder must not duplicate its directory read');
   await tick();
   assertTreePathVisible('remote', '/home/ubuntu');
   assert.deepEqual(
@@ -1056,7 +1067,7 @@ export async function runSftpSessionTests() {
       ...document.querySelectorAll('[aria-label="remote directory tree"] [data-sftp-tree-path]'),
     ].map((row) => row.getAttribute('data-sftp-tree-path')),
     ['/home/ubuntu', '/home/ubuntu/.cache', '/home/ubuntu/.ssh'],
-    'A late reply for the previous root must not reveal parents or siblings',
+    'The tree must show the children from the current pane listing',
   );
   for (const name of ['.cache', '.ssh']) {
     const tree = document.querySelector('[aria-label="remote directory tree"]')!;
@@ -1079,18 +1090,52 @@ export async function runSftpSessionTests() {
   await input(remotePath, '/zulu/project');
   await key(remotePath, 'Enter');
   assert.equal(navigations.at(-1), '/zulu/project');
+  await render({
+    ...homeBrowser,
+    path: '/zulu/project',
+    previousPath: homeBrowser.path,
+    status: 'opening',
+  });
+  assert.equal(
+    document.querySelectorAll('[data-sftp-panel="remote"] [data-sftp-index]').length,
+    0,
+    'Navigating must not show files from the previous directory',
+  );
+  assert.equal(
+    document.querySelectorAll('[aria-label="remote directory tree"] [data-sftp-tree-path]').length,
+    1,
+  );
   await render({ ...homeBrowser, path: '/zulu/project', entries: [] });
   assertTreePathVisible('remote', '/zulu/project');
   assert.equal(
     document.querySelectorAll('[aria-label="remote directory tree"] [data-sftp-tree-path]').length,
     1,
   );
-  await render({ ...homeBrowser, path: '/', entries: [] });
+  await render({ ...homeBrowser, path: '/', entries: remoteTreeEntries.get('/')! });
   assertTreePathVisible('remote', '/');
   const remoteTree = document.querySelector<HTMLElement>('[aria-label="remote directory tree"]')!;
   remoteTree.scrollTop = 40;
   await click(remoteTree.querySelector('[aria-label="Expand /a-root-0"]'));
   assert.equal(remoteTree.scrollTop, 40, 'Expanding another folder must preserve manual scrolling');
+  const manyFolders = Array.from({ length: 2000 }, (_, i) =>
+    directory('/bulk', String(i).padStart(4, '0')),
+  );
+  const beforeBulk = treeRequests.length;
+  await render({ ...homeBrowser, path: '/bulk', entries: manyFolders });
+  assert.equal(remoteTree.getAttribute('aria-rowcount'), '2002');
+  assert.ok(
+    remoteTree.querySelectorAll('[data-sftp-tree-path]').length < 30,
+    'Large folders only mount visible rows and overscan',
+  );
+  await React.act(async () => {
+    remoteTree.scrollTop = remoteTree.scrollHeight;
+    remoteTree.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(
+    remoteTree.querySelector('[data-sftp-tree-path="/bulk/1999"]')?.getAttribute('aria-rowindex'),
+    '2002',
+  );
+  assert.equal(treeRequests.length, beforeBulk, 'Scrolling never sends a directory request');
   await render();
   assertTreePathVisible('remote', '/remote');
   assertTreePathVisible('local', '/local');
@@ -1138,7 +1183,7 @@ export async function runSftpSessionTests() {
   await key(local, 'Backspace');
   const beforeRefresh = treeRequests.length;
   await key(local, 'r', { ctrlKey: true });
-  assert.ok(treeRequests.length > beforeRefresh, 'Refresh must invalidate directory trees too');
+  assert.equal(treeRequests.length, beforeRefresh, 'Refreshing the root uses the pane listing');
   assert.ok(navigations.includes('/'));
   assert.ok(navigations.includes('local'));
   await click(button('Swap panels'));
@@ -1266,6 +1311,11 @@ export async function runSftpSessionTests() {
   await click(treeToggle);
   await click(treeToggle);
   await tick();
+  await render({
+    ...browser,
+    local: { ...browser.local, entries: [...browser.local.entries, directory('/local', 'child')] },
+  });
+  await click(document.querySelector('[aria-label="Expand /local/child"]'));
   const failedTreeFolder =
     document.querySelector('button[aria-label$=": Tree permission denied"]') ??
     document.querySelector('button[aria-label$=": Tree request rejected"]');
@@ -1274,21 +1324,28 @@ export async function runSftpSessionTests() {
   await key(local, 'F7');
   assert.ok(document.body.textContent?.includes('New folder'));
   await click(button('Cancel'));
-  const beforeTransfer = treeRequests.length;
-  await render({
+  const pendingBrowser: SftpBrowserState = {
     ...browser,
-    transfers: [
-      {
-        transferId: 'done',
-        itemId: 'folder',
-        direction: 'local-to-remote',
-        displayName: 'folder',
-        expectedBytes: 0,
-        bytesTransferred: 0,
-        state: 'completed',
-      },
-    ],
+    entries: [...browser.entries, directory('/remote', 'child')],
+    pendingTransfers: { done: { pane: 'remote', path: '/remote', preparing: true } },
+  };
+  await render(pendingBrowser);
+  assert.ok(document.body.textContent?.includes('Copy queued. Preparing files'));
+  assert.ok(button('Queue (1)'));
+  await click(document.querySelector('[aria-label="Expand /remote/child"]'));
+  const beforeTransfer = treeRequests.length;
+  const transfer = { type: 'sftp.transfer', sessionId: 'native', transferId: 'done' } as const;
+  const copied = applySftpTransferEvent(pendingBrowser, {
+    ...transfer,
+    transferState: 'completed',
+    itemId: 'report',
+    direction: 'local-to-remote',
+    displayName: 'report.txt',
   });
+  await render(copied);
+  assert.equal(treeRequests.length, beforeTransfer, 'Finishing one file must not refresh trees');
+  assert.ok(!document.body.textContent?.includes('Copy queued. Preparing files'));
+  await render(applySftpTransferEvent(copied, { ...transfer, transferState: 'batch-completed' }));
   assert.ok(
     treeRequests.length > beforeTransfer,
     'Transfers into tree targets must invalidate cached directory children',
@@ -1342,6 +1399,30 @@ export async function runSftpSessionTests() {
     ],
   });
   assert.ok(document.body.textContent?.includes('Permission denied'));
+  await render({
+    ...browser,
+    transfers: Array.from({ length: 1000 }, (_, i) => ({
+      transferId: 'batch',
+      itemId: String(i),
+      direction: 'local-to-remote',
+      displayName: `file-${i}`,
+      expectedBytes: 12,
+      bytesTransferred: 12,
+      state: 'completed',
+    })),
+  });
+  const queue = document.querySelector<HTMLElement>('[aria-label="SFTP transfers"]')!;
+  assert.ok(queue.querySelector('[aria-label="Remove file-0"]'));
+  assert.ok(
+    queue.querySelectorAll('button').length < 20,
+    'Offscreen transfer history stays unmounted',
+  );
+  const history = queue.querySelector<HTMLElement>('.overflow-auto')!;
+  await React.act(async () => {
+    history.scrollTop = history.scrollHeight;
+    history.dispatchEvent(new Event('scroll'));
+  });
+  assert.ok(queue.querySelector('[aria-label="Remove file-999"]'));
   await render({ ...browser, status: 'opening', local: undefined });
   await render({ ...browser, status: 'closing' });
   await React.act(async () => root.render(<SftpEditorSettings allowConfirmation />));

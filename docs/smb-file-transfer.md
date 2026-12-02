@@ -17,9 +17,13 @@ folder. Duplicating a tab opens an independent SMB session.
 
 The portable Go backend negotiates SMB2/3 with NTLMv2 and requires message
 signing. SMB1, anonymous access and Kerberos are not supported. Access is
-restricted to the selected share; symbolic links and reparse points are
-rejected. Server ACLs govern permissions: the browser does not map POSIX chmod
-to SMB ACL changes. Credentials embedded in URLs are rejected.
+restricted to the selected share. Recognized Cloud Files placeholders, including
+OneDrive folders, use the server's normal file and directory operations. The
+remote pane rejects symbolic links, junctions and reparse points whose tag the
+server omits.
+In the local pane, a folder alias or Windows junction can be selected as the
+download destination. Server ACLs govern permissions. POSIX chmod requests
+leave SMB ACLs unchanged. Credentials embedded in URLs are rejected.
 
 VPN routes follow the existing tunnel lease lifecycle. SMB connects through
 the acquired SOCKS route and does not fall back to a direct connection if it

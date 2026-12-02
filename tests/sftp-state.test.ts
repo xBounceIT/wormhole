@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  applySftpTransferEvent,
+  type SftpBrowserState,
   compareSftpEntries,
   isSftpTransferTerminal,
   isLocalSftpPathRoot,
@@ -32,6 +34,63 @@ import {
   hasSftpDragPayload,
   sftpDragDataType,
 } from '../src/sftp-dnd.ts';
+
+test('only registered batches update the queue, settle their own rows and refresh their destination', () => {
+  const browser: SftpBrowserState = {
+    status: 'ready',
+    path: '/other',
+    entries: [],
+    truncated: false,
+    pendingTransfers: {
+      first: { pane: 'remote', path: '/target', preparing: true },
+      next: { pane: 'local', path: '/downloads', preparing: true },
+    },
+  };
+  const base = {
+    sessionId: 'native',
+    transferId: 'first',
+    itemId: 'file',
+    direction: 'local-to-remote',
+    displayName: 'report',
+  } as const;
+  const conflict = applySftpTransferEvent(browser, {
+    ...base,
+    type: 'sftp.conflict',
+    path: '/target/report',
+    incomingSize: 8,
+    existingSize: 4,
+    existingIsDirectory: false,
+  });
+  assert.equal(conflict.pendingTransfers?.first.preparing, false);
+  assert.equal(conflict.conflict?.itemId, 'file');
+  const progress = {
+    ...base,
+    type: 'sftp.transfer',
+    transferState: 'progress',
+    bytesTransferred: 4,
+    expectedBytes: 8,
+  } as const;
+  const active = applySftpTransferEvent(conflict, progress);
+  assert.equal(active.conflict, undefined);
+  assert.equal(active.transfers?.[0].bytesTransferred, 4);
+  for (const [transferState, rowState] of [
+    ['batch-failed', 'failed'],
+    ['batch-cancelled', 'cancelled'],
+  ] as const) {
+    const finished = applySftpTransferEvent(active, {
+      ...base,
+      type: 'sftp.transfer',
+      transferState,
+      error: transferState === 'batch-failed' ? 'Sharing violation' : undefined,
+    });
+    assert.deepEqual(Object.keys(finished.pendingTransfers!), ['next']);
+    assert.equal(finished.pendingTransfers?.next.preparing, true);
+    assert.equal(finished.transfers?.[0].state, rowState);
+    assert.deepEqual(finished.treeRevisions, { remote: 'first' });
+    assert.equal(finished.refreshRequests, undefined, 'The user has navigated away');
+    assert.equal(applySftpTransferEvent(finished, progress), finished, 'Late events are ignored');
+  }
+});
 
 function entry(
   name: string,

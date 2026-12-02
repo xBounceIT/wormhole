@@ -2,8 +2,9 @@ import { hasSftpDragPayload } from '../sftp-dnd';
 import { formatSftpDate } from '../sftp-format';
 import { SftpSectionHeader } from './SftpSectionHeader';
 import { TextTooltip } from './ui/tooltip';
-import { type SftpSortColumn } from '../sftp-state';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type SftpSortColumn, sftpVirtualRowHeight } from '../sftp-state';
+import { virtualGridRange, virtualGridScrollAnchor } from '../virtual-grid';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FolderOpen, LoaderCircle } from 'lucide-react';
 import {
   beginSftpTreeRequest,
@@ -24,6 +25,7 @@ type SftpDirectoryTreeProps = {
   sessionId: string;
   pane: 'local' | 'remote';
   path: string;
+  rootEntries: WormholeSftpEntry[];
   revision: string;
   height: number;
   onHeightChange: React.Dispatch<React.SetStateAction<number>>;
@@ -44,6 +46,7 @@ function DirectoryTreeContent({
   sessionId,
   pane,
   path,
+  rootEntries,
   revision,
   height,
   onHeightChange,
@@ -63,8 +66,26 @@ function DirectoryTreeContent({
     if (lastRevision !== revision) setLastRevision(revision);
   }
   const viewport = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
   const pending = useRef(new Map<string, string>());
   const resize = useRef<{ y: number; height: number } | undefined>(undefined);
+  // The pane already owns the listing of its current directory. Only expanded
+  // descendants need independent requests and cache invalidation.
+  const directoryRows = useMemo(
+    () => (tree.path === path ? sftpTreeRows(tree, sortColumn, ascending, rootEntries) : []),
+    [tree, path, sortColumn, ascending, rootEntries],
+  );
+  const rows = useMemo(() => filterSftpTreeRows(directoryRows, search), [directoryRows, search]);
+  // Overscan includes the sticky header, which shares the scroll viewport.
+  const { startIndex, endIndex } = virtualGridRange(
+    rows.length,
+    1,
+    scrollTop,
+    height,
+    sftpVirtualRowHeight,
+    0,
+    4,
+  );
   useEffect(() => {
     const move = (event: PointerEvent) => {
       if (resize.current) {
@@ -120,7 +141,7 @@ function DirectoryTreeContent({
     if (!api || tree.path !== path) return;
     const available = Math.max(0, 4 - pending.current.size);
     const pendingPaths = new Set(pending.current.values());
-    const paths = sftpTreeRows(tree)
+    const paths = directoryRows
       .filter((row) => row.expanded && row.status === 'idle' && !pendingPaths.has(row.path))
       .slice(0, available)
       .map((row) => row.path);
@@ -141,9 +162,7 @@ function DirectoryTreeContent({
         }));
       });
     }
-  }, [tree, pane, sessionId, path]);
-  const rows =
-    tree.path === path ? filterSftpTreeRows(sftpTreeRows(tree, sortColumn, ascending), search) : [];
+  }, [directoryRows, tree.path, pane, sessionId, path]);
   const noMatches = tree.path === path && rows.length === 0 && search.trim().length > 0;
   return (
     <div
@@ -156,6 +175,11 @@ function DirectoryTreeContent({
         role="treegrid"
         aria-colcount={3}
         aria-rowcount={rows.length + (noMatches ? 2 : 1)}
+        onScroll={(event) =>
+          setScrollTop(
+            virtualGridScrollAnchor(event.currentTarget.scrollTop, sftpVirtualRowHeight, 0),
+          )
+        }
         className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
       >
         <SftpSectionHeader
@@ -180,12 +204,13 @@ function DirectoryTreeContent({
               </div>
             </div>
           ) : null}
-          {rows.map((row, index) => (
+          <div aria-hidden="true" style={{ height: startIndex * sftpVirtualRowHeight }} />
+          {rows.slice(startIndex, endIndex).map((row, index) => (
             <div
               key={row.path}
               role="row"
               data-sftp-tree-path={row.path}
-              aria-rowindex={index + 2}
+              aria-rowindex={startIndex + index + 2}
               aria-expanded={row.expanded}
               aria-selected={row.path === path}
               aria-level={row.depth + 1}
@@ -244,6 +269,10 @@ function DirectoryTreeContent({
               </span>
             </div>
           ))}
+          <div
+            aria-hidden="true"
+            style={{ height: (rows.length - endIndex) * sftpVirtualRowHeight }}
+          />
         </div>
       </div>
       <div

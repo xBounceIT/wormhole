@@ -22,6 +22,7 @@ import {
   ipcMain,
   Menu,
   net as electronNet,
+  Notification,
   screen,
   session as electronSession,
   shell,
@@ -9670,13 +9671,30 @@ function registerIpcHandlers(
     });
   });
 
-  ipcMain.handle('visual-changelog:claim', async (_event, hasChangelog: unknown) => {
+  ipcMain.handle('visual-changelog:claim', async (event, hasChangelog: unknown) => {
     if (typeof hasChangelog !== 'boolean') throw new Error('Visual changelog request is invalid.');
     await serializeAuthOperation(requireWorkspaceAuth);
-    return runBackend<{ claimed: boolean }>('visual-changelog-claim', {
-      appVersion: app.getVersion(),
-      hasChangelog,
-    });
+    const appVersion = app.getVersion();
+    const result = await runBackend<{ claimed: boolean; upgraded?: boolean }>(
+      'visual-changelog-claim',
+      {
+        appVersion,
+        hasChangelog,
+      },
+    );
+    if (process.platform === 'darwin' && result.upgraded && !event.sender.isDestroyed()) {
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      if (owner) {
+        await showCoordinatedMessageBox(owner, {
+          type: 'info',
+          message: `Wormhole v${appVersion} is now running.`,
+          buttons: ['OK'],
+        }).catch((error: unknown) =>
+          reportWarning('Could not show the update confirmation.', error),
+        );
+      }
+    }
+    return { claimed: result.claimed };
   });
 
   ipcMain.handle('update:check', async () => {
@@ -12258,6 +12276,10 @@ app.on('before-quit', (event) => {
       );
       return;
     }
+    const closingForMacUpdate = process.platform === 'darwin' && Boolean(pendingUpdateQuit);
+    if (closingForMacUpdate) {
+      for (const window of BrowserWindow.getAllWindows()) window.hide();
+    }
     if (startupUpdateTimer) clearTimeout(startupUpdateTimer);
     startupUpdateTimer = undefined;
     if (startupBackgroundTimer) clearTimeout(startupBackgroundTimer);
@@ -12291,7 +12313,23 @@ app.on('before-quit', (event) => {
         reportWarning('Native resource shutdown did not finish cleanly.');
       }
       quitCleanupComplete = true;
-      app.quit();
+      // All edits, browser storage and native sessions have finished closing. A page's
+      // beforeunload handler must not keep the old bundle running during replacement.
+      if (closingForMacUpdate) {
+        try {
+          if (Notification.isSupported()) {
+            new Notification({
+              title: 'Wormhole update ready in Finder',
+              body: 'Drag Wormhole to Applications, then reopen it from Applications.',
+            }).show();
+          }
+        } catch (error) {
+          reportWarning('Could not show the update notification.', error);
+        }
+        app.exit(0);
+      } else {
+        app.quit();
+      }
       settleUpdateQuit();
     }
   })().catch(() => {

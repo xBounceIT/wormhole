@@ -1,3 +1,6 @@
+export const macUpdateInstructions =
+  'Wormhole will close and open the disk image. Drag Wormhole to Applications, then reopen it from Applications.';
+
 export function hasNewerReleaseWithoutInstaller(result: {
   latestVersion: string;
   isNewerRelease: boolean;

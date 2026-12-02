@@ -250,6 +250,9 @@ async function runUpdateNotificationTests() {
 
   for (const platform of ['win32', 'darwin', 'linux']) {
     api = await mount({ platform, deferDownload: true });
+    if (platform === 'darwin') {
+      assert.ok(popup().textContent.includes('Drag Wormhole to Applications'));
+    }
     await click('Update now');
     assert.equal(button('Update now').disabled, true);
     await React.act(async () => updateTestControls.install());
@@ -277,6 +280,7 @@ async function runUpdateNotificationTests() {
       assert.equal(button('Update now').disabled, false);
       assert.ok(popup().textContent.includes('AppImage downloaded.'));
     } else {
+      if (platform === 'darwin') assert.ok(popup().textContent.includes('Download verified.'));
       assert.equal(button('Update now').disabled, true, 'quit keeps installation disabled');
       await React.act(async () => updateTestControls.install());
       assert.equal(api.downloads.length, 1, 'waiting for quit must not launch a second update');

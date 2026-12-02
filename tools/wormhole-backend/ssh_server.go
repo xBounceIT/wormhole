@@ -2614,8 +2614,16 @@ func readLocalDirectory(path string) ([]sshSftpEntry, bool, error) {
 			truncated = true
 			continue
 		}
+		isDirectory := info.IsDir()
+		isLink := isLocalTransferLink(info)
+		if isLink {
+			// A folder alias such as ~/OneDrive can be selected as the local
+			// destination. Recursive transfer planning still uses Lstat.
+			target, err := os.Stat(fullPath)
+			isDirectory = err == nil && target.IsDir()
+		}
 		size := int64(0)
-		if !info.IsDir() {
+		if !isDirectory {
 			size = info.Size()
 			if size < 0 {
 				size = 0
@@ -2630,8 +2638,8 @@ func readLocalDirectory(path string) ([]sshSftpEntry, bool, error) {
 		result = append(result, sshSftpEntry{
 			Name:            name,
 			FullPath:        fullPath,
-			IsDirectory:     info.IsDir(),
-			IsSymbolicLink:  entry.Type()&os.ModeSymlink != 0,
+			IsDirectory:     isDirectory,
+			IsSymbolicLink:  isLink,
 			Size:            size,
 			LastModifiedUTC: lastModified,
 		})
@@ -2908,9 +2916,13 @@ func (server *sshServer) runSftpTransfer(native *sshNativeSession, command sshWi
 			}
 			server.writeTransferEvent(command, itemID, "running", plan.displayName, plan.incomingSize, 0, nil)
 			var lastTransferred int64
+			var lastProgress time.Time
 			err = copyTransferFile(itemContext, client, command.Direction, plan, func(transferred int64) {
 				lastTransferred = transferred
-				server.writeTransferEvent(command, itemID, "progress", plan.displayName, plan.incomingSize, transferred, nil)
+				if now := time.Now(); now.Sub(lastProgress) >= 100*time.Millisecond {
+					lastProgress = now
+					server.writeTransferEvent(command, itemID, "progress", plan.displayName, plan.incomingSize, transferred, nil)
+				}
 			})
 			var stageError *sftpTransferStageError
 			if errors.As(err, &stageError) {
@@ -2963,6 +2975,25 @@ func sftpTransferItemID(index int) string {
 }
 
 func buildSftpTransferPlans(client *sftp.Client, command sshWireCommand, ctx context.Context) ([]sshSftpTransferPlan, error) {
+	if command.Direction != "local-to-remote" {
+		// Follow an alias only in the explicitly selected destination. Every
+		// planned item still goes through the checks for links in its parents.
+		link, err := localTransferAncestorLink(command.DestinationPath)
+		if err != nil {
+			return nil, err
+		}
+		if link != "" {
+			resolved, err := resolveLocalFolderAlias(link)
+			if err != nil {
+				return nil, err
+			}
+			tail, err := filepath.Rel(link, command.DestinationPath)
+			if err != nil {
+				return nil, err
+			}
+			command.DestinationPath = filepath.Join(resolved, tail)
+		}
+	}
 	plans := make([]sshSftpTransferPlan, 0)
 	for _, item := range command.Items {
 		if command.Direction == "remote-to-local" {
@@ -3106,20 +3137,31 @@ func localPathContains(parent, candidate string) bool {
 }
 
 func validateLocalTransferDestinationParents(path string) error {
-	current := filepath.Dir(filepath.Clean(path))
+	link, err := localTransferAncestorLink(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if link != "" {
+		return fmt.Errorf("SFTP destination contains a symbolic link: %s", link)
+	}
+	return nil
+}
+
+func localTransferAncestorLink(path string) (string, error) {
+	current := filepath.Clean(path)
 	for {
 		info, err := os.Lstat(current)
 		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("SFTP destination contains a symbolic link: %s", current)
+			if isLocalTransferLink(info) {
+				return current, nil
 			}
 		} else if !os.IsNotExist(err) {
-			return err
+			return "", err
 		}
 
 		parent := filepath.Dir(current)
 		if parent == current {
-			return nil
+			return "", nil
 		}
 		current = parent
 	}
@@ -3447,7 +3489,7 @@ func commitTransferFile(ctx context.Context, client *sftp.Client, direction, tem
 		// original instead of deleting it to make room for the staged upload.
 		return client.Rename(temporary, target)
 	}
-	return os.Rename(temporary, target)
+	return renameLocalTransferFile(ctx, temporary, target)
 }
 
 func writeTransferBytes(destination io.Writer, data []byte) error {
