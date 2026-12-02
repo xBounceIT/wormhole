@@ -157,7 +157,9 @@ func readLegacyResolverSnapshots(reader resolverCaptureReader) ([]resolver.Effec
 				}
 				source, selected = "saved", target.credentialID
 			}
-			if target.username == "" {
+			// Legacy users can save an SSH target before adding an account.
+			// Preserve that missing identity; never substitute another credential.
+			if target.username == "" && source != "none" {
 				return nil, errResolverSnapshot
 			}
 			for _, path := range []string{"ssh", "sftp"} {

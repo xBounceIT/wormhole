@@ -95,6 +95,35 @@ func TestResolverCaptureMatchesActualLegacySSHAndReveal(t *testing.T) {
 	}
 }
 
+func TestResolverCapturePreservesUnconfiguredLegacySSH(t *testing.T) {
+	db, path, _, _ := shadowFixture(t)
+	folder, err := createWorkspaceNode(path, workspaceNodeWriteRequest{Kind: "folder", Name: "QA folder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := createWorkspaceNode(path, workspaceNodeWriteRequest{Kind: "connection", Protocol: "ssh", Name: "Unconfigured target", Host: "fixture.invalid", ParentID: folder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := captureLegacyResolverBaseline(context.Background(), db)
+	if err != nil || len(baseline.Differences) != 0 {
+		t.Fatal("unconfigured target could not be migrated unchanged", err)
+	}
+	paths := map[string]bool{}
+	for _, snapshot := range baseline.Snapshots {
+		if snapshot.NodeID != id {
+			continue
+		}
+		if snapshot.SourceKind != "none" || snapshot.Username != "" || snapshot.CredentialID != "" {
+			t.Fatal("migration supplied an identity that was never configured")
+		}
+		paths[snapshot.ProtocolPath] = true
+	}
+	if !reflect.DeepEqual(paths, map[string]bool{"reveal": true, "ssh": true, "sftp": true}) {
+		t.Fatal("missing unconfigured metadata paths", paths)
+	}
+}
+
 func TestResolverCaptureRejectsIncompleteInputWithoutPartialResult(t *testing.T) {
 	for _, test := range []struct {
 		name, query string
@@ -127,7 +156,7 @@ func TestResolverCaptureRejectsIncompleteInputWithoutPartialResult(t *testing.T)
 		})
 	}
 	db, _, id, _ := shadowFixture(t)
-	if _, err := db.Exec(`INSERT INTO Nodes(Id,Name,Kind,Protocol,Host,Username,CreatedAt,UpdatedAt) VALUES(?,'Invalid second connection',1,0,'host',NULL,'fixture','fixture');`, "ffffffff-ffff-ffff-ffff-ffffffffffff"); err != nil {
+	if _, err := db.Exec(`INSERT INTO Nodes(Id,Name,Kind,Protocol,Host,Username,CreatedAt,UpdatedAt) VALUES(?,'Invalid second connection',1,0,NULL,NULL,'fixture','fixture');`, "ffffffff-ffff-ffff-ffff-ffffffffffff"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := captureLegacyResolverSnapshots(context.Background(), db); err != errResolverSnapshot || got != nil {
