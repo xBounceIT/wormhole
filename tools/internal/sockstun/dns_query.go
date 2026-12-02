@@ -123,7 +123,7 @@ func lookupDNSFamilyOver(ctx context.Context, tunnel Dialer, server, host string
 			return addrs, nil
 		}
 		if alias == "" {
-			if name == question.Name && len(response.Answers) == 0 {
+			if (len(response.Answers) == 0 && len(response.Authorities) == 0) || hasEnclosingSOA(name, response.Authorities) {
 				return nil, errNoDNSAddress
 			}
 			return nil, errors.New("no DNS records for the requested name or alias")
@@ -131,6 +131,22 @@ func lookupDNSFamilyOver(ctx context.Context, tunnel Dialer, server, host string
 		name, _ = dnsmessage.NewName(alias)
 	}
 	return nil, errors.New("DNS response CNAME chain exceeded eight hops")
+}
+
+// A recursive reply may carry the terminal alias's negative answer in the
+// authority section (RFC 2308 section 2.2), without setting the AA bit.
+func hasEnclosingSOA(name dnsmessage.Name, authorities []dnsmessage.Resource) bool {
+	host := strings.ToLower(name.String())
+	for _, rr := range authorities {
+		if rr.Header.Class != dnsmessage.ClassINET || rr.Header.Type != dnsmessage.TypeSOA {
+			continue
+		}
+		zone := strings.ToLower(rr.Header.Name.String())
+		if zone == "." || host == zone || strings.HasSuffix(host, "."+zone) {
+			return true
+		}
+	}
+	return false
 }
 
 func exchangeTunnelDNS(ctx context.Context, tunnel Dialer, server string, request dnsmessage.Message, wire []byte, network string) (dnsmessage.Message, error) {
