@@ -31,6 +31,7 @@ import {
   type DragEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -331,6 +332,11 @@ import {
 } from './rdp-state';
 import { type SftpTransferItem } from './sftp-dnd';
 import { cn } from '@/lib/utils';
+import {
+  treeContextMenuItems,
+  type TreeContextMenuAction,
+  type TreeContextMenuKind,
+} from '../electron/tree-context-menu';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt';
 import {
   canDisconnectRemoteDesktopSession,
@@ -1240,60 +1246,60 @@ function AutoSudoField({
   );
 }
 
-function NodeContextMenu({
-  node,
+const treeContextMenuIcons = {
+  'new-folder': FolderPlus,
+  'new-connection': Plus,
+  'show-credentials': KeyRound,
+  duplicate: Copy,
+  edit: Pencil,
+  delete: X,
+};
+
+function TreeContextMenu({
+  kind,
   children,
-  onEdit,
-  onNewConnection,
-  onNewFolder,
-  onShowCredentials,
-  onDuplicateConnection,
-  onDelete,
+  actions,
 }: {
-  node: TreeNode;
+  kind: TreeContextMenuKind;
   children: ReactNode;
-  onEdit: () => void;
-  onNewConnection: () => void;
-  onNewFolder: () => void;
-  onShowCredentials?: () => void;
-  onDuplicateConnection?: () => void;
-  onDelete: () => void;
+  actions: Partial<Record<TreeContextMenuAction, () => void>>;
 }) {
+  const api = window.wormhole;
+  const native = Boolean(api?.showTreeContextMenu);
+  function openNativeMenu(event: ReactMouseEvent) {
+    if (!api?.showTreeContextMenu || event.defaultPrevented) return;
+    event.preventDefault();
+    const trigger = event.currentTarget;
+    void api
+      .showTreeContextMenu({ kind, x: event.clientX, y: event.clientY })
+      .then((action) => {
+        if (action && trigger.isConnected) actions[action]?.();
+      })
+      .catch(() => undefined);
+  }
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="w-52">
-        <ContextMenuItem onSelect={onNewFolder}>
-          <FolderPlus />
-          {node.kind === 'folder' ? 'New subfolder' : 'New folder'}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={onNewConnection}>
-          <Plus />
-          {node.kind === 'folder' ? 'New connection here' : 'New connection'}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        {node.kind === 'connection' ? (
-          <>
-            <ContextMenuItem onSelect={() => onShowCredentials?.()}>
-              <KeyRound />
-              Show credentials
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={() => onDuplicateConnection?.()}>
-              <Copy />
-              Duplicate connection
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        ) : null}
-        <ContextMenuItem onSelect={onEdit}>
-          <Pencil />
-          Edit
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={onDelete} variant="destructive">
-          <X />
-          Delete
-        </ContextMenuItem>
-      </ContextMenuContent>
+      <ContextMenuTrigger asChild disabled={native} onContextMenu={openNativeMenu}>
+        {children}
+      </ContextMenuTrigger>
+      {native ? null : (
+        <ContextMenuContent className="w-52">
+          {treeContextMenuItems(kind).map((item, index) => {
+            if (!item) return <ContextMenuSeparator key={index} />;
+            const Icon = treeContextMenuIcons[item.action];
+            return (
+              <ContextMenuItem
+                key={item.action}
+                onSelect={actions[item.action]}
+                variant={item.action === 'delete' ? 'destructive' : 'default'}
+              >
+                <Icon />
+                {item.label}
+              </ContextMenuItem>
+            );
+          })}
+        </ContextMenuContent>
+      )}
     </ContextMenu>
   );
 }
@@ -1430,6 +1436,7 @@ function NodeTooltip({ node, children }: { node: TreeNode; children: ReactNode }
     <div
       ref={anchorRef}
       onBlurCapture={close}
+      onContextMenuCapture={close}
       onFocusCapture={scheduleOpen}
       onPointerEnter={scheduleOpen}
       onPointerLeave={close}
@@ -4518,6 +4525,33 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     }
   }
 
+  function restartWebSession(source: Session) {
+    const restarted: Session = {
+      ...source,
+      status: 'connecting',
+      error: undefined,
+      webCanGoBack: false,
+      webCanGoForward: false,
+      webIsLoading: false,
+      webBrowser: undefined,
+    };
+    setSessions((current) =>
+      current.map((session) => (session.id === source.id ? restarted : session)),
+    );
+    const closing = closeWebSession(source.id);
+    const generation = webSessionReconnectAttempts.current.begin(source.id);
+    void closing
+      .catch(() => undefined)
+      .then(() => {
+        if (
+          webSessionReconnectAttempts.current.isCurrent(source.id, generation) &&
+          sessionsRef.current.some((session) => session.id === source.id)
+        ) {
+          startWebSession(restarted);
+        }
+      });
+  }
+
   function restartSession(id: string, released = false) {
     const source = sessionsRef.current.find((session) => session.id === id);
     if (!source) return;
@@ -4544,28 +4578,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       );
     }
     if (source.protocol === 'http' || source.protocol === 'https') {
-      const restarted: Session = {
-        ...source,
-        status: 'connecting',
-        error: undefined,
-        webCanGoBack: false,
-        webCanGoForward: false,
-        webIsLoading: false,
-        webBrowser: undefined,
-      };
-      setSessions((current) => current.map((session) => (session.id === id ? restarted : session)));
-      const closing = closeWebSession(source.id);
-      const generation = webSessionReconnectAttempts.current.begin(source.id);
-      void closing
-        .catch(() => undefined)
-        .then(() => {
-          if (
-            webSessionReconnectAttempts.current.isCurrent(source.id, generation) &&
-            sessionsRef.current.some((session) => session.id === source.id)
-          ) {
-            startWebSession(restarted);
-          }
-        });
+      restartWebSession(source);
     }
     clearSftpCancelRequestsForBrowser(sftpCancelRequests.current, source.sftp);
     if (source.nodeId && (source.protocol === 'ssh' || isFileBrowserProtocol(source.protocol))) {
@@ -6267,9 +6280,13 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         serialFlowControl: newConnectionForm.serial.flowControl,
         rdp: newConnectionForm.protocol === 'rdp' ? newConnectionForm.rdp : undefined,
       };
+      const initialForm = initialConnectionEditForm.current;
       const reconnectEditedSession =
-        editingId &&
-        connectionEditRequiresReconnect(initialConnectionEditForm.current, newConnectionForm);
+        editingId && connectionEditRequiresReconnect(initialForm, newConnectionForm);
+      const certificateSettingChanged =
+        newConnectionForm.protocol === 'https' &&
+        initialForm?.protocol === 'https' &&
+        initialForm.httpIgnoreCertErrors !== nodeWrite.httpIgnoreCertErrors;
       const editedSessionId = editingId ? `session-${editingId}` : '';
       const editSourceSession = sessionsRef.current.find(
         (session) => session.id === editedSessionId,
@@ -6293,6 +6310,17 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           ...nodeWrite,
         });
         if (!result.updated) throw new Error('The workspace did not save the connection.');
+        if (certificateSettingChanged) {
+          for (const session of sessionsRef.current) {
+            if (
+              session.id !== editedSessionId &&
+              session.webTargetNodeId === editingId &&
+              !sessionCloseGate.current.activeSessionIds().has(session.id)
+            ) {
+              restartWebSession(session);
+            }
+          }
+        }
       }
       if (editingId && !reconnectEditedSession) {
         setSessions((current) =>
@@ -6400,6 +6428,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                     newConnectionForm.protocol === 'https'
                       ? newConnectionForm.httpIgnoreCertErrors
                       : undefined,
+                  webBrowser: undefined,
                 }
               : session,
           ),
@@ -6580,6 +6609,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   }
 
   const draggedNodeIdSet = useMemo(() => new Set(draggedNodeIds), [draggedNodeIds]);
+
   function renderTree(nodes: TreeNode[], depth = 0): ReactNode {
     return nodes.map((node, index) => {
       const isFolder = node.kind === 'folder';
@@ -6705,15 +6735,17 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
 
       if (!isFolder) {
         return (
-          <NodeContextMenu
+          <TreeContextMenu
+            actions={{
+              'new-folder': () => openNewFolder(creationFolderId),
+              'new-connection': () => openNewConnection(creationFolderId),
+              'show-credentials': () => showConnectionCredentials(node),
+              duplicate: () => duplicateConnection(node),
+              edit: () => openEditNode(node),
+              delete: () => openDeleteNode(node),
+            }}
             key={node.id}
-            node={node}
-            onDuplicateConnection={() => duplicateConnection(node)}
-            onDelete={() => openDeleteNode(node)}
-            onEdit={() => openEditNode(node)}
-            onNewConnection={() => openNewConnection(creationFolderId)}
-            onNewFolder={() => openNewFolder(creationFolderId)}
-            onShowCredentials={() => showConnectionCredentials(node)}
+            kind="connection"
           >
             <div
               className="relative py-0.5"
@@ -6728,7 +6760,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 <div>{row}</div>
               </NodeTooltip>
             </div>
-          </NodeContextMenu>
+          </TreeContextMenu>
         );
       }
 
@@ -6753,12 +6785,14 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           open={isExpanded}
         >
           {treeVerticalGuide}
-          <NodeContextMenu
-            node={node}
-            onDelete={() => openDeleteNode(node)}
-            onEdit={() => openEditNode(node)}
-            onNewConnection={() => openNewConnection(creationFolderId)}
-            onNewFolder={() => openNewFolder(creationFolderId)}
+          <TreeContextMenu
+            actions={{
+              'new-folder': () => openNewFolder(creationFolderId),
+              'new-connection': () => openNewConnection(creationFolderId),
+              edit: () => openEditNode(node),
+              delete: () => openDeleteNode(node),
+            }}
+            kind="folder"
           >
             <div
               className="relative"
@@ -6775,7 +6809,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 </div>
               </NodeTooltip>
             </div>
-          </NodeContextMenu>
+          </TreeContextMenu>
           {shouldRenderConnectionTreeChildren(hasChildren, isExpanded) ? (
             <CollapsibleContent>{renderTree(node.children!, depth + 1)}</CollapsibleContent>
           ) : null}
@@ -7278,38 +7312,32 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                       {treeMoveError}
                     </p>
                   ) : null}
-                  <ContextMenu>
-                    <ContextMenuTrigger asChild>
-                      <div
-                        className="flex min-h-0 flex-1 flex-col"
-                        data-connection-tree=""
-                        data-connection-tree-shortcut-scope=""
-                      >
-                        {/* Keep Radix's intrinsic-width content from stretching rows past the viewport. */}
-                        <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:block!">
-                          <div className="pr-3 pl-1.5">
-                            {visibleTree.length > 0 ? (
-                              renderTree(visibleTree)
-                            ) : (
-                              <p className="px-3 py-8 text-center text-xs text-muted-foreground">
-                                Nothing here yet.
-                              </p>
-                            )}
-                          </div>
-                        </ScrollArea>
-                      </div>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent className="w-52">
-                      <ContextMenuItem onSelect={() => openNewFolder(null)}>
-                        <FolderPlus />
-                        New folder
-                      </ContextMenuItem>
-                      <ContextMenuItem onSelect={() => openNewConnection(null)}>
-                        <Plus />
-                        New connection
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
+                  <TreeContextMenu
+                    actions={{
+                      'new-folder': () => openNewFolder(null),
+                      'new-connection': () => openNewConnection(null),
+                    }}
+                    kind="background"
+                  >
+                    <div
+                      className="flex min-h-0 flex-1 flex-col"
+                      data-connection-tree=""
+                      data-connection-tree-shortcut-scope=""
+                    >
+                      {/* Keep Radix's intrinsic-width content from stretching rows past the viewport. */}
+                      <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:block!">
+                        <div className="pr-3 pl-1.5">
+                          {visibleTree.length > 0 ? (
+                            renderTree(visibleTree)
+                          ) : (
+                            <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                              Nothing here yet.
+                            </p>
+                          )}
+                        </div>
+                      </ScrollArea>
+                    </div>
+                  </TreeContextMenu>
                 </SidebarContent>
               </Sidebar>
             </SidebarProvider>

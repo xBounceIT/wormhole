@@ -1763,7 +1763,7 @@ test('closed dedicated Bitwarden profiles unload only after storage is saved and
     h.manager.synchronizeBitwardenStorageCore = async () => {
       if (scenario === 'save-failed') throw new Error('Protected storage unavailable');
       if (scenario === 'reopened-during-save')
-        h.manager.pendingOpenOwners.set('browser-1', h.owner);
+        h.manager.pendingOpens.set('browser-1', { owner: h.owner });
       if (scenario === 'background-closed') return false;
       return true;
     };
@@ -1771,7 +1771,7 @@ test('closed dedicated Bitwarden profiles unload only after storage is saved and
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(removals.length, 0);
     await h.manager.retireBitwardenProfile(record.partition);
-    if (scenario === 'reopening') h.manager.pendingOpenOwners.set('browser-1', h.owner);
+    if (scenario === 'reopening') h.manager.pendingOpens.set('browser-1', { owner: h.owner });
     if (scenario === 'loading') h.manager.extensionLoads.set(record.partition, Promise.resolve());
     if (scenario === 'active')
       h.manager.surfaces.set('replacement', { ...record, disposed: false });
@@ -1782,7 +1782,7 @@ test('closed dedicated Bitwarden profiles unload only after storage is saved and
     assert.equal(h.manager.extensionIds.has(record.partition), !retired);
     assert.equal(h.manager.extensionLoadKeys.has(record.partition), !retired);
     assert.equal(h.manager.extensionPopupPaths.has(record.partition), !retired);
-    h.manager.pendingOpenOwners.clear();
+    h.manager.pendingOpens.clear();
     h.manager.extensionLoads.clear();
     h.manager.surfaces.clear();
     h.manager.synchronizeBitwardenStorageCore = async () => true;
@@ -2293,6 +2293,50 @@ test('browser certificate exceptions resolve after native dispatch and belong to
   const direct = h.manager.surfaces.get('direct').view.webContents;
   assert.equal(await verify(direct, url), true);
   assert.equal(await verify(direct, socketUrl), false);
+});
+
+test('revoking a saved certificate exception closes its live tabs and rejects stale opens', async () => {
+  const h = browserHarness();
+  const saved = { nodeId: 'saved', ignoreCertErrors: true };
+  await h.open('original', undefined, saved);
+  await h.command('new-tab', {}, 'original');
+  const original = h.manager.surfaces.get('original');
+  const oldGuests = original.tabs
+    .all()
+    .map((view: { webContents: { isDestroyed(): boolean } }) => view.webContents);
+  await h.open('copy', undefined, saved);
+  await h.open('strict-copy', undefined, { ...saved, ignoreCertErrors: false });
+  await h.open('unrelated', undefined, { ...saved, nodeId: 'unrelated' });
+  await h.open('quick-connect', '', { ignoreCertErrors: true });
+
+  const runBackend = h.sandbox.runBackend;
+  const extensionStarted = Promise.withResolvers<void>();
+  const finishExtension = Promise.withResolvers<void>();
+  h.sandbox.runBackend = async (action: string, request: unknown) => {
+    if (action === 'extension-read') {
+      extensionStarted.resolve();
+      await finishExtension.promise;
+    }
+    return runBackend(action, request);
+  };
+  const staleOpen = h.open('pending', undefined, saved);
+  await extensionStarted.promise;
+
+  h.manager.revokeSavedCertificateExceptions('saved');
+  assert.equal(h.manager.surfaces.has('original'), false);
+  assert.equal(h.manager.surfaces.has('copy'), false);
+  assert.ok(oldGuests.every((contents: { isDestroyed(): boolean }) => contents.isDestroyed()));
+  for (const id of ['strict-copy', 'unrelated', 'quick-connect']) {
+    assert.equal(h.manager.surfaces.has(id), true);
+  }
+  finishExtension.resolve();
+  await assert.rejects(staleOpen, /certificate settings changed/);
+  assert.equal(h.manager.surfaces.has('pending'), false);
+
+  await h.open('original', undefined, { ...saved, ignoreCertErrors: false });
+  assert.equal(h.manager.surfaces.get('original').target.ignoreCertErrors, false);
+  assert.notEqual(h.manager.surfaces.get('original').partition, original.partition);
+  for (const id of ['original', 'strict-copy', 'unrelated', 'quick-connect']) h.manager.close(id);
 });
 
 test('navigation restrictions, cancellations and tab limits fail closed', async () => {
