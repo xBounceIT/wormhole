@@ -1257,54 +1257,49 @@ const treeContextMenuIcons = {
 
 function TreeContextMenu({
   kind,
-  native,
   children,
   actions,
 }: {
   kind: TreeContextMenuKind;
-  native: boolean;
   children: ReactNode;
   actions: Partial<Record<TreeContextMenuAction, () => void>>;
 }) {
-  const menuPending = useRef(false);
-  const items = treeContextMenuItems(kind);
+  const api = window.wormhole;
+  const native = Boolean(api?.showTreeContextMenu);
   function openNativeMenu(event: ReactMouseEvent) {
-    const api = window.wormhole;
-    if (!native || !api?.showTreeContextMenu || event.defaultPrevented) return;
+    if (!api?.showTreeContextMenu || event.defaultPrevented) return;
     event.preventDefault();
-    if (menuPending.current) return;
-    menuPending.current = true;
+    const trigger = event.currentTarget;
     void api
       .showTreeContextMenu({ kind, x: event.clientX, y: event.clientY })
       .then((action) => {
-        if (action) actions[action]?.();
+        if (action && trigger.isConnected) actions[action]?.();
       })
-      .catch(() => undefined)
-      .finally(() => {
-        menuPending.current = false;
-      });
+      .catch(() => undefined);
   }
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild onContextMenu={openNativeMenu}>
+      <ContextMenuTrigger asChild disabled={native} onContextMenu={openNativeMenu}>
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent className="w-52">
-        {items.map((item, index) => {
-          if (!item) return <ContextMenuSeparator key={index} />;
-          const Icon = treeContextMenuIcons[item.action];
-          return (
-            <ContextMenuItem
-              key={item.action}
-              onSelect={actions[item.action]}
-              variant={item.action === 'delete' ? 'destructive' : 'default'}
-            >
-              <Icon />
-              {item.label}
-            </ContextMenuItem>
-          );
-        })}
-      </ContextMenuContent>
+      {native ? null : (
+        <ContextMenuContent className="w-52">
+          {treeContextMenuItems(kind).map((item, index) => {
+            if (!item) return <ContextMenuSeparator key={index} />;
+            const Icon = treeContextMenuIcons[item.action];
+            return (
+              <ContextMenuItem
+                key={item.action}
+                onSelect={actions[item.action]}
+                variant={item.action === 'delete' ? 'destructive' : 'default'}
+              >
+                <Icon />
+                {item.label}
+              </ContextMenuItem>
+            );
+          })}
+        </ContextMenuContent>
+      )}
     </ContextMenu>
   );
 }
@@ -6614,9 +6609,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   }
 
   const draggedNodeIdSet = useMemo(() => new Set(draggedNodeIds), [draggedNodeIds]);
-  const useNativeTreeMenu =
-    activePage === 'sessions' &&
-    sessions.some((session) => session.protocol === 'http' || session.protocol === 'https');
 
   function renderTree(nodes: TreeNode[], depth = 0): ReactNode {
     return nodes.map((node, index) => {
@@ -6754,7 +6746,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
             }}
             key={node.id}
             kind="connection"
-            native={useNativeTreeMenu}
           >
             <div
               className="relative py-0.5"
@@ -6802,7 +6793,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               delete: () => openDeleteNode(node),
             }}
             kind="folder"
-            native={useNativeTreeMenu}
           >
             <div
               className="relative"
@@ -7328,7 +7318,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                       'new-connection': () => openNewConnection(null),
                     }}
                     kind="background"
-                    native={useNativeTreeMenu}
                   >
                     <div
                       className="flex min-h-0 flex-1 flex-col"

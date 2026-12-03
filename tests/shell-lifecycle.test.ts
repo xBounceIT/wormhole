@@ -1100,6 +1100,7 @@ function updateQuitHarness(platform = 'darwin') {
       getFocusedWindow: () => owner,
     };
     const treeTooltips = { closeForWindow() {} };
+    const workspaceTreeMenus = new WeakMap();
     const reportWarning = () => events.push('warning');
     const confirmOnWindowClose = true;
     const windowCloseCoordinators = new WeakMap([[owner, {
