@@ -350,10 +350,13 @@ test('cross-platform backend features are not gated by Windows-only IPC handlers
     'sshBackend.setMcpPort(parsedPort)',
     'sshBackend.getMcpToken()',
     'sshBackend.regenerateMcpToken()',
-    "runBackend<{ updated: boolean }>('workspace-update-node-web-settings', request)",
   ]) {
     assert.ok(handlers.includes(call), `missing cross-platform handler call: ${call}`);
   }
+  assert.match(
+    handlers,
+    /runBackend<\{ updated: boolean \}>\(\s*'workspace-update-node-web-settings',\s*request,?\s*\)/,
+  );
   assert.match(preloadSource, /platform: process\.platform/);
 });
 

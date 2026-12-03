@@ -39,6 +39,11 @@ import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { ElectronChromeExtensions } from 'electron-chrome-extensions';
 import { AuthSession } from './auth-session.js';
+import {
+  isTreeContextMenuRequest,
+  treeContextMenuItems,
+  type TreeContextMenuAction,
+} from './tree-context-menu.js';
 import { TreeTooltipManager, type TreeTooltipRequest } from './tree-tooltip.js';
 import { parseWorkspaceNotes, workspaceNodeWriteMaxRequestBytes } from './workspace-notes.js';
 import { hasValidCredentialSecretLength } from './credential-secret-length.js';
@@ -4773,6 +4778,7 @@ type WebBrowserWindowOptions = Electron.BrowserWindowConstructorOptions & {
 
 type WebSurfaceRecord = {
   sessionId: string;
+  nodeId?: string;
   owner: BrowserWindow;
   readonly view: WebContentsView;
   tabs: WebBrowserTabs<WebContentsView>;
@@ -4966,7 +4972,10 @@ class WebSurfaceManager {
   private readonly diagnosticSessions = new WeakSet<Electron.Session>();
   private readonly diagnosticGuests = new Map<number, WebSurfaceRecord>();
   private readonly tunnelProxy = new WebTunnelProxy();
-  private readonly pendingOpenOwners = new Map<string, BrowserWindow>();
+  private readonly pendingOpens = new Map<
+    string,
+    { owner: BrowserWindow; nodeId?: string; certificateRevoked?: boolean }
+  >();
   private readonly tunnelLeases = new TunnelLeaseRegistry();
   private readonly tunnelEndpoints = new Map<string, WebTunnelEndpoint>();
   private readonly tunnelLeaseOwners = new Map<string, BrowserWindow>();
@@ -5007,7 +5016,8 @@ class WebSurfaceManager {
   async open(owner: BrowserWindow, request: WebOpenRequest): Promise<WebTargetResponse> {
     const authorizationEpoch = authSession.authorizationEpoch;
     const generation = this.attempts.begin(request.sessionId);
-    this.pendingOpenOwners.set(request.sessionId, owner);
+    const pending = { owner, nodeId: request.nodeId, certificateRevoked: false };
+    this.pendingOpens.set(request.sessionId, pending);
     this.dispose(request.sessionId);
     let openingLeaseId: string | undefined;
     let openingEndpoint: WebTunnelEndpoint | undefined;
@@ -5303,6 +5313,9 @@ class WebSurfaceManager {
         );
       }
 
+      if (pending.certificateRevoked && target.ignoreCertErrors) {
+        throw new Error('The saved browser certificate settings changed. Reconnect to continue.');
+      }
       const view = new WebContentsView({
         webPreferences: {
           partition,
@@ -5322,6 +5335,7 @@ class WebSurfaceManager {
       tabs.add(initialTabId, view, logicalTargetUrl);
       const record: WebSurfaceRecord = {
         sessionId: request.sessionId,
+        nodeId: request.nodeId,
         owner,
         get view() {
           return tabs.get()!;
@@ -5354,7 +5368,7 @@ class WebSurfaceManager {
       openingRecord = record;
       openingEndpoint = undefined;
       bitwardenUseRelease = undefined;
-      this.pendingOpenOwners.delete(request.sessionId);
+      this.pendingOpens.delete(request.sessionId);
       owner.contentView.addChildView(view);
       view.setVisible(false);
       this.configureWebContents(request.sessionId, record, tabs.activeId, view);
@@ -5399,9 +5413,9 @@ class WebSurfaceManager {
       }
       if (
         this.attempts.isCurrent(request.sessionId, generation) &&
-        this.pendingOpenOwners.get(request.sessionId) === owner
+        this.pendingOpens.get(request.sessionId) === pending
       ) {
-        this.pendingOpenOwners.delete(request.sessionId);
+        this.pendingOpens.delete(request.sessionId);
       }
       throw error;
     }
@@ -6823,9 +6837,23 @@ class WebSurfaceManager {
     await this.flushBitwardenBackgroundStorage();
   }
 
+  revokeSavedCertificateExceptions(nodeId: string): void {
+    for (const pending of this.pendingOpens.values()) {
+      if (pending.nodeId === nodeId) pending.certificateRevoked = true;
+    }
+    for (const [sessionId, record] of this.surfaces) {
+      if (record.nodeId !== nodeId || !record.target.ignoreCertErrors) continue;
+      this.sendEvent(sessionId, record, 'failed', {
+        error: 'The saved browser certificate settings changed. Reconnect to continue.',
+      });
+      // Chromium can reuse certificate decisions and open TLS connections in this partition.
+      this.close(sessionId);
+    }
+  }
+
   close(sessionId: string): void {
     this.attempts.cancel(sessionId);
-    this.pendingOpenOwners.delete(sessionId);
+    this.pendingOpens.delete(sessionId);
     this.dispose(sessionId);
     void this.releaseTunnel(sessionId).catch((error) => {
       reportWarning('Could not release the web VPN tunnel.', error);
@@ -6834,7 +6862,7 @@ class WebSurfaceManager {
 
   private isBitwardenProfileUnused(partition: string): boolean {
     return (
-      this.pendingOpenOwners.size === 0 &&
+      this.pendingOpens.size === 0 &&
       !this.extensionLoads.has(partition) &&
       ![...this.surfaces.values()].some(
         (record) => !record.disposed && record.bitwarden?.partition === partition,
@@ -6913,7 +6941,7 @@ class WebSurfaceManager {
 
   closeForOwner(owner: BrowserWindow, sessionId: string): void {
     const record = this.surfaces.get(sessionId);
-    if (record?.owner === owner || this.pendingOpenOwners.get(sessionId) === owner) {
+    if (record?.owner === owner || this.pendingOpens.get(sessionId)?.owner === owner) {
       this.close(sessionId);
     }
   }
@@ -7043,7 +7071,7 @@ class WebSurfaceManager {
   ): void {
     if (
       !this.attempts.isCurrent(sessionId, generation) ||
-      this.pendingOpenOwners.get(sessionId) !== owner ||
+      this.pendingOpens.get(sessionId)?.owner !== owner ||
       owner.isDestroyed()
     ) {
       throw new Error(message);
@@ -7051,9 +7079,9 @@ class WebSurfaceManager {
   }
 
   hideAll(): void {
-    for (const sessionId of [...this.pendingOpenOwners.keys()]) {
+    for (const sessionId of [...this.pendingOpens.keys()]) {
       this.attempts.cancel(sessionId);
-      this.pendingOpenOwners.delete(sessionId);
+      this.pendingOpens.delete(sessionId);
       void this.releaseTunnel(sessionId).catch(() => undefined);
     }
     for (const record of this.surfaces.values()) {
@@ -7081,8 +7109,8 @@ class WebSurfaceManager {
     for (const [sessionId, record] of this.surfaces) {
       if (record.owner === owner) sessionIds.add(sessionId);
     }
-    for (const [sessionId, pendingOwner] of this.pendingOpenOwners) {
-      if (pendingOwner === owner) sessionIds.add(sessionId);
+    for (const [sessionId, pending] of this.pendingOpens) {
+      if (pending.owner === owner) sessionIds.add(sessionId);
     }
     for (const sessionId of this.tunnelLeases.keys()) {
       if (this.tunnelLeaseOwners.get(sessionId) === owner) sessionIds.add(sessionId);
@@ -7095,8 +7123,8 @@ class WebSurfaceManager {
     for (const [sessionId, record] of this.surfaces) {
       if (record.owner === owner) sessionIds.add(sessionId);
     }
-    for (const [sessionId, pendingOwner] of this.pendingOpenOwners) {
-      if (pendingOwner === owner) sessionIds.add(sessionId);
+    for (const [sessionId, pending] of this.pendingOpens) {
+      if (pending.owner === owner) sessionIds.add(sessionId);
     }
     for (const sessionId of this.tunnelLeases.keys()) {
       if (this.tunnelLeaseOwners.get(sessionId) === owner) sessionIds.add(sessionId);
@@ -7137,7 +7165,7 @@ class WebSurfaceManager {
     }
     for (const sessionId of sessionIds) {
       this.attempts.cancel(sessionId);
-      this.pendingOpenOwners.delete(sessionId);
+      this.pendingOpens.delete(sessionId);
       this.dispose(sessionId, true);
       await this.releaseTunnel(sessionId).catch(() => undefined);
     }
@@ -7149,7 +7177,7 @@ class WebSurfaceManager {
     await this.bitwardenStorageTasks.waitForAllIdle();
     const sessionIds = new Set([
       ...this.surfaces.keys(),
-      ...this.pendingOpenOwners.keys(),
+      ...this.pendingOpens.keys(),
       ...this.tunnelLeases.keys(),
     ]);
     const popupSessions = new Set(this.bitwardenPopups.keys());
@@ -7173,7 +7201,7 @@ class WebSurfaceManager {
     }
     for (const sessionId of sessionIds) {
       this.attempts.cancel(sessionId);
-      this.pendingOpenOwners.delete(sessionId);
+      this.pendingOpens.delete(sessionId);
       this.dispose(sessionId, true);
       await this.releaseTunnel(sessionId).catch(() => undefined);
     }
@@ -9389,7 +9417,11 @@ function registerIpcHandlers(
     const request = parseWorkspaceNodeWriteRequest(value, true);
     return serializeAuthOperation(async () => {
       await requireWorkspaceAuth();
-      return runBackend<{ updated: boolean }>('workspace-node-update', request);
+      const result = await runBackend<{ updated: boolean }>('workspace-node-update', request);
+      if (result.updated && request.id && request.httpIgnoreCertErrors !== true) {
+        webSurfaces.revokeSavedCertificateExceptions(request.id);
+      }
+      return result;
     });
   });
 
@@ -10705,7 +10737,49 @@ function registerIpcHandlers(
     return serializeAuthOperation(async () => {
       await ensureAuthSession();
       authSession.requireUnlocked();
-      return runBackend<{ updated: boolean }>('workspace-update-node-web-settings', request);
+      const result = await runBackend<{ updated: boolean }>(
+        'workspace-update-node-web-settings',
+        request,
+      );
+      if (result.updated && request.httpIgnoreCertErrors !== true) {
+        webSurfaces.revokeSavedCertificateExceptions(request.nodeId);
+      }
+      return result;
+    });
+  });
+  ipcMain.handle('tree-menu:show', (event, request: unknown) => {
+    if (!isTreeContextMenuRequest(request)) throw new Error('Tree menu request is invalid.');
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const epoch = authSession.authorizationEpoch;
+    const isCurrent = () =>
+      !quitCleanupStarted &&
+      !isQuitting &&
+      !authLockRequested &&
+      isAuthorizationEpochCurrent(epoch) &&
+      owner &&
+      !owner.isDestroyed() &&
+      owner.webContents === event.sender &&
+      event.senderFrame === owner.webContents.mainFrame;
+    if (!owner || !isCurrent()) return;
+
+    treeTooltips.hide(owner, 'tree');
+    const { width, height } = owner.getContentBounds();
+    const zoom = owner.webContents.getZoomFactor();
+    return new Promise<TreeContextMenuAction | undefined>((resolve) => {
+      const menu = Menu.buildFromTemplate(
+        treeContextMenuItems(request.kind).map((item) =>
+          item
+            ? { label: item.label, click: () => resolve(isCurrent() ? item.action : undefined) }
+            : { type: 'separator' },
+        ),
+      );
+      // A native popup stacks above both the workspace and its live WebContentsViews.
+      menu.popup({
+        window: owner,
+        x: Math.min(width - 1, Math.round(request.x * zoom)),
+        y: Math.min(height - 1, Math.round(request.y * zoom)),
+        callback: () => setImmediate(() => resolve(undefined)),
+      });
     });
   });
   ipcMain.handle('tree-tooltip:show', (event, request: unknown) => {
