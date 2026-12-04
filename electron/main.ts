@@ -210,6 +210,8 @@ import {
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
   resolveWebBrowserAddress,
+  bookmarkableBrowserURL,
+  type BrowserBookmarkDraft,
   webBrowserTabLimit,
   type WebBrowserCommand,
   type WebBrowserState,
@@ -392,6 +394,7 @@ type BackendOperation =
   | 'backup-export'
   | 'backup-import'
   | 'web-target'
+  | 'browser-bookmark-save'
   | 'watchguard-import'
   | 'azure-vpn-import'
   | 'rdp-external-client-requirement'
@@ -866,6 +869,7 @@ type WebTargetResponse = {
   host: string;
   port: number;
   ignoreCertErrors: boolean;
+  bookmarkOriginChanged?: boolean;
   tunnelConfigId?: string;
   proxyUrl?: string;
   browser?: WebBrowserState;
@@ -945,6 +949,7 @@ type BitwardenCliLoginItem = {
 type WebOpenRequest = {
   sessionId: string;
   attempt: number;
+  blank?: true;
   nodeId?: string;
   address?: string;
   port?: number;
@@ -1479,6 +1484,16 @@ function isWebOpenRequest(value: unknown): value is WebOpenRequest {
   }
   const hasNodeId = value.nodeId !== undefined;
   const hasDirectTarget = value.address !== undefined || value.protocol !== undefined;
+  if (value.blank !== undefined) {
+    return (
+      value.blank === true &&
+      !hasNodeId &&
+      !hasDirectTarget &&
+      value.port === undefined &&
+      value.ignoreCertErrors === undefined &&
+      value.tunnelConfigId === undefined
+    );
+  }
   if (hasNodeId === hasDirectTarget) return false;
   if (hasNodeId) {
     return (
@@ -5046,7 +5061,11 @@ class WebSurfaceManager {
           }),
         );
       // Quick Connect has no route-choice prompt; reject invalid destinations before VPN auth.
-      let target = request.nodeId ? undefined : await resolveTarget();
+      let target: WebTargetResponse | undefined = request.blank
+        ? { url: 'about:blank', protocol: 'https', host: '', port: 443, ignoreCertErrors: false }
+        : request.nodeId
+          ? undefined
+          : await resolveTarget();
       this.assertOpenCurrent(
         request.sessionId,
         generation,
@@ -5187,7 +5206,10 @@ class WebSurfaceManager {
               request.sessionId,
             );
           }
-          const browserContext = `${buildBitwardenBrowserContext(target.proxyUrl, routeKey)}\0browser=${request.sessionId}`;
+          const bookmarkOrigin = target.bookmarkOriginChanged
+            ? `\0origin=${new URL(logicalTargetUrl).origin}`
+            : '';
+          const browserContext = `${buildBitwardenBrowserContext(target.proxyUrl, routeKey)}\0browser=${request.sessionId}${bookmarkOrigin}`;
           bitwardenPartition = getBitwardenBrowserPartition(
             browserContext,
             target.ignoreCertErrors,
@@ -5387,15 +5409,17 @@ class WebSurfaceManager {
           record.bitwardenTabRegistered = true;
         }
       }
-      void view.webContents.loadURL(target.url).catch((error: unknown) => {
-        if (isAbortedWebNavigation(error)) return;
-        this.failBrowserTab(
-          request.sessionId,
-          record,
-          initialTabId,
-          describeWebNavigationError(error),
-        );
-      });
+      if (!request.blank) {
+        void view.webContents.loadURL(target.url).catch((error: unknown) => {
+          if (isAbortedWebNavigation(error)) return;
+          this.failBrowserTab(
+            request.sessionId,
+            record,
+            initialTabId,
+            describeWebNavigationError(error),
+          );
+        });
+      }
       target.browser = this.browserState(record);
       this.sendEvent(request.sessionId, record, 'connected');
       openingLeaseId = undefined;
@@ -5600,6 +5624,29 @@ class WebSurfaceManager {
     }
     this.sendEvent(request.sessionId, record, 'navigation');
     return true;
+  }
+
+  bookmarkDraft(owner: BrowserWindow, sessionId: string, tabId: string): BrowserBookmarkDraft {
+    const record = this.surfaces.get(sessionId);
+    if (!record || record.owner !== owner || record.disposed || record.tabs.activeId !== tabId) {
+      throw new Error('The active browser tab changed.');
+    }
+    const tab = this.browserState(record).tabs.find((item) => item.id === tabId);
+    if (!tab || tab.error || tab.isLoading || (record.vpn && record.vpn.status !== 'active')) {
+      throw new Error('Open a website before bookmarking it.');
+    }
+    const currentURL = record.view.webContents.getURL();
+    if (!isAllowedWebNavigation(currentURL)) {
+      throw new Error('Open an HTTP or HTTPS website before bookmarking it.');
+    }
+    const context = createBitwardenActiveTabContext(
+      record.navigation.navigateUrl,
+      record.navigation.originalUrl,
+      currentURL,
+    );
+    const url = bookmarkableBrowserURL(context?.logicalUrl ?? currentURL);
+    if (!url) throw new Error('Open an HTTP or HTTPS website before bookmarking it.');
+    return { url: url.href, name: url.hostname, tunnelConfigId: record.vpn?.configId };
   }
 
   private browserNavigationUrl(record: WebSurfaceRecord, url: string): string | undefined {
@@ -10837,6 +10884,52 @@ function registerIpcHandlers(
       },
       () => webSurfaces.closeForOwner(ownerWindow, request.sessionId),
     );
+  });
+  ipcMain.handle('web:bookmark-draft', async (event, value: unknown) => {
+    if (!isRecord(value) || !isSshSessionId(value.sessionId) || !isSshSessionId(value.tabId)) {
+      throw new Error('Browser bookmark request is invalid.');
+    }
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (!owner || owner.isDestroyed()) throw new Error('Browser window is unavailable.');
+    const { sessionId, tabId } = value;
+    return serializeAuthOperation(async () => {
+      await requireWorkspaceAuth();
+      return webSurfaces.bookmarkDraft(owner, sessionId, tabId);
+    });
+  });
+  ipcMain.handle('workspace:save-browser-bookmark', async (_event, value: unknown) => {
+    if (
+      !isRecord(value) ||
+      typeof value.name !== 'string' ||
+      value.name.length > 512 ||
+      typeof value.url !== 'string' ||
+      value.url.length > webMaxUrlLength ||
+      (value.id !== undefined && !isSshSessionId(value.id)) ||
+      (value.parentId !== undefined && !isSshSessionId(value.parentId)) ||
+      (value.tunnelConfigId !== undefined && !isTunnelID(value.tunnelConfigId))
+    ) {
+      throw new Error('Browser bookmark is invalid.');
+    }
+    const url = value.url ? bookmarkableBrowserURL(value.url) : undefined;
+    if (value.url && !url) {
+      throw new Error('Enter an HTTP or HTTPS bookmark URL without credentials.');
+    }
+    const request = {
+      id: value.id,
+      name: value.name,
+      url: url?.href ?? '',
+      parentId: value.parentId,
+      tunnelConfigId: value.tunnelConfigId,
+    };
+    return serializeAuthOperation(async () => {
+      await requireWorkspaceAuth();
+      const result = await runBackend<{ id: string; originChanged: boolean }>(
+        'browser-bookmark-save',
+        request,
+      );
+      if (result.originChanged) webSurfaces.revokeSavedCertificateExceptions(result.id);
+      return { id: result.id };
+    });
   });
   ipcMain.handle('web:set-bounds', async (event, request: unknown) => {
     if (!isWebBoundsRequest(request)) throw new Error('Web surface bounds are invalid.');

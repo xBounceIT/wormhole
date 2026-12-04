@@ -225,6 +225,7 @@ const wormholeBridge = {
   openWebSession: (request: {
     sessionId: string;
     attempt: number;
+    blank?: true;
     nodeId?: string;
     address?: string;
     port?: number;
@@ -232,6 +233,10 @@ const wormholeBridge = {
     ignoreCertErrors?: boolean;
     tunnelConfigId?: string;
   }) => ipcRenderer.invoke('web:open', request),
+  browserBookmarkDraft: (request: { sessionId: string; tabId: string }) =>
+    ipcRenderer.invoke('web:bookmark-draft', request),
+  saveBrowserBookmark: (request: import('./web-browser-tabs.js').BrowserBookmarkWrite) =>
+    ipcRenderer.invoke('workspace:save-browser-bookmark', request),
   setWebSessionBounds: (request: {
     sessionId: string;
     x: number;

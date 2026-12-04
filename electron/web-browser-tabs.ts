@@ -43,6 +43,27 @@ export function browserNetworkFailure(
 
 export const webBrowserTabLimit = 32;
 export const webBrowserUrlLimit = 8192;
+
+export type BrowserBookmarkDraft = {
+  url: string;
+  name: string;
+  tunnelConfigId?: string;
+};
+
+export type BrowserBookmarkWrite = BrowserBookmarkDraft & {
+  id?: string;
+  parentId?: string;
+};
+
+export function bookmarkableBrowserURL(value: string): URL | undefined {
+  if (value.length > webBrowserUrlLimit) return;
+  const url = URL.parse(value);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+  url.hash = '';
+  url.search = '';
+  return url;
+}
+
 export const webBrowserFaviconByteLimit = 65_536;
 export const webBrowserFaviconUrlLimit = Math.ceil(webBrowserFaviconByteLimit / 3) * 4 + 64;
 const faviconDownloadLimit = 1024 * 1024;

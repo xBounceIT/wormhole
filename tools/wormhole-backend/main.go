@@ -110,6 +110,7 @@ type treeNode struct {
 	SerialFlowControl    *int                  `json:"serialFlowControl,omitempty"`
 	HTTPIgnoreCertErrors *bool                 `json:"httpIgnoreCertErrors,omitempty"`
 	HTTPPath             string                `json:"httpPath,omitempty"`
+	BrowserBookmark      *browserBookmark      `json:"browserBookmark,omitempty"`
 	Children             []*treeNode           `json:"children,omitempty"`
 	SshAutoSudo          *bool                 `json:"sshAutoSudo,omitempty"`
 	TunnelEnabled        *bool                 `json:"tunnelEnabled,omitempty"`
@@ -419,6 +420,20 @@ func runBackendCLI(args []string, input io.Reader, output io.Writer, errorOutput
 		err = decodeInput(&request)
 		if err == nil {
 			result, err = resolveWebTarget(*databasePath, request)
+		}
+	case "browser-bookmark-save":
+		var request browserBookmarkRequest
+		err = decodeInput(&request)
+		if err == nil {
+			var id string
+			var originChanged bool
+			id, originChanged, err = saveBrowserBookmark(*databasePath, request)
+			if err == nil {
+				result = struct {
+					ID            string `json:"id"`
+					OriginChanged bool   `json:"originChanged"`
+				}{id, originChanged}
+			}
 		}
 	case "watchguard-import":
 		var request watchguardImportRequest
@@ -1614,8 +1629,10 @@ func loadTree(database *sql.DB) ([]*treeNode, error) {
 	if _, ok := columns["UseInlinePassword"]; ok {
 		inlinePasswordExpression = "UseInlinePassword"
 	}
+	bookmarkOriginExpression := workspaceColumnExpression(columns, "BrowserBookmarkOrigin")
 	rows, err := database.Query(`
 SELECT Id, ParentId, Name, Kind, SortOrder, Protocol, Host, ` + portExpression + ` AS Port, ` + usernameExpression + ` AS Username, ` + inlinePasswordExpression + ` AS UseInlinePassword, ` + sshAutoSudoExpression + ` AS SshAutoSudo, ` + httpIgnoreCertErrorsExpression + ` AS HttpIgnoreCertErrors, ` + httpPathExpression + ` AS HttpPath, ` + tunnelEnabledExpression + ` AS TunnelEnabled, ` + tunnelConfigIDExpression + ` AS TunnelConfigId, ` + credentialModeExpression + ` AS CredentialMode, ` + credentialIDExpression + ` AS CredentialId
+       , ` + bookmarkOriginExpression + `
 FROM Nodes
 ORDER BY SortOrder, Name, Id;`)
 	if err != nil {
@@ -1628,9 +1645,11 @@ ORDER BY SortOrder, Name, Id;`)
 	byID := map[string]*treeNode{}
 	parentByID := map[string]string{}
 	protocolByID := map[string]sql.NullInt64{}
+	webNodes := map[string]*webNode{}
 	for rows.Next() {
 		var row nodeRow
-		if err := rows.Scan(&row.ID, &row.ParentID, &row.Name, &row.Kind, &row.SortOrder, &row.Protocol, &row.Host, &row.Port, &row.Username, &row.UseInlinePassword, &row.SshAutoSudo, &row.HTTPIgnoreCertErrors, &row.HTTPPath, &row.TunnelEnabled, &row.TunnelConfigID, &row.CredentialMode, &row.CredentialID); err != nil {
+		var bookmarkOrigin sql.NullString
+		if err := rows.Scan(&row.ID, &row.ParentID, &row.Name, &row.Kind, &row.SortOrder, &row.Protocol, &row.Host, &row.Port, &row.Username, &row.UseInlinePassword, &row.SshAutoSudo, &row.HTTPIgnoreCertErrors, &row.HTTPPath, &row.TunnelEnabled, &row.TunnelConfigID, &row.CredentialMode, &row.CredentialID, &bookmarkOrigin); err != nil {
 			return nil, fmt.Errorf("cannot read a connection: %w", err)
 		}
 		node := &treeNode{ID: strings.TrimSpace(row.ID), Name: row.Name, Persisted: true}
@@ -1676,6 +1695,11 @@ ORDER BY SortOrder, Name, Id;`)
 		normalizedID := normalizeID(row.ID)
 		byID[normalizedID] = node
 		protocolByID[normalizedID] = row.Protocol
+		webNodes[normalizedID] = &webNode{
+			ID: row.ID, ParentID: row.ParentID, Name: row.Name, Kind: row.Kind, Protocol: row.Protocol,
+			Host: row.Host, Port: row.Port, HTTPPath: row.HTTPPath, TunnelEnabled: row.TunnelEnabled,
+			TunnelConfigID: row.TunnelConfigID, HTTPIgnoreCertErrors: row.HTTPIgnoreCertErrors, BookmarkOrigin: bookmarkOrigin,
+		}
 		if row.ParentID.Valid {
 			parentID := normalizeID(row.ParentID.String)
 			parents[len(parents)-1] = parentID
@@ -1709,6 +1733,13 @@ ORDER BY SortOrder, Name, Id;`)
 			currentID = parentID
 		}
 		node.Protocol = protocolName(resolvedProtocol)
+		if node.Protocol == "http" || node.Protocol == "https" {
+			target, err := resolveWebTargetFromNodes(webNodes[normalizeID(node.ID)], webNodes)
+			node.BrowserBookmark = &browserBookmark{URL: target.URL, TunnelConfigID: target.TunnelConfigID, Unavailable: err != nil}
+			// A malformed legacy Host can contain userinfo. Keep it in the database
+			// for recovery and expose only a validated destination to the workspace.
+			node.Host = target.Host
+		}
 		if node.Protocol == "rdp" {
 			chain, err := loadRdpNodeChain(database, node.ID)
 			if err != nil {

@@ -10,6 +10,7 @@ import {
   WebBrowserTabs,
   webBrowserTabLimit,
   resolveWebBrowserAddress,
+  bookmarkableBrowserURL,
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
@@ -66,6 +67,7 @@ after(async () => {
       'setBounds',
       'capturePreview',
       'command',
+      'bookmarkDraft',
       'browserNavigationUrl',
       'addBrowserTab',
       'showBrowserTab',
@@ -365,6 +367,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     createBitwardenActiveTabContext,
     selectBitwardenTabRegistrationPartition,
     resolveWebBrowserAddress,
+    bookmarkableBrowserURL,
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
@@ -521,6 +524,26 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     diagnostics,
   };
 }
+
+test('blank browser launch has no saved target, route, or certificate exception', async () => {
+  const h = browserHarness();
+  h.sandbox.runBackend = async () => {
+    throw new Error('Blank launch must not call Go.');
+  };
+  const result = await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const tabId = result.browser.activeTabId;
+  assert.equal(result.url, 'about:blank');
+  assert.equal(result.browser.route, 'direct');
+  assert.equal(h.acquisitions.length, 0);
+  assert.equal([...h.children][0].webContents.listenerCount('certificate-error'), 0);
+  assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId));
+  await h.command('navigate', { url: 'http://site.test:8080/a?code=fixture#fragment' });
+  const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', tabId);
+  assert.equal(draft.url, 'http://site.test:8080/a');
+  assert.equal(draft.tunnelConfigId, undefined);
+  await h.command('new-tab');
+  assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId), /tab changed/);
+});
 
 test('saved web connections request their VPN route before resolving a slow target', async () => {
   const h = browserHarness();
@@ -1525,9 +1548,14 @@ test('forwarder tabs rewrite their host and deny cross-host navigation and subre
   await h.open();
   const record = h.manager.surfaces.get('browser-1');
   await h.command('new-tab');
-  await h.command('navigate', { url: 'https://router.internal/settings' });
-  assert.equal(record.view.webContents.getURL(), 'https://127.0.0.1:53001/settings');
-  assert.equal(record.tabs.snapshot('vpn').tabs[1].url, 'https://router.internal/settings');
+  await h.command('navigate', { url: 'https://router.internal/settings?code=fixture#fragment' });
+  assert.equal(
+    record.view.webContents.getURL(),
+    'https://127.0.0.1:53001/settings?code=fixture#fragment',
+  );
+  const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', record.tabs.activeId);
+  assert.equal(draft.url, 'https://router.internal/settings');
+  assert.equal(draft.tunnelConfigId, 'vpn-1');
   await assert.rejects(h.command('navigate', { url: 'https://other.internal/' }), /VPN route/);
   const filter = h.sessions.get(record.partition)!.requestFilter as any;
   filter({ url: 'https://other.internal/script.js' }, ({ cancel }: any) =>

@@ -1,8 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Bookmark,
+  BookmarkPlus,
   Globe,
   LoaderCircle,
   LockKeyhole,
@@ -15,6 +25,7 @@ import bitwardenIcon from '../../Assets/Bitwarden/bitwarden-icon.png';
 import { Button } from '@/components/ui/button';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { keepHorizontalItemVisible } from '@/horizontal-scroll';
+import { BrowserActionsContext } from './BrowserBookmarks';
 import {
   BrowserConnectionLoading,
   ConnectionTransition,
@@ -76,6 +87,7 @@ function WebSurfaceContent({
   const addressRef = useRef<HTMLInputElement>(null);
   const previewIdRef = useRef<string | undefined>(undefined);
   const commandRequest = useRef(0);
+  const browserActions = useContext(BrowserActionsContext);
   const browser = session.webBrowser;
   const vpnLabel = `${browser?.tunnel?.name ? `${browser.tunnel.name}'s ` : ''}${browser?.tunnel?.kind || 'VPN tunnel'}${session.status === 'connected' ? ' ACTIVE' : ''}`;
   const vpnReconnecting = browser?.vpnStatus === 'reconnecting';
@@ -497,6 +509,28 @@ function WebSurfaceContent({
                 value={address}
               />
             </form>
+            {browserActions ? (
+              <div className="flex shrink-0 items-center gap-0.5">
+                <ToolbarButton
+                  disabled={
+                    !ready || !tab || blank || tab.isLoading || !!tab.error || vpnInterrupted
+                  }
+                  label="Bookmark this page"
+                  onClick={() => {
+                    if (tab) browserActions.addBookmark(session.id, tab.id);
+                  }}
+                >
+                  <BookmarkPlus />
+                </ToolbarButton>
+                <ToolbarButton
+                  disabled={!isAuthorized}
+                  label="Browser bookmarks"
+                  onClick={browserActions.openBookmarks}
+                >
+                  <Bookmark />
+                </ToolbarButton>
+              </div>
+            ) : null}
             {session.protocol === 'https' ? (
               <div className="flex shrink-0 items-center gap-0.5">
                 <ToolbarButton
@@ -569,6 +603,17 @@ function WebSurfaceContent({
               <p className="text-xs text-muted-foreground">
                 Available host: {browser.restrictedOrigin}
               </p>
+            ) : null}
+            {browserActions ? (
+              <Button
+                onClick={browserActions.openBookmarks}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                <Bookmark data-icon="inline-start" />
+                Browse bookmarks
+              </Button>
             ) : null}
           </StatusOverlay>
         ) : null}
