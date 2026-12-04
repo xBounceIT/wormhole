@@ -8,7 +8,12 @@ import { ChevronRightIcon, CheckIcon } from 'lucide-react';
 type ContextMenuOverlayContextValue = {
   open: boolean;
   modalOverlayIds: ReadonlySet<string>;
-  report: (overlayId: string, open: boolean, modal?: boolean) => void;
+  report: (
+    overlayId: string,
+    open: boolean,
+    modal?: boolean,
+    occludesNativeSurface?: boolean,
+  ) => void;
 };
 
 const ContextMenuOverlayContext = React.createContext<ContextMenuOverlayContextValue>({
@@ -26,19 +31,28 @@ function ContextMenuOverlayProvider({
 }) {
   const [openOverlayIds, setOpenOverlayIds] = React.useState<Set<string>>(() => new Set());
   const [modalOverlayIds, setModalOverlayIds] = React.useState<Set<string>>(() => new Set());
-  const report = React.useCallback((overlayId: string, open: boolean, modal?: boolean) => {
-    const update = (current: Set<string>) =>
-      current.has(overlayId) === open ? current : updateOpenOverlayIds(current, overlayId, open);
-    setOpenOverlayIds(update);
-    if (modal) setModalOverlayIds(update);
-  }, []);
+  const [occludingOverlayIds, setOccludingOverlayIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const report = React.useCallback(
+    (overlayId: string, open: boolean, modal?: boolean, occludesNativeSurface = true) => {
+      const update = (current: Set<string>) =>
+        current.has(overlayId) === open ? current : updateOpenOverlayIds(current, overlayId, open);
+      setOpenOverlayIds(update);
+      if (modal) setModalOverlayIds(update);
+      if (occludesNativeSurface) setOccludingOverlayIds(update);
+    },
+    [],
+  );
   const open = hasOpenOverlay(openOverlayIds);
   const value = React.useMemo(
     () => ({ open, modalOverlayIds, report }),
     [open, modalOverlayIds, report],
   );
   // A scoped provider still contributes to native-surface occlusion in its parent.
-  useNativeSurfaceOverlay(value.open, { modal: hasOpenOverlay(modalOverlayIds) });
+  useNativeSurfaceOverlay(hasOpenOverlay(occludingOverlayIds), {
+    modal: hasOpenOverlay(modalOverlayIds),
+  });
   React.useEffect(() => {
     onOpenChange?.(value.open);
     return () => onOpenChange?.(false);
@@ -62,40 +76,39 @@ function useOtherModalOverlayOpen(overlayId: string): boolean {
 // Custom session dialogs also need to hide Chromium/native surfaces in split panes.
 function useNativeSurfaceOverlay(
   open: boolean,
-  { id, modal }: { id?: string; modal?: boolean } = {},
+  {
+    id,
+    modal,
+    occludesNativeSurface,
+  }: { id?: string; modal?: boolean; occludesNativeSurface?: boolean } = {},
 ): void {
   const generatedId = React.useId();
   const overlayId = id ?? generatedId;
   const { report } = React.useContext(ContextMenuOverlayContext);
   React.useEffect(() => {
     if (!open) return;
-    report(overlayId, true, modal);
-    return () => report(overlayId, false, modal);
-  }, [overlayId, open, modal, report]);
+    report(overlayId, true, modal, occludesNativeSurface);
+    return () => report(overlayId, false, modal, occludesNativeSurface);
+  }, [overlayId, open, modal, occludesNativeSurface, report]);
 }
 
 function ContextMenu({
   onOpenChange,
+  open: controlledOpen,
+  occludesNativeSurface,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  const overlayId = React.useId();
-  const { report } = React.useContext(ContextMenuOverlayContext);
-  const openRef = React.useRef(false);
-
-  React.useEffect(
-    () => () => {
-      if (openRef.current) report(overlayId, false);
-    },
-    [overlayId, report],
-  );
+}: React.ComponentProps<typeof ContextMenuPrimitive.Root> & { occludesNativeSurface?: boolean }) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  useNativeSurfaceOverlay(open, { occludesNativeSurface });
 
   return (
     <ContextMenuPrimitive.Root
       data-slot="context-menu"
-      onOpenChange={(open) => {
-        openRef.current = open;
-        report(overlayId, open);
-        onOpenChange?.(open);
+      open={open}
+      onOpenChange={(next) => {
+        if (controlledOpen === undefined) setUncontrolledOpen(next);
+        onOpenChange?.(next);
       }}
       {...props}
     />

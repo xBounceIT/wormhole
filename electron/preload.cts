@@ -245,6 +245,11 @@ const wormholeBridge = {
   commandWebSession: (request: WebBrowserCommand) => ipcRenderer.invoke('web:command', request),
   showTreeContextMenu: (request: TreeContextMenuRequest) =>
     ipcRenderer.invoke('tree-menu:show', request),
+  onDismissFolderMenu: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('tree-menu:dismiss-folder', handler);
+    return () => ipcRenderer.removeListener('tree-menu:dismiss-folder', handler);
+  },
   showTreeTooltip: (request: TreeTooltipRequest) =>
     ipcRenderer.invoke('tree-tooltip:show', request),
   hideTreeTooltip: (placement?: 'session-tab') =>

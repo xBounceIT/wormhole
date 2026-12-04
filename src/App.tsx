@@ -1264,26 +1264,72 @@ function TreeContextMenu({
   children: ReactNode;
   actions: Partial<Record<TreeContextMenuAction, () => void>>;
 }) {
-  const api = window.wormhole;
-  const native = Boolean(api?.showTreeContextMenu);
+  const isFolder = kind === 'folder';
+  const showNativeMenu = isFolder ? undefined : window.wormhole?.showTreeContextMenu;
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
+  const [sidebar, setSidebar] = useState<Element | null>(null);
+  const restoreFocus = useRef(true);
+
+  useEffect(() => {
+    if (!folderMenuOpen) return;
+    // A native Browser click can take focus without a DOM blur in this window.
+    const close = () => {
+      restoreFocus.current = false;
+      setFolderMenuOpen(false);
+    };
+    const unsubscribe = window.wormhole?.onDismissFolderMenu(close);
+    window.addEventListener('blur', close);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener('blur', close);
+    };
+  }, [folderMenuOpen]);
   function openNativeMenu(event: ReactMouseEvent) {
-    if (!api?.showTreeContextMenu || event.defaultPrevented) return;
+    if (!showNativeMenu || event.defaultPrevented) return;
     event.preventDefault();
     const trigger = event.currentTarget;
-    void api
-      .showTreeContextMenu({ kind, x: event.clientX, y: event.clientY })
+    void showNativeMenu({ kind, x: event.clientX, y: event.clientY })
       .then((action) => {
         if (action && trigger.isConnected) actions[action]?.();
       })
       .catch(() => undefined);
   }
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild disabled={native} onContextMenu={openNativeMenu}>
+    <ContextMenu
+      open={isFolder ? folderMenuOpen : undefined}
+      onOpenChange={
+        isFolder
+          ? (open) => {
+              if (open) {
+                restoreFocus.current = true;
+                setSidebar(triggerRef.current?.closest('[data-sidebar-surface]') ?? null);
+              }
+              setFolderMenuOpen(open);
+            }
+          : undefined
+      }
+      occludesNativeSurface={!sidebar}
+    >
+      <ContextMenuTrigger
+        asChild
+        disabled={Boolean(showNativeMenu)}
+        onContextMenu={openNativeMenu}
+        ref={triggerRef}
+      >
         {children}
       </ContextMenuTrigger>
-      {native ? null : (
-        <ContextMenuContent className="w-52">
+      {showNativeMenu ? null : (
+        <ContextMenuContent
+          className="w-52"
+          collisionBoundary={sidebar}
+          side={sidebar ? 'bottom' : 'right'}
+          sticky={sidebar ? 'always' : undefined}
+          onCloseAutoFocus={(event) => {
+            if (!restoreFocus.current) event.preventDefault();
+          }}
+          onContextMenu={isFolder ? (event) => event.preventDefault() : undefined}
+        >
           {treeContextMenuItems(kind).map((item, index) => {
             if (!item) return <ContextMenuSeparator key={index} />;
             const Icon = treeContextMenuIcons[item.action];
@@ -6658,7 +6704,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       const row = (
         <Button
           aria-current={isSelected ? 'true' : undefined}
-          aria-keyshortcuts={isFolder ? 'F2 Delete' : 'F2 Delete Enter'}
+          aria-keyshortcuts={isFolder ? 'F2 Delete Shift+F10 ContextMenu' : 'F2 Delete Enter'}
           className={[
             'relative z-10 h-8 w-full justify-start gap-1.5 rounded-none px-2 text-left !text-xs font-medium text-sidebar-foreground/80 transition-[background-color,box-shadow,opacity] duration-150 focus-visible:ring-inset dark:text-sidebar-foreground',
             showsMoveCursor ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',

@@ -1031,6 +1031,7 @@ interface Window {
     showTreeContextMenu(
       request: import('../electron/tree-context-menu').TreeContextMenuRequest,
     ): Promise<import('../electron/tree-context-menu').TreeContextMenuAction | undefined>;
+    onDismissFolderMenu(listener: () => void): () => void;
     showTreeTooltip(request: import('../electron/tree-tooltip').TreeTooltipRequest): Promise<void>;
     hideTreeTooltip(placement?: 'session-tab'): Promise<void>;
     closeWebSession(sessionId: string): Promise<void>;

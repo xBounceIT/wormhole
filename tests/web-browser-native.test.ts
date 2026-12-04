@@ -1677,8 +1677,22 @@ test('native shortcuts, hidden surfaces, owner isolation, and direct browsers st
     height: 100,
     visible: true,
   });
+  const notifications: string[] = [];
+  h.owner.webContents.send = (channel) => notifications.push(channel);
+  const mouse = (type: 'mouseMove' | 'mouseDown') =>
+    record.view.webContents.emit(
+      'before-mouse-event',
+      { preventDefault: () => assert.fail() },
+      { type },
+    );
+  mouse('mouseMove');
+  mouse('mouseDown');
+  assert.deepEqual(notifications, ['tree-menu:dismiss-folder']);
+
   h.manager.hideAll();
   assert.equal(record.view.visible, false);
+  mouse('mouseDown');
+  assert.deepEqual(notifications, ['tree-menu:dismiss-folder']);
   h.manager.backendStopped();
   assert.equal(h.manager.surfaces.has('direct'), true);
   h.manager.closeForWindow(h.owner);
