@@ -1,5 +1,5 @@
-import { createContext, useMemo, useState, type FormEvent } from 'react';
-import { Bookmark, Pencil, Trash2 } from 'lucide-react';
+import { createContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { Bookmark, BookMarked, CircleAlert, Pencil, Search, Shield, Trash2, X } from 'lucide-react';
 import type { BrowserBookmarkWrite } from '../../electron/web-browser-tabs';
 import { Button } from './ui/button';
 import {
@@ -14,8 +14,10 @@ import { Input } from './ui/input';
 import { Label } from './ui/label';
 
 export const BrowserActionsContext = createContext<{
-  openBookmarks: () => void;
-  addBookmark: (sessionId: string, tabId: string) => void;
+  bookmarks: BrowserBookmarkEntry[];
+  openBookmark: (id: string) => void;
+  openBookmarks: (trigger: HTMLButtonElement) => void;
+  addBookmark: (sessionId: string, tabId: string, trigger: HTMLButtonElement) => void;
 } | null>(null);
 
 export type BrowserBookmarksView =
@@ -24,31 +26,131 @@ export type BrowserBookmarksView =
   | { kind: 'error'; message: string }
   | { kind: 'editor'; draft: BrowserBookmarkWrite };
 
-type BookmarkEntry = Pick<WormholeWorkspaceNode, 'id' | 'name' | 'kind' | 'browserBookmark'> & {
-  children?: BookmarkEntry[];
+type BookmarkNode = Pick<WormholeWorkspaceNode, 'id' | 'name' | 'kind' | 'browserBookmark'> & {
+  children?: BookmarkNode[];
 };
 
-function collectEntries(tree: BookmarkEntry[], parent = '') {
-  const entries: { node: BookmarkEntry; folder: string }[] = [];
+type BrowserBookmarkEntry = {
+  id: string;
+  name: string;
+  folder: string;
+  bookmark: NonNullable<BookmarkNode['browserBookmark']>;
+};
+
+export function collectBrowserBookmarks(tree: BookmarkNode[]) {
+  const entries: BrowserBookmarkEntry[] = [];
   const folders: { id: string; label: string }[] = [];
-  function walk(nodes: BookmarkEntry[], path: string) {
+  function walk(nodes: BookmarkNode[], path: string) {
     for (const node of nodes) {
       if (node.kind === 'folder') {
         const label = path ? `${path} / ${node.name}` : node.name;
         folders.push({ id: node.id, label });
         walk(node.children ?? [], label);
       } else if (node.browserBookmark) {
-        entries.push({ node, folder: path });
+        entries.push({
+          id: node.id,
+          name: node.name,
+          folder: path,
+          bookmark: node.browserBookmark,
+        });
       }
     }
   }
-  walk(tree, parent);
+  walk(tree, '');
   return { entries, folders };
+}
+
+const bookmarkWidth = 132;
+const minimumBookmarkWidth = 96;
+
+export function BrowserBookmarkBar({
+  entries,
+  disabled,
+  onOpen,
+  onManage,
+}: {
+  entries: BrowserBookmarkEntry[];
+  disabled: boolean;
+  onOpen: (id: string) => void;
+  onManage: (trigger: HTMLButtonElement) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const managerRef = useRef<HTMLButtonElement>(null);
+  const [visibleCount, setVisibleCount] = useState(0);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const fitBookmarks = (width: number) => {
+      const count = Math.floor((width + bookmarkWidth - minimumBookmarkWidth) / bookmarkWidth);
+      const focused = document.activeElement;
+      if (
+        focused &&
+        focused.parentElement === list &&
+        [...list.children].indexOf(focused) >= count
+      ) {
+        managerRef.current?.focus();
+      }
+      setVisibleCount(count);
+    };
+    fitBookmarks(list.clientWidth);
+    const observer = new ResizeObserver(([entry]) => fitBookmarks(entry.contentRect.width));
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <nav
+      aria-label="Bookmark bar"
+      className="flex h-8 shrink-0 items-center gap-1 border-b border-border/70 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:px-2"
+    >
+      <div className="flex min-w-0 flex-1 items-center" ref={listRef}>
+        {entries.slice(0, visibleCount).map(({ id, name, bookmark }) => (
+          <Button
+            aria-label={name}
+            className="min-w-0 shrink justify-start gap-1.5 px-2 font-normal"
+            disabled={disabled || bookmark.unavailable}
+            key={id}
+            onClick={() => onOpen(id)}
+            size="xs"
+            style={{ flexBasis: bookmarkWidth }}
+            title={bookmark.unavailable ? `${name} (address or VPN settings need attention)` : name}
+            type="button"
+            variant="ghost"
+          >
+            {bookmark.unavailable ? (
+              <CircleAlert aria-hidden="true" className="text-muted-foreground" />
+            ) : bookmark.tunnelConfigId ? (
+              <Shield aria-hidden="true" className="text-muted-foreground" />
+            ) : (
+              <Bookmark aria-hidden="true" className="text-muted-foreground" />
+            )}
+            <span className="truncate text-xs">{name}</span>
+          </Button>
+        ))}
+      </div>
+      <Button
+        aria-haspopup="dialog"
+        aria-label="All bookmarks"
+        className="gap-1.5 px-2 text-muted-foreground"
+        disabled={disabled}
+        onClick={(event) => onManage(event.currentTarget)}
+        ref={managerRef}
+        size="xs"
+        title="All bookmarks"
+        type="button"
+        variant="ghost"
+      >
+        <BookMarked aria-hidden="true" />
+        <span className="text-xs @max-[200px]:hidden">All bookmarks</span>
+      </Button>
+    </nav>
+  );
 }
 
 export function BrowserBookmarks({
   view,
-  tree,
+  collection,
   tunnels,
   onClose,
   onCloseAutoFocus,
@@ -58,7 +160,7 @@ export function BrowserBookmarks({
   onSave,
 }: {
   view: BrowserBookmarksView | null;
-  tree: BookmarkEntry[];
+  collection: ReturnType<typeof collectBrowserBookmarks>;
   tunnels: WormholeWorkspaceTunnel[];
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
@@ -67,10 +169,10 @@ export function BrowserBookmarks({
   onRemove: (id: string) => void;
   onSave: (draft: BrowserBookmarkWrite) => Promise<void>;
 }) {
-  const { entries, folders } = useMemo(() => collectEntries(tree), [tree]);
+  const { entries, folders } = collection;
   const editor = view?.kind === 'editor' ? view.draft : undefined;
   const editorTunnelId = editor?.id
-    ? entries.find(({ node }) => node.id === editor.id)?.node.browserBookmark?.tunnelConfigId
+    ? entries.find(({ id }) => id === editor.id)?.bookmark.tunnelConfigId
     : editor?.tunnelConfigId;
   return (
     <Dialog
@@ -80,17 +182,17 @@ export function BrowserBookmarks({
       open={view !== null}
     >
       <DialogContent
-        className="max-h-[calc(100vh-3rem)] overflow-y-auto sm:max-w-xl"
+        className="@container flex max-h-[calc(100vh-3rem)] flex-col gap-3 overflow-y-auto sm:max-w-2xl sm:has-[form]:max-w-xl"
         onCloseAutoFocus={onCloseAutoFocus}
       >
-        <DialogHeader>
+        <DialogHeader className={view?.kind === 'list' ? 'pt-1 pr-8' : undefined}>
           <DialogTitle>
             {editor ? (editor.id ? 'Edit bookmark' : 'Bookmark this page') : 'Browser bookmarks'}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className={editor ? undefined : 'sr-only'}>
             {editor
               ? 'Bookmarks save the website and path. Query strings and fragments are omitted.'
-              : 'Browse saved websites in workspace order.'}
+              : 'Search by name, address, or folder.'}
           </DialogDescription>
         </DialogHeader>
         {editor ? (
@@ -113,70 +215,159 @@ export function BrowserBookmarks({
           <p className="text-destructive" role="alert">
             {view.message}
           </p>
-        ) : view?.kind === 'list' && entries.length ? (
-          <ul className="divide-y divide-border" aria-label="Saved websites">
-            {entries.map(({ node, folder }) => {
-              const bookmark = node.browserBookmark!;
-              const tunnel = tunnels.find((candidate) => candidate.id === bookmark.tunnelConfigId);
-              return (
-                <li className="flex items-center gap-1 py-1.5" key={node.id}>
-                  <Button
-                    className="h-auto min-w-0 flex-1 justify-start gap-3 px-2 py-2 text-left"
-                    disabled={bookmark.unavailable}
-                    onClick={() => onOpen(node.id)}
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Bookmark aria-hidden="true" className="shrink-0 text-muted-foreground" />
-                    <span className="grid min-w-0 gap-0.5">
-                      <span className="truncate font-medium">{node.name}</span>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {bookmark.unavailable
-                          ? 'Address or VPN settings need attention'
-                          : bookmark.url}
-                      </span>
-                      {folder || bookmark.tunnelConfigId ? (
-                        <span className="truncate text-xs text-muted-foreground">
-                          {[
-                            folder,
-                            bookmark.tunnelConfigId &&
-                              (tunnel ? `VPN · ${tunnel.name}` : 'VPN profile unavailable'),
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                      ) : null}
-                    </span>
-                  </Button>
-                  <Button
-                    aria-label={`Edit ${node.name}`}
-                    onClick={() => onEdit(node.id)}
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Pencil />
-                  </Button>
-                  <Button
-                    aria-label={`Remove ${node.name}`}
-                    onClick={() => onRemove(node.id)}
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Trash2 />
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            No bookmarks yet. Open a website and select Bookmark this page.
-          </p>
-        )}
+        ) : view?.kind === 'list' ? (
+          <BookmarkList
+            entries={entries}
+            onEdit={onEdit}
+            onOpen={onOpen}
+            onRemove={onRemove}
+            tunnels={tunnels}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function BookmarkList({
+  entries,
+  tunnels,
+  onOpen,
+  onEdit,
+  onRemove,
+}: {
+  entries: BrowserBookmarkEntry[];
+  tunnels: WormholeWorkspaceTunnel[];
+  onOpen: (id: string) => void;
+  onEdit: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const query = search.trim().toLowerCase();
+  const results = query
+    ? entries.filter(({ name, bookmark, folder }) =>
+        [name, bookmark.url, folder].some((value) => value?.toLowerCase().includes(query)),
+      )
+    : entries;
+
+  return (
+    <>
+      <div className="relative shrink-0">
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+        />
+        <Input
+          aria-label="Search bookmarks"
+          autoFocus
+          className="h-8 pr-9 pl-8 text-sm [&::-webkit-search-cancel-button]:hidden"
+          onChange={(event) => {
+            setSearch(event.target.value);
+            if (listRef.current) listRef.current.scrollTop = 0;
+          }}
+          placeholder="Search bookmarks"
+          ref={searchRef}
+          spellCheck={false}
+          type="search"
+          value={search}
+        />
+        {search ? (
+          <Button
+            aria-label="Clear search"
+            className="absolute top-1 right-1 text-muted-foreground"
+            onClick={() => {
+              setSearch('');
+              searchRef.current?.focus();
+            }}
+            size="icon-xs"
+            type="button"
+            variant="ghost"
+          >
+            <X aria-hidden="true" />
+          </Button>
+        ) : null}
+      </div>
+      {results.length ? (
+        <ul
+          aria-label="Saved websites"
+          className="min-h-0 divide-y divide-border/60 overflow-y-auto overscroll-contain px-1"
+          ref={listRef}
+        >
+          {results.map(({ id, name, bookmark, folder }) => {
+            const tunnel = tunnels.find((candidate) => candidate.id === bookmark.tunnelConfigId);
+            const route = bookmark.tunnelConfigId
+              ? tunnel
+                ? `VPN · ${tunnel.name}`
+                : 'VPN profile unavailable'
+              : undefined;
+            const metadata = [route, folder].filter(Boolean).join(' · ');
+            const address = bookmark.unavailable
+              ? 'Address or VPN settings need attention'
+              : bookmark.url;
+            return (
+              <li className="flex h-8 items-center gap-1" key={id}>
+                <Button
+                  className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_minmax(0,1.3fr)] justify-items-start gap-2 px-1.5 text-left @min-[500px]:grid-cols-[auto_minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.9fr)]"
+                  disabled={bookmark.unavailable}
+                  onClick={() => onOpen(id)}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Bookmark aria-hidden="true" className="size-3 text-muted-foreground" />
+                  <span className="w-full truncate text-xs" title={name}>
+                    {name}
+                  </span>
+                  <span className="flex w-full min-w-0 items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                    {!tunnel && route ? (
+                      <CircleAlert aria-label={route} className="size-3" role="img">
+                        <title>{route}</title>
+                      </CircleAlert>
+                    ) : null}
+                    <span
+                      className="truncate"
+                      title={[address, metadata].filter(Boolean).join(' · ')}
+                    >
+                      {address}
+                    </span>
+                  </span>
+                  <span
+                    className="hidden w-full truncate text-xs font-normal text-muted-foreground @min-[500px]:block"
+                    title={metadata}
+                  >
+                    {metadata}
+                  </span>
+                </Button>
+                <Button
+                  aria-label={`Edit ${name}`}
+                  onClick={() => onEdit(id)}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Pencil aria-hidden="true" />
+                </Button>
+                <Button
+                  aria-label={`Remove ${name}`}
+                  onClick={() => onRemove(id)}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash2 aria-hidden="true" />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="px-1 py-2 text-sm text-muted-foreground" role="status">
+          {query ? 'No matching bookmarks.' : 'No bookmarks yet.'}
+        </p>
+      )}
+    </>
   );
 }
 

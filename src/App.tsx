@@ -47,6 +47,7 @@ import { AppTitlebar } from './components/AppTitlebar';
 import {
   BrowserActionsContext,
   BrowserBookmarks,
+  collectBrowserBookmarks,
   type BrowserBookmarksView,
 } from './components/BrowserBookmarks';
 import type { BrowserBookmarkWrite } from '../electron/web-browser-tabs';
@@ -2107,7 +2108,10 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const copiedCredentialTimer = useRef<number | undefined>(undefined);
   const [pendingDeleteNodes, setPendingDeleteNodes] = useState<TreeNode[]>([]);
   const [bookmarksView, setBookmarksView] = useState<BrowserBookmarksView | null>(null);
+  const browserBookmarks = useMemo(() => collectBrowserBookmarks(tree), [tree]);
+  const bookmarkTrigger = useRef<HTMLButtonElement | null>(null);
   const pendingBookmarkRemoval = useRef<string | null>(null);
+  const bookmarkRemovalTrigger = useRef<HTMLButtonElement | null>(null);
   const [deleteNodeBusy, setDeleteNodeBusy] = useState(false);
   const [deleteNodeError, setDeleteNodeError] = useState('');
   const [newConnectionForm, setNewConnectionForm] = useState({
@@ -5875,15 +5879,16 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   }
 
   function openDeleteNodes(nodeIds: readonly string[]) {
-    if (deleteNodeBusy) return;
+    if (deleteNodeBusy) return false;
     const canonicalIds = canonicalizeConnectionTreeNodeIds(tree, nodeIds);
     const nodes = canonicalIds
       .map((nodeId) => findTreeNode(tree, nodeId))
       .filter((node): node is TreeNode => Boolean(node));
-    if (nodes.length === 0) return;
+    if (nodes.length === 0) return false;
 
     setDeleteNodeError('');
     setPendingDeleteNodes(nodes);
+    return true;
   }
 
   function openDeleteNode(node: TreeNode) {
@@ -6101,9 +6106,17 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     });
   }
 
-  function addBrowserBookmark(sessionId: string, tabId: string) {
+  function openBrowserBookmark(id: string) {
+    const node = findTreeNode(treeRef.current, id);
+    if (!node?.browserBookmark || node.browserBookmark.unavailable) return;
+    setBookmarksView(null);
+    openConnection(node);
+  }
+
+  function addBrowserBookmark(sessionId: string, tabId: string, trigger: HTMLButtonElement) {
     const api = window.wormhole;
     if (!api) return;
+    bookmarkTrigger.current = trigger;
     const loading = { kind: 'loading' } as const;
     setBookmarksView(loading);
     void api.browserBookmarkDraft({ sessionId, tabId }).then(
@@ -7184,7 +7197,17 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         }}
         open={pendingDeleteNodes.length > 0}
       >
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
+        <DialogContent
+          className="border-border/70 bg-card text-card-foreground sm:max-w-md"
+          onCloseAutoFocus={(event) => {
+            const trigger = bookmarkRemovalTrigger.current;
+            bookmarkRemovalTrigger.current = null;
+            if (authGate === 'unlocked' && trigger?.getClientRects().length) {
+              event.preventDefault();
+              trigger.focus();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {pendingDeleteNodes.length > 1
@@ -7317,27 +7340,29 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         </DialogContent>
       </Dialog>
       <BrowserBookmarks
+        collection={browserBookmarks}
         onClose={() => setBookmarksView(null)}
         onCloseAutoFocus={(event) => {
+          const trigger = bookmarkTrigger.current;
           const id = pendingBookmarkRemoval.current;
-          if (!id) return;
+          bookmarkTrigger.current = null;
           pendingBookmarkRemoval.current = null;
-          event.preventDefault();
-          if (authGate === 'unlocked') openDeleteNodes([id]);
+          if (authGate !== 'unlocked') return;
+          if (id && openDeleteNodes([id])) {
+            event.preventDefault();
+            bookmarkRemovalTrigger.current = trigger;
+          } else if (trigger?.getClientRects().length) {
+            event.preventDefault();
+            trigger.focus();
+          }
         }}
         onEdit={editBrowserBookmark}
-        onOpen={(id) => {
-          const node = findTreeNode(treeRef.current, id);
-          if (!node) return;
-          setBookmarksView(null);
-          openConnection(node);
-        }}
+        onOpen={openBrowserBookmark}
         onRemove={(id) => {
           pendingBookmarkRemoval.current = id;
           setBookmarksView(null);
         }}
         onSave={saveBookmark}
-        tree={tree}
         tunnels={tunnels}
         view={bookmarksView}
       />
@@ -7534,7 +7559,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               >
                 <BrowserActionsContext
                   value={{
-                    openBookmarks: () => setBookmarksView({ kind: 'list' }),
+                    bookmarks: browserBookmarks.entries,
+                    openBookmark: openBrowserBookmark,
+                    openBookmarks: (trigger) => {
+                      bookmarkTrigger.current = trigger;
+                      setBookmarksView({ kind: 'list' });
+                    },
                     addBookmark: addBrowserBookmark,
                   }}
                 >

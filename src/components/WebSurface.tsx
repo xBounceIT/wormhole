@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEventHandler,
   type ReactNode,
   type Ref,
 } from 'react';
@@ -11,7 +12,6 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Bookmark,
   BookmarkPlus,
   Globe,
   LoaderCircle,
@@ -26,7 +26,7 @@ import bitwardenIcon from '../../Assets/Bitwarden/bitwarden-icon.png';
 import { Button } from '@/components/ui/button';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { keepHorizontalItemVisible } from '@/horizontal-scroll';
-import { BrowserActionsContext } from './BrowserBookmarks';
+import { BrowserActionsContext, BrowserBookmarkBar } from './BrowserBookmarks';
 import {
   BrowserConnectionLoading,
   ConnectionTransition,
@@ -463,8 +463,8 @@ function WebSurfaceContent({
               </div>
             </TextTooltip>
           </div>
-          <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:flex-wrap @max-[340px]:py-1.5">
-            <div className="flex shrink-0 items-center gap-0.5 @max-[340px]:mr-auto">
+          <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:gap-1 @max-[340px]:px-2">
+            <div className="flex shrink-0 items-center gap-0.5 @max-[340px]:gap-0">
               <ToolbarButton
                 disabled={!ready || (!warning && !(tab?.canGoBack ?? session.webCanGoBack))}
                 label="Back"
@@ -488,7 +488,7 @@ function WebSurfaceContent({
               </ToolbarButton>
             </div>
             <form
-              className="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-full border border-transparent bg-[var(--browser-address)] px-3 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring @max-[340px]:order-last @max-[340px]:basis-full"
+              className="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-full border border-transparent bg-[var(--browser-address)] px-3 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring @max-[340px]:gap-1 @max-[340px]:px-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 command('navigate', { url: address });
@@ -524,32 +524,23 @@ function WebSurfaceContent({
               />
             </form>
             {browserActions ? (
-              <div className="flex shrink-0 items-center gap-0.5">
-                <ToolbarButton
-                  disabled={
-                    !ready ||
-                    !tab ||
-                    blank ||
-                    tab.isLoading ||
-                    !!tab.error ||
-                    !!warning ||
-                    vpnInterrupted
-                  }
-                  label="Bookmark this page"
-                  onClick={() => {
-                    if (tab) browserActions.addBookmark(session.id, tab.id);
-                  }}
-                >
-                  <BookmarkPlus />
-                </ToolbarButton>
-                <ToolbarButton
-                  disabled={!isAuthorized}
-                  label="Browser bookmarks"
-                  onClick={browserActions.openBookmarks}
-                >
-                  <Bookmark />
-                </ToolbarButton>
-              </div>
+              <ToolbarButton
+                disabled={
+                  !ready ||
+                  !tab ||
+                  blank ||
+                  tab.isLoading ||
+                  !!tab.error ||
+                  !!warning ||
+                  vpnInterrupted
+                }
+                label="Bookmark this page"
+                onClick={(event) => {
+                  if (tab) browserActions.addBookmark(session.id, tab.id, event.currentTarget);
+                }}
+              >
+                <BookmarkPlus />
+              </ToolbarButton>
             ) : null}
             {session.protocol === 'https' ? (
               <div className="flex shrink-0 items-center gap-0.5">
@@ -584,6 +575,14 @@ function WebSurfaceContent({
               </ToolbarButton>
             ) : null}
           </header>
+          {browserActions ? (
+            <BrowserBookmarkBar
+              disabled={!isAuthorized}
+              entries={browserActions.bookmarks}
+              onManage={browserActions.openBookmarks}
+              onOpen={browserActions.openBookmark}
+            />
+          ) : null}
           {commandError ? (
             <p
               className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive"
@@ -623,17 +622,6 @@ function WebSurfaceContent({
               <p className="text-xs text-muted-foreground">
                 Available host: {browser.restrictedOrigin}
               </p>
-            ) : null}
-            {browserActions ? (
-              <Button
-                onClick={browserActions.openBookmarks}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                <Bookmark data-icon="inline-start" />
-                Browse bookmarks
-              </Button>
             ) : null}
           </StatusOverlay>
         ) : null}
@@ -772,13 +760,13 @@ function ToolbarButton({
   children: ReactNode;
   disabled: boolean;
   label: string;
-  onClick: () => void;
+  onClick: MouseEventHandler<HTMLButtonElement>;
 }) {
   return (
     <Button
       aria-label={label}
       ref={buttonRef}
-      className="size-7 rounded-full p-0"
+      className="size-7 rounded-full p-0 @max-[340px]:size-6"
       disabled={disabled}
       onClick={onClick}
       size="icon"

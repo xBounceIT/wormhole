@@ -63,6 +63,7 @@ test('connection browser tabs, navigation, VPN status and recovery work in Chrom
     const { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } = React;
     const BrowserActionsContext = React.createContext(null);
     const { createRoot } = require(${JSON.stringify(require.resolve('react-dom/client'))});
+    const { flushSync } = require(${JSON.stringify(require.resolve('react-dom'))});
     const assert = require('node:assert/strict');
     // data: fixtures lack the secure origin used by the app's file:/localhost renderer.
     crypto.randomUUID = require('node:crypto').randomUUID;
@@ -129,6 +130,88 @@ test('connection browser tabs, navigation, VPN status and recovery work in Chrom
     );
     for (const line of stdout.trim().split(/\r?\n/)) context.diagnostic(line);
     if (stderr.trim()) process.stderr.write(stderr);
+  } finally {
+    assert.equal(resolve(directory, '..'), resolve(tmpdir()));
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test('bookmark bar overflow and compact manager work in Chromium', async () => {
+  const result = await build({
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [tailwindcss()],
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    define: { 'process.env.NODE_ENV': JSON.stringify('development') },
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL('./fixtures/browser-bookmarks.tsx', import.meta.url)),
+        formats: ['iife'],
+        name: 'BrowserBookmarkTests',
+      },
+    },
+  });
+  const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) => item.output);
+  const script = outputs.find((item) => item.type === 'chunk');
+  const css = outputs.find((item) => item.type === 'asset' && item.fileName.endsWith('.css'));
+  assert.ok(script?.type === 'chunk');
+  assert.ok(css?.type === 'asset');
+
+  const directory = mkdtempSync(join(tmpdir(), 'wormhole-browser-bookmarks-'));
+  try {
+    const harnessPath = join(directory, 'bookmarks.cjs');
+    writeFileSync(join(directory, 'fixture.css'), String(css.source));
+    writeFileSync(join(directory, 'fixture.js'), script.code);
+    writeFileSync(
+      join(directory, 'fixture.html'),
+      `<!doctype html><link rel="stylesheet" href="fixture.css">
+      <div id="root"></div>
+      <script>
+        globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+        window.bookmarkAssert = require('node:assert/strict');
+      </script>
+      <script src="fixture.js"></script>`,
+    );
+    writeFileSync(
+      harnessPath,
+      `
+      const { app, BrowserWindow } = require('electron');
+      // Keep layout frames available without allocating a hardware capture surface.
+      app.disableHardwareAcceleration();
+      app.setPath('userData', ${JSON.stringify(directory)});
+      app.setPath('sessionData', ${JSON.stringify(directory)});
+      app.whenReady().then(async () => {
+        const window = new BrowserWindow({
+          show: false, width: 900, height: 570,
+          webPreferences: { offscreen: true, nodeIntegration: true, contextIsolation: false, backgroundThrottling: false },
+        });
+        window.webContents.setFrameRate(15);
+        try {
+          await window.loadFile(require('node:path').join(__dirname, 'fixture.html'));
+          const debuggerApi = window.webContents.debugger;
+          debuggerApi.attach('1.3');
+          await debuggerApi.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+          await debuggerApi.sendCommand('Emulation.setEmulatedMedia', {
+            features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+          });
+          await window.webContents.executeJavaScript('window.testBookmarks()');
+        } finally {
+          window.destroy();
+        }
+        app.quit();
+      }).catch((error) => { console.error(error); app.exit(1); });
+    `,
+    );
+    const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env;
+    const electron = require('electron') as string;
+    const needsDisplay = process.platform === 'linux' && !env.DISPLAY;
+    await promisify(execFile)(
+      needsDisplay ? 'xvfb-run' : electron,
+      needsDisplay ? ['--auto-servernum', electron, '--no-sandbox', harnessPath] : [harnessPath],
+      { env, timeout: 90_000, windowsHide: true },
+    );
   } finally {
     assert.equal(resolve(directory, '..'), resolve(tmpdir()));
     rmSync(directory, { force: true, recursive: true });
