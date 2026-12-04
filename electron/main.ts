@@ -7355,6 +7355,17 @@ class WebSurfaceManager {
     };
     contents.on('will-navigate', enforceRoutedNavigation);
     contents.on('will-redirect', enforceRoutedNavigation);
+    contents.on('before-mouse-event', (_event, input) => {
+      if (
+        input.type === 'mouseDown' &&
+        !record.disposed &&
+        record.tabs.activeId === tabId &&
+        record.view.getVisible() &&
+        !record.owner.isDestroyed()
+      ) {
+        record.owner.webContents.send('tree-menu:dismiss-folder');
+      }
+    });
     contents.on('context-menu', (_event, params) => {
       const epoch = authSession.authorizationEpoch;
       const isCurrent = () =>

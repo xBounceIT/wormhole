@@ -1538,6 +1538,104 @@ async function runAppIntegrationTests(handleOnly = false) {
       window.wormhole = undefined;
     }
   };
+  const checkWorkspaceFolderMenus = async () => {
+    const nativeRequests: { kind: string }[] = [];
+    window.wormhole = new Proxy(
+      {
+        platform: 'win32',
+        showTreeContextMenu: async (request: { kind: string }) => {
+          nativeRequests.push(request);
+        },
+      },
+      {
+        get(target, key) {
+          if (key in target) return Reflect.get(target, key);
+          return typeof key === 'string' && key.startsWith('on')
+            ? () => () => {}
+            : async () => undefined;
+        },
+      },
+    ) as unknown as Window['wormhole'];
+    try {
+      await mount(
+        [
+          {
+            id: 'menu-root',
+            kind: 'folder',
+            name: 'Root folder',
+            children: [
+              { id: 'menu-child', kind: 'folder', name: 'Nested folder' },
+              {
+                id: 'menu-connection',
+                kind: 'connection',
+                name: 'Browser demo',
+                protocol: 'https',
+              },
+            ],
+          },
+        ],
+        294,
+        true,
+      );
+      const rows = [...document.querySelectorAll<HTMLElement>('[data-connection-tree-row]')];
+      const menu = () =>
+        document.querySelector<HTMLElement>(
+          '[data-slot="context-menu-content"][data-state="open"]',
+        );
+      const openMenu = async (target: HTMLElement) => {
+        const { x, y } = target.getBoundingClientRect();
+        await React.act(async () => {
+          target.focus();
+          target.dispatchEvent(
+            new MouseEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              button: 2,
+              clientX: x + target.getBoundingClientRect().width - 10,
+              clientY: y + 10,
+            }),
+          );
+        });
+      };
+
+      for (const name of ['Root folder', 'Nested folder']) {
+        const row = rows.find((element) => element.textContent?.trim() === name)!;
+        await openMenu(row);
+        await waitFor(() => Boolean(menu()), name + ' must open the shared menu');
+        assert.deepEqual(
+          [...menu()!.querySelectorAll('[role="menuitem"]')].map((item) =>
+            item.textContent?.trim(),
+          ),
+          ['New subfolder', 'New connection here', 'Edit', 'Delete'],
+        );
+        await waitFor(() => {
+          const bounds = menu()!.getBoundingClientRect();
+          const sidebar = query('[data-sidebar-surface]').getBoundingClientRect();
+          return bounds.left >= sidebar.left && bounds.right <= sidebar.right;
+        }, 'The folder menu must fit within the sidebar next to native sessions');
+        assert.ok(query('[data-native-overlay-open="false"]'));
+        assert.deepEqual(nativeRequests, []);
+        await keypress('Escape');
+        await waitFor(
+          () =>
+            !menu() &&
+            document.activeElement === row &&
+            Boolean(query('[data-native-overlay-open="false"]')),
+          'Escape must restore row focus and release shared surface occlusion',
+        );
+      }
+
+      await openMenu(rows.find((element) => element.textContent?.trim() === 'Browser demo')!);
+      await openMenu(query('[data-connection-tree]'));
+      assert.deepEqual(
+        nativeRequests.map(({ kind }) => kind),
+        ['connection', 'background'],
+      );
+      assert.equal(menu(), null);
+    } finally {
+      window.wormhole = undefined;
+    }
+  };
   const checkSessionTabContextTooltip = async () => {
     await mount(
       [
@@ -2266,6 +2364,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       await checkNativeRdpTabOverlays();
       return;
     }
+    await checkWorkspaceFolderMenus();
     await checkSessionTabContextTooltip();
     await window.sidebarObserve('mount');
     await mount([
