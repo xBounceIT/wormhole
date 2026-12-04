@@ -2346,6 +2346,39 @@ test('revoking a saved certificate exception closes its live tabs and rejects st
   for (const id of ['original', 'strict-copy', 'unrelated', 'quick-connect']) h.manager.close(id);
 });
 
+test('a replaced certificate guest cannot mark the restored strict tab as failed', async () => {
+  const h = browserHarness();
+  await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const tabId = record.tabs.activeId;
+  const strictView = record.tabs.get(tabId);
+  const approvedView = new h.sandbox.WebContentsView({
+    webPreferences: { partition: 'temporary-approval' },
+  });
+  const navigation = Promise.withResolvers<void>();
+  approvedView.webContents.loadURL = () => navigation.promise;
+  const retire = () => {};
+  h.manager.certificateTabs.set(approvedView, {
+    isolated: { strictView, origin: 'https://loopback.test', enabled: true, retire },
+  });
+  record.tabs.replaceSurface(tabId, approvedView);
+  record.tabs.update(tabId, { certificateException: true });
+
+  const destination = 'http://127.0.0.1:8080/return';
+  await h.command('navigate', { url: destination });
+  h.manager.restoreStrictBrowserTab(record, tabId, approvedView, destination);
+  navigation.reject({ code: 'ERR_FAILED' });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const tab = record.tabs.snapshot('direct').tabs[0];
+  assert.equal(record.tabs.get(tabId), strictView);
+  assert.equal(tab.url, destination);
+  assert.equal(tab.isLoading, false);
+  assert.equal(tab.certificateException, undefined);
+  assert.equal(tab.error, undefined);
+  h.manager.close('browser-1');
+});
+
 test('navigation restrictions, cancellations and tab limits fail closed', async () => {
   const h = browserHarness({ socks: '' });
   await h.open();

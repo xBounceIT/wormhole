@@ -5661,7 +5661,8 @@ class WebSurfaceManager {
       if (warning) this.clearBrowserCertificateWarning(record, tabId, view);
       record.tabs.update(tabId, { error: undefined, url: url!, isLoading: true });
       void contents.loadURL(navigationUrl).catch((error: unknown) => {
-        if (isAbortedWebNavigation(error)) return;
+        // Leaving a certificate exception can replace the guest while loadURL is pending.
+        if (record.tabs.get(tabId) !== view || isAbortedWebNavigation(error)) return;
         this.failBrowserTab(request.sessionId, record, tabId, describeWebNavigationError(error));
       });
     } else if (request.operation === 'back') {
