@@ -1017,6 +1017,10 @@ interface Window {
       ignoreCertErrors?: boolean;
       tunnelConfigId?: string;
     }): Promise<WormholeWebTarget>;
+    browserBookmarkIcons(
+      lookups: import('../electron/browser-bookmark-icons').BookmarkIconLookup[],
+    ): Promise<(string | null)[]>;
+    onBrowserBookmarkIconsChanged(callback: () => void): () => void;
     browserBookmarkDraft(request: {
       sessionId: string;
       tabId: string;

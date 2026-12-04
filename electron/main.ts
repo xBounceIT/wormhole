@@ -38,6 +38,14 @@ import path from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { ElectronChromeExtensions } from 'electron-chrome-extensions';
+import {
+  BrowserBookmarkIcons,
+  bookmarkIconBatchSize,
+  bookmarkIconKey,
+  bookmarkIconPng,
+  bookmarkIconSrc,
+  type BookmarkIconLookup,
+} from './browser-bookmark-icons.js';
 import { AuthSession } from './auth-session.js';
 import {
   isTreeContextMenuRequest,
@@ -402,6 +410,8 @@ type BackendOperation =
   | 'backup-import'
   | 'web-target'
   | 'browser-bookmark-save'
+  | 'browser-bookmark-icons-read'
+  | 'browser-bookmark-icon-save'
   | 'watchguard-import'
   | 'azure-vpn-import'
   | 'rdp-external-client-requirement'
@@ -5006,6 +5016,14 @@ const treeTooltips = new TreeTooltipManager((options) => new BrowserWindow(optio
 const workspaceTreeMenus = new WeakMap<BrowserWindow, () => void>();
 
 class WebSurfaceManager {
+  private readonly bookmarkIcons = new BrowserBookmarkIcons(
+    () => runBackend('browser-bookmark-icons-read'),
+    (entry) => runBackend('browser-bookmark-icon-save', entry),
+  );
+  private readonly bookmarkNavigation = new WeakMap<
+    Electron.WebContents,
+    { requested?: boolean; activated?: boolean; fromGuest?: boolean }
+  >();
   private readonly certificateTabs = new WeakMap<WebContentsView, BrowserCertificateTab>();
   private readonly surfaces = new Map<string, WebSurfaceRecord>();
   private readonly diagnosticSessions = new WeakSet<Electron.Session>();
@@ -5415,6 +5433,7 @@ class WebSurfaceManager {
         }
       }
       if (!request.blank) {
+        this.requestBookmarkNavigation(view.webContents);
         void view.webContents.loadURL(target.url).catch((error: unknown) => {
           if (isAbortedWebNavigation(error)) return;
           this.failBrowserTab(
@@ -5660,25 +5679,32 @@ class WebSurfaceManager {
       const tabId = record.tabs.activeId;
       if (warning) this.clearBrowserCertificateWarning(record, tabId, view);
       record.tabs.update(tabId, { error: undefined, url: url!, isLoading: true });
+      this.requestBookmarkNavigation(contents);
       void contents.loadURL(navigationUrl).catch((error: unknown) => {
         // Leaving a certificate exception can replace the guest while loadURL is pending.
         if (record.tabs.get(tabId) !== view || isAbortedWebNavigation(error)) return;
         this.failBrowserTab(request.sessionId, record, tabId, describeWebNavigationError(error));
       });
     } else if (request.operation === 'back') {
-      if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
-      else if (certificate?.isolated) {
+      if (contents.navigationHistory.canGoBack()) {
+        this.requestBookmarkNavigation(contents);
+        contents.navigationHistory.goBack();
+      } else if (certificate?.isolated) {
         const previous = this.certificateTabs.get(certificate.isolated.strictView)?.lastPage;
         this.restoreStrictBrowserTab(record, sourceTabId, view, previous ?? 'about:blank');
       }
     } else if (request.operation === 'forward') {
-      if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+      if (contents.navigationHistory.canGoForward()) {
+        this.requestBookmarkNavigation(contents);
+        contents.navigationHistory.goForward();
+      }
     } else if (request.operation === 'stop') {
       contents.stop();
     } else if (request.operation === 'zoom-in' || request.operation === 'zoom-out') {
       adjustWebZoom(contents, request.operation);
     } else {
       record.tabs.update(record.tabs.activeId, { error: undefined });
+      this.requestBookmarkNavigation(contents);
       contents.reload();
     }
     this.sendEvent(request.sessionId, record, 'navigation');
@@ -5714,6 +5740,40 @@ class WebSurfaceManager {
     return { url: url.href, name: url.hostname, tunnelConfigId: record.vpn?.configId };
   }
 
+  async readBookmarkIcons(owner: BrowserWindow, lookups: BookmarkIconLookup[]) {
+    await this.bookmarkIcons.load();
+    const routes = new Map(
+      [...this.surfaces.values()]
+        .filter(
+          (record) => record.owner === owner && record.nodeId && record.vpn?.status === 'active',
+        )
+        .map((record) => [record.nodeId, record]),
+    );
+    return lookups.map(({ id, url, tunnelConfigId }) => {
+      const key = bookmarkIconKey(url);
+      if (!key) return null;
+      const record = routes.get(id);
+      const lease = record?.tunnelLeaseId;
+      if (
+        tunnelConfigId &&
+        (!lease || record?.vpn?.configId.toLowerCase() !== tunnelConfigId.toLowerCase())
+      )
+        return null;
+      const png = this.bookmarkIcons.get(key, tunnelConfigId ? lease : undefined);
+      return png ? bookmarkIconSrc(png) : null;
+    });
+  }
+
+  private notifyBookmarkIcons(owner: BrowserWindow): void {
+    if (!owner.isDestroyed() && authSession.isAccessAllowed)
+      owner.webContents.send('web:bookmark-icons-changed');
+  }
+
+  private requestBookmarkNavigation(contents: Electron.WebContents): void {
+    const navigation = this.bookmarkNavigation.get(contents);
+    if (navigation) navigation.requested = true;
+  }
+
   private browserNavigationUrl(record: WebSurfaceRecord, url: string): string | undefined {
     if (url === 'about:blank') return url;
     if (record.vpn && record.vpn.status !== 'active') return;
@@ -5729,8 +5789,15 @@ class WebSurfaceManager {
     sessionId: string,
     record: WebSurfaceRecord,
     url: string,
-    windowOptions?: WebBrowserWindowOptions,
-    loadOptions?: Electron.LoadURLOptions,
+    {
+      windowOptions,
+      loadOptions,
+      userVisit = false,
+    }: {
+      windowOptions?: WebBrowserWindowOptions;
+      loadOptions?: Electron.LoadURLOptions;
+      userVisit?: boolean;
+    } = {},
   ): WebContentsView {
     if (record.disposed || !authSession.isAccessAllowed || record.tabs.size >= webBrowserTabLimit) {
       throw new Error('This browser cannot open another tab.');
@@ -5777,6 +5844,7 @@ class WebSurfaceManager {
     }
     this.sendEvent(sessionId, record, 'navigation');
     if (!windowOptions?.webContents) {
+      if (userVisit) this.requestBookmarkNavigation(view.webContents);
       void view.webContents.loadURL(navigationUrl, loadOptions).catch((error: unknown) => {
         if (isAbortedWebNavigation(error)) return;
         this.failBrowserTab(sessionId, record, tabId, describeWebNavigationError(error));
@@ -7026,6 +7094,7 @@ class WebSurfaceManager {
     const hadBitwardenPopup = this.bitwardenPopups.has(sessionId);
     if (!bitwardenAlreadyFlushed) void this.closeBitwardenPopup(sessionId);
     this.surfaces.delete(sessionId);
+    if (record.vpn && record.nodeId) this.notifyBookmarkIcons(record.owner);
     if (
       !bitwardenAlreadyFlushed &&
       !hadBitwardenPopup &&
@@ -7119,6 +7188,7 @@ class WebSurfaceManager {
     if (!vpn || vpn.status === 'disconnected') return;
     const wasActive = vpn.status === 'active';
     vpn.status = 'disconnected';
+    if (record.nodeId) this.notifyBookmarkIcons(record.owner);
     this.revokeBrowserCertificates(record);
     if (wasActive) {
       for (const view of record.tabs.all()) {
@@ -7369,6 +7439,19 @@ class WebSurfaceManager {
       return guest && !guest.record.disposed && authSession.isAccessAllowed ? guest : undefined;
     };
     if (!isolated && contents === record.view.webContents) {
+      session.webRequest.onBeforeSendHeaders((details, callback) => {
+        if (
+          details.resourceType === 'mainFrame' &&
+          Object.entries(details.requestHeaders).some(
+            ([name, value]) => name.toLowerCase() === 'sec-fetch-user' && value === '?1',
+          )
+        ) {
+          const guest = activeGuest(details.webContentsId);
+          const navigation = guest && this.bookmarkNavigation.get(guest.view.webContents);
+          if (navigation?.fromGuest) navigation.activated = true;
+        }
+        callback({});
+      });
       session.webRequest.onBeforeRequest((details, callback) => {
         const guest = activeGuest(details.webContentsId);
         const view = guest?.view;
@@ -7469,6 +7552,17 @@ class WebSurfaceManager {
     let faviconRequest: AbortController | undefined;
     let faviconSources: string | undefined;
     let canLoadDocumentIcon = false;
+    const bookmarkNavigation: { requested?: boolean; activated?: boolean; fromGuest?: boolean } =
+      {};
+    this.bookmarkNavigation.set(contents, bookmarkNavigation);
+    let bookmarkVisit: { key: string; lease?: string; until: number } | undefined;
+    contents.on('did-start-navigation', (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
+      bookmarkVisit = undefined;
+      bookmarkNavigation.activated = bookmarkNavigation.requested;
+      bookmarkNavigation.fromGuest = !!details.initiator;
+      bookmarkNavigation.requested = undefined;
+    });
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     contents.on('before-input-event', (event, input) => {
       if (
@@ -7550,7 +7644,10 @@ class WebSurfaceManager {
           },
         },
         createWindow: (options) =>
-          this.addBrowserTab(sessionId, record, navigationUrl, options, loadOptions).webContents,
+          this.addBrowserTab(sessionId, record, navigationUrl, {
+            windowOptions: options,
+            loadOptions,
+          }).webContents,
       };
     });
     const enforceRoutedNavigation = (event: Electron.Event, url: string) => {
@@ -7614,7 +7711,9 @@ class WebSurfaceManager {
           {
             label: 'Open link in new tab',
             enabled: !!routeNavigation(params.linkURL) && record.tabs.size < webBrowserTabLimit,
-            click: click(() => this.addBrowserTab(sessionId, record, params.linkURL)),
+            click: click(() =>
+              this.addBrowserTab(sessionId, record, params.linkURL, { userVisit: true }),
+            ),
           },
           { label: 'Copy link address', click: click(() => clipboard.writeText(logicalUrl)) },
         );
@@ -7752,6 +7851,24 @@ class WebSurfaceManager {
       faviconRequest?.abort();
       faviconSources = undefined;
       canLoadDocumentIcon = httpResponseCode >= 200 && httpResponseCode < 400;
+      bookmarkVisit = undefined;
+      if (bookmarkNavigation.activated && canLoadDocumentIcon && !certificate.isolated) {
+        const logicalUrl =
+          createBitwardenActiveTabContext(
+            record.navigation.navigateUrl,
+            record.navigation.originalUrl,
+            url,
+          )?.logicalUrl ?? url;
+        const key = bookmarkIconKey(logicalUrl);
+        const lease = record.tunnelLeaseId;
+        if (
+          key &&
+          (record.route === 'direct' || (record.nodeId && lease && record.vpn?.status === 'active'))
+        )
+          bookmarkVisit = { key, lease, until: Date.now() + 5_000 };
+      }
+      bookmarkNavigation.activated = undefined;
+      bookmarkNavigation.fromGuest = undefined;
       update({ favicon: undefined });
       if (httpResponseCode > 0 && certificate.restoreBoundsOnCommit) {
         certificate.restoreBoundsOnCommit = false;
@@ -7873,6 +7990,17 @@ class WebSurfaceManager {
         if (isCurrent()) {
           if (!favicon) faviconSources = undefined;
           update({ favicon });
+          const visit = bookmarkVisit;
+          if (!favicon || !visit || visit.lease !== leaseId || Date.now() > visit.until) return;
+          const png = bookmarkIconPng(favicon, (bytes) => nativeImage.createFromBuffer(bytes));
+          if (!png) return;
+          await this.bookmarkIcons.load();
+          if (
+            isCurrent() &&
+            bookmarkVisit === visit &&
+            this.bookmarkIcons.put(visit.key, png, visit.lease)
+          )
+            this.notifyBookmarkIcons(record.owner);
         }
       })().catch(() => undefined);
     };
@@ -7900,6 +8028,9 @@ class WebSurfaceManager {
         // connection into a failed tab.
         if (!isMainFrame || errorCode === -3 || record.disposed) return;
         canLoadDocumentIcon = false;
+        bookmarkVisit = undefined;
+        bookmarkNavigation.activated = undefined;
+        bookmarkNavigation.fromGuest = undefined;
         faviconRequest?.abort();
         faviconSources = undefined;
         recordDiagnostic('ERR', 'Browser navigation failed', { errorCode });
@@ -11376,6 +11507,33 @@ function registerIpcHandlers(
       },
       () => webSurfaces.closeForOwner(ownerWindow, request.sessionId),
     );
+  });
+  ipcMain.handle('web:bookmark-icons', async (event, value: unknown) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const frame = event.senderFrame;
+    if (
+      !owner ||
+      owner.isDestroyed() ||
+      !windowCloseCoordinators.has(owner) ||
+      !frame ||
+      frame !== event.sender.mainFrame ||
+      !isTrustedRendererNavigation(frame.url, productionRendererPath) ||
+      !Array.isArray(value) ||
+      value.length > bookmarkIconBatchSize
+    )
+      throw new Error('Browser bookmark icon request is invalid.');
+    const lookups = value.map((item: unknown) => {
+      if (
+        !isRecord(item) ||
+        !isSshSessionId(item.id) ||
+        typeof item.url !== 'string' ||
+        item.url.length > webMaxUrlLength ||
+        (item.tunnelConfigId !== undefined && !isTunnelID(item.tunnelConfigId))
+      )
+        throw new Error('Browser bookmark icon request is invalid.');
+      return { id: item.id, url: item.url, tunnelConfigId: item.tunnelConfigId };
+    });
+    return runAuthorizedOperation(() => webSurfaces.readBookmarkIcons(owner, lookups));
   });
   ipcMain.handle('web:bookmark-draft', async (event, value: unknown) => {
     if (!isRecord(value) || !isSshSessionId(value.sessionId) || !isSshSessionId(value.tabId)) {

@@ -1,4 +1,13 @@
-import { createContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  createContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import type { BookmarkIconLookup } from '../../electron/browser-bookmark-icons';
 import { Bookmark, BookMarked, CircleAlert, Pencil, Search, Shield, Trash2, X } from 'lucide-react';
 import type { BrowserBookmarkWrite } from '../../electron/web-browser-tabs';
 import { Button } from './ui/button';
@@ -34,6 +43,7 @@ type BrowserBookmarkEntry = {
   id: string;
   name: string;
   folder: string;
+  icon?: string;
   bookmark: NonNullable<BookmarkNode['browserBookmark']>;
 };
 
@@ -58,6 +68,62 @@ export function collectBrowserBookmarks(tree: BookmarkNode[]) {
   }
   walk(tree, '');
   return { entries, folders };
+}
+
+export function useBrowserBookmarkIcons(
+  collection: ReturnType<typeof collectBrowserBookmarks>,
+  authorized: boolean,
+) {
+  const lookups = useMemo(
+    () =>
+      collection.entries.flatMap(({ id, bookmark }) =>
+        bookmark.url && !bookmark.unavailable
+          ? [{ id, url: bookmark.url, tunnelConfigId: bookmark.tunnelConfigId }]
+          : [],
+      ),
+    [collection],
+  );
+  const [images, setImages] = useState<{
+    lookups: BookmarkIconLookup[];
+    icons: Map<string, string>;
+  }>();
+
+  useEffect(() => {
+    const api = window.wormhole;
+    if (!authorized || !api?.browserBookmarkIcons || lookups.length === 0) return;
+    let revision = 0;
+    const readIcons = async () => {
+      const current = ++revision;
+      const icons = new Map<string, string>();
+      try {
+        for (let start = 0; start < lookups.length; start += 64) {
+          const batch = lookups.slice(start, start + 64);
+          const result = await api.browserBookmarkIcons(batch);
+          if (current !== revision) return;
+          result.forEach((icon, index) => {
+            if (icon) icons.set(batch[index].id, icon);
+          });
+        }
+        setImages({ lookups, icons });
+      } catch {
+        if (current === revision) setImages(undefined);
+      }
+    };
+    const unsubscribe = api.onBrowserBookmarkIconsChanged(() => void readIcons());
+    void readIcons();
+    return () => {
+      revision++;
+      unsubscribe();
+    };
+  }, [authorized, lookups]);
+
+  return useMemo(() => {
+    if (!authorized || images?.lookups !== lookups) return collection;
+    return {
+      folders: collection.folders,
+      entries: collection.entries.map((entry) => ({ ...entry, icon: images.icons.get(entry.id) })),
+    };
+  }, [authorized, collection, images, lookups]);
 }
 
 const bookmarkWidth = 132;
@@ -105,7 +171,7 @@ export function BrowserBookmarkBar({
       className="flex h-8 shrink-0 items-center gap-1 border-b border-border/70 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:px-2"
     >
       <div className="flex min-w-0 flex-1 items-center" ref={listRef}>
-        {entries.slice(0, visibleCount).map(({ id, name, bookmark }) => (
+        {entries.slice(0, visibleCount).map(({ id, name, bookmark, icon }) => (
           <Button
             aria-label={name}
             className="min-w-0 shrink justify-start gap-1.5 px-2 font-normal"
@@ -118,13 +184,7 @@ export function BrowserBookmarkBar({
             type="button"
             variant="ghost"
           >
-            {bookmark.unavailable ? (
-              <CircleAlert aria-hidden="true" className="text-muted-foreground" />
-            ) : bookmark.tunnelConfigId ? (
-              <Shield aria-hidden="true" className="text-muted-foreground" />
-            ) : (
-              <Bookmark aria-hidden="true" className="text-muted-foreground" />
-            )}
+            <BookmarkIcon bookmark={bookmark} icon={icon} bar />
             <span className="truncate text-xs">{name}</span>
           </Button>
         ))}
@@ -295,7 +355,7 @@ function BookmarkList({
           className="min-h-0 divide-y divide-border/60 overflow-y-auto overscroll-contain px-1"
           ref={listRef}
         >
-          {results.map(({ id, name, bookmark, folder }) => {
+          {results.map(({ id, name, bookmark, folder, icon }) => {
             const tunnel = tunnels.find((candidate) => candidate.id === bookmark.tunnelConfigId);
             const route = bookmark.tunnelConfigId
               ? tunnel
@@ -316,7 +376,7 @@ function BookmarkList({
                   type="button"
                   variant="ghost"
                 >
-                  <Bookmark aria-hidden="true" className="size-3 text-muted-foreground" />
+                  <BookmarkIcon bookmark={bookmark} icon={icon} />
                   <span className="w-full truncate text-xs" title={name}>
                     {name}
                   </span>
@@ -368,6 +428,31 @@ function BookmarkList({
         </p>
       )}
     </>
+  );
+}
+
+function BookmarkIcon({
+  bookmark,
+  icon,
+  bar,
+}: {
+  bookmark: BrowserBookmarkEntry['bookmark'];
+  icon?: string;
+  bar?: boolean;
+}) {
+  const [failed, setFailed] = useState<string>();
+  const className = bar ? 'size-3 shrink-0' : 'size-3';
+  const Fallback =
+    bar && bookmark.unavailable ? CircleAlert : bar && bookmark.tunnelConfigId ? Shield : Bookmark;
+  return !bookmark.unavailable && icon && icon !== failed ? (
+    <img
+      alt=""
+      className={className + ' object-contain'}
+      src={icon}
+      onError={() => setFailed(icon)}
+    />
+  ) : (
+    <Fallback aria-hidden="true" className={className + ' text-muted-foreground'} />
   );
 }
 

@@ -126,6 +126,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       const validateWebTarget = value => value;
       const describeWebNavigationError = () => 'Navigation failed';
       const describeWebLoadFailure = () => 'Page unavailable';
+      const { BrowserBookmarkIcons, bookmarkIconKey, bookmarkIconPng, bookmarkIconSrc } = require(${JSON.stringify(fileURLToPath(new URL('../electron/browser-bookmark-icons.ts', import.meta.url)))});
       const fixtureFs = require('node:fs');
       const fixturePath = require('node:path');
       const { isSameCertificateHostname } = require(${JSON.stringify(fileURLToPath(new URL('../electron/tunnel-auth.ts', import.meta.url)))});

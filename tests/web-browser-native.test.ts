@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import {
+  BrowserBookmarkIcons,
+  bookmarkIconKey,
+  bookmarkIconPng,
+  bookmarkIconSrc,
+} from '../electron/browser-bookmark-icons.ts';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -170,6 +176,9 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
         setPermissionCheckHandler() {},
         fetch: async () => new Response(null, { status: 404 }),
         webRequest: {
+          onBeforeSendHeaders(handler: unknown) {
+            sessions.get(partition)!.requestHeaders = handler;
+          },
           onBeforeRequest(handler: unknown) {
             sessions.get(partition)!.requestFilter = handler;
           },
@@ -259,6 +268,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
       this.zoomFactor = factor;
     }
     async loadURL(url: string) {
+      this.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
       this.loading = true;
       this.emit('did-start-loading');
       this.url = url;
@@ -334,6 +344,10 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     bindTunnelForwarder: async () => ({ host: '127.0.0.1', port: 53001 }),
   };
   const sandbox = {
+    BrowserBookmarkIcons,
+    bookmarkIconKey,
+    bookmarkIconPng,
+    bookmarkIconSrc,
     WebBrowserTabs,
     browserCertificateFailure,
     browserCertificateURL,
@@ -460,17 +474,26 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
       },
     },
     validateWebTarget: (value: unknown) => value,
+    nativeImage: {
+      createFromBuffer: (bytes: Buffer) => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: 1, height: 1 }),
+        toPNG: () => bytes,
+      }),
+    },
     runBackend: async (action: string, request: any) =>
-      action === 'extension-read'
-        ? { enabled: false }
-        : {
-            url: request.nodeId ? 'https://saved.internal/' : request.address,
-            host: new URL(request.nodeId ? 'https://saved.internal/' : request.address).hostname,
-            port: 443,
-            protocol: 'https',
-            ignoreCertErrors: request.ignoreCertErrors ?? false,
-            tunnelConfigId: request.nodeId ? 'vpn-saved' : request.tunnelConfigId,
-          },
+      action === 'browser-bookmark-icons-read'
+        ? null
+        : action === 'extension-read'
+          ? { enabled: false }
+          : {
+              url: request.nodeId ? 'https://saved.internal/' : request.address,
+              host: new URL(request.nodeId ? 'https://saved.internal/' : request.address).hostname,
+              port: 443,
+              protocol: 'https',
+              ignoreCertErrors: request.ignoreCertErrors ?? false,
+              tunnelConfigId: request.nodeId ? 'vpn-saved' : request.tunnelConfigId,
+            },
     getNativeBackend: () => backend,
     releaseNativeTunnelLease: async (lease: string, beforeRelease?: Promise<void>) => {
       if (beforeRelease) await beforeRelease;
@@ -803,6 +826,45 @@ test('browser favicons use the owning session, reject route escapes and cancel s
   assert.equal(requests.at(-1).signal.aborted, true);
   finishing(new Response(null));
   await settle();
+});
+
+test('bookmark cache follows successful explicit visits and leaves automatic navigation uncached', async () => {
+  const h = browserHarness();
+  await h.open('browser-1', undefined, { blank: true, tunnelConfigId: undefined });
+  const contents = h.manager.surfaces.get('browser-1').view.webContents;
+  const bytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6p0AAAAASUVORK5CYII=',
+    'base64',
+  );
+  contents.session.fetch = async () =>
+    new Response(bytes, { headers: { 'content-type': 'image/png' } });
+  const explicit = 'http://router.internal/visited';
+  const automatic = 'http://router.internal/background';
+  const clicked = 'http://router.internal/clicked';
+  const lookups = [explicit, automatic, clicked].map((url) => ({ id: 'bookmark', url }));
+  await h.command('navigate', { url: explicit });
+  await new Promise((resolve) => setImmediate(resolve));
+  await contents.loadURL(automatic);
+  await new Promise((resolve) => setImmediate(resolve));
+  contents.emit('did-start-navigation', {
+    isMainFrame: true,
+    isSameDocument: false,
+    initiator: {},
+  });
+  contents.session.requestHeaders(
+    {
+      resourceType: 'mainFrame',
+      webContentsId: contents.id,
+      requestHeaders: { 'Sec-Fetch-User': '?1' },
+    },
+    () => {},
+  );
+  contents.url = clicked;
+  contents.emit('did-navigate', {}, clicked, 200);
+  contents.emit('did-finish-load');
+  await new Promise((resolve) => setImmediate(resolve));
+  const icon = bookmarkIconSrc(bytes.toString('base64'));
+  assert.deepEqual([...(await h.manager.readBookmarkIcons(h.owner, lookups))], [icon, null, icon]);
 });
 
 test('favicon credentials stay on their page origin rather than following arbitrary icon hosts', async () => {

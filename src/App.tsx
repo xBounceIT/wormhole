@@ -48,6 +48,7 @@ import {
   BrowserActionsContext,
   BrowserBookmarks,
   collectBrowserBookmarks,
+  useBrowserBookmarkIcons,
   type BrowserBookmarksView,
 } from './components/BrowserBookmarks';
 import type { BrowserBookmarkWrite } from '../electron/web-browser-tabs';
@@ -2108,7 +2109,8 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const copiedCredentialTimer = useRef<number | undefined>(undefined);
   const [pendingDeleteNodes, setPendingDeleteNodes] = useState<TreeNode[]>([]);
   const [bookmarksView, setBookmarksView] = useState<BrowserBookmarksView | null>(null);
-  const browserBookmarks = useMemo(() => collectBrowserBookmarks(tree), [tree]);
+  const bookmarkCollection = useMemo(() => collectBrowserBookmarks(tree), [tree]);
+  const browserBookmarks = useBrowserBookmarkIcons(bookmarkCollection, authGate === 'unlocked');
   const bookmarkTrigger = useRef<HTMLButtonElement | null>(null);
   const pendingBookmarkRemoval = useRef<string | null>(null);
   const bookmarkRemovalTrigger = useRef<HTMLButtonElement | null>(null);

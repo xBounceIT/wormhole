@@ -231,7 +231,8 @@ type tunnelRow struct {
 func operationNeedsWorkspaceInitialization(operation string) bool {
 	switch operation {
 	case "mcp-status", "logs-info", "open-log-file", "open-logs-folder",
-		"settings-set-log-level", "settings-set-log-retention", "visual-changelog-claim":
+		"settings-set-log-level", "settings-set-log-retention", "visual-changelog-claim",
+		"browser-bookmark-icons-read", "browser-bookmark-icon-save":
 		return false
 	default:
 		return true
@@ -420,6 +421,14 @@ func runBackendCLI(args []string, input io.Reader, output io.Writer, errorOutput
 		err = decodeInput(&request)
 		if err == nil {
 			result, err = resolveWebTarget(*databasePath, request)
+		}
+	case "browser-bookmark-icons-read":
+		result = readBookmarkIcons(bookmarkIconCachePath(*databasePath, *electronUserDataPath))
+	case "browser-bookmark-icon-save":
+		var request bookmarkIcon
+		if err = decodeInput(&request); err == nil {
+			err = saveBookmarkIcon(bookmarkIconCachePath(*databasePath, *electronUserDataPath), request)
+			result = struct{}{}
 		}
 	case "browser-bookmark-save":
 		var request browserBookmarkRequest
