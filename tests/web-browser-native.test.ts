@@ -6,6 +6,7 @@ import test, { before, after } from 'node:test';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
+import { rootCertificates } from 'node:tls';
 import {
   WebBrowserTabs,
   webBrowserTabLimit,
@@ -2376,6 +2377,73 @@ test('a replaced certificate guest cannot mark the restored strict tab as failed
   assert.equal(tab.isLoading, false);
   assert.equal(tab.certificateException, undefined);
   assert.equal(tab.error, undefined);
+  h.manager.close('browser-1');
+});
+
+test('an earlier blank reset cannot erase a new address-bar certificate warning', async () => {
+  const h = browserHarness();
+  await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const tabId = record.tabs.activeId;
+  const contents = record.view.webContents;
+  await h.command('new-tab');
+  const siblingId = record.tabs.activeId;
+  const state = (id: string) =>
+    record.tabs.snapshot('direct').tabs.find((tab: { id: string }) => tab.id === id);
+  const sibling = state(siblingId);
+  await h.command('select-tab', { tabId });
+
+  const reset = Promise.withResolvers<void>();
+  const code = 'ERR_CERT_AUTHORITY_INVALID';
+  const observeCertificate = (url: string) =>
+    contents.emit(
+      'certificate-error',
+      { preventDefault: assert.fail },
+      url,
+      'net::' + code,
+      { data: rootCertificates[0] },
+      assert.fail,
+    );
+  const failCertificate = (url: string) =>
+    contents.emit('did-fail-load', {}, -202, code, url, true);
+  contents.loadURL = async (url: string) => {
+    if (url === 'about:blank') return reset.promise;
+    contents.session.requestFilter(
+      { url, method: 'GET', resourceType: 'mainFrame', webContentsId: contents.id },
+      ({ cancel }: { cancel?: boolean }) => assert.ok(!cancel),
+    );
+  };
+
+  const origin = 'https://127.0.0.1:8443';
+  const original = origin + '/first';
+  await h.command('navigate', { url: original });
+  observeCertificate(original);
+  failCertificate(original);
+  const originalWarning = state(tabId).certificateWarning;
+  assert.ok(originalWarning);
+
+  await h.command('certificate-back', { tabId, warningId: originalWarning.id });
+  assert.equal(state(tabId).url, 'about:blank');
+  const early = origin + '/early';
+  await h.command('navigate', { url: early });
+  observeCertificate(early);
+  contents.emit('did-navigate', {}, 'about:blank', -1);
+  reset.resolve();
+  failCertificate(early);
+
+  const warning = state(tabId).certificateWarning;
+  assert.equal(warning?.origin, origin);
+  assert.equal(warning.code, code);
+  assert.notEqual(warning.id, originalWarning.id);
+  assert.equal(state(tabId).error, undefined);
+  assert.equal(state(tabId).certificateException, undefined);
+
+  const unreachable = 'http://127.0.0.1:8080/unreachable';
+  await h.command('navigate', { url: unreachable });
+  contents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', unreachable, true);
+  assert.equal(state(tabId).certificateWarning, undefined);
+  assert.equal(state(tabId).error, 'Target unavailable');
+  assert.deepEqual(state(siblingId), sibling);
   h.manager.close('browser-1');
 });
 

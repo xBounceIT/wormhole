@@ -7746,7 +7746,9 @@ class WebSurfaceManager {
     });
     contents.on('did-navigate', (_event, url, httpResponseCode) => {
       if (httpResponseCode > 0) certificate.lastPage = url;
-      certificate.observed = undefined;
+      // A blank reset can commit after Chromium observes a certificate for the next document.
+      if (certificate.observed && certificate.observed.url === browserCertificateURL(url)?.href)
+        certificate.observed = undefined;
       faviconRequest?.abort();
       faviconSources = undefined;
       canLoadDocumentIcon = httpResponseCode >= 200 && httpResponseCode < 400;
