@@ -60,12 +60,13 @@ test('connection browser tabs, navigation, VPN status and recovery work in Chrom
   assert.ok(css.length > 0);
   const renderer = `
     const React = require(${JSON.stringify(require.resolve('react'))});
-    const { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } = React;
+    const { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } = React;
+    const BrowserActionsContext = React.createContext(null);
     const { createRoot } = require(${JSON.stringify(require.resolve('react-dom/client'))});
     const assert = require('node:assert/strict');
     // data: fixtures lack the secure origin used by the app's file:/localhost renderer.
     crypto.randomUUID = require('node:crypto').randomUUID;
-    const { AlertCircle, ArrowLeft, ArrowRight, Download, Globe, KeyRound, LoaderCircle, LockKeyhole, Plus, RefreshCcw, Shield, ShieldCheck, X } = require(${JSON.stringify(require.resolve('lucide-react'))});
+    const { AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookmarkPlus, ShieldAlert, Download, Globe, KeyRound, LoaderCircle, LockKeyhole, Plus, RefreshCcw, Shield, ShieldCheck, X } = require(${JSON.stringify(require.resolve('lucide-react'))});
     const bitwardenIcon = ${JSON.stringify(`data:image/png;base64,${readFileSync(new URL('../Assets/Bitwarden/bitwarden-icon.png', import.meta.url)).toString('base64')}`)};
     const Button = ({ size, variant, ...props }) => React.createElement('button', props);
     const TextTooltip = ({ text, children }) => React.cloneElement(children, { 'data-test-tooltip': text });

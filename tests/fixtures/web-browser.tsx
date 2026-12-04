@@ -189,6 +189,37 @@ async function runWebBrowserTests() {
   assert.ok(document.body.textContent?.includes("Office's OpenVPN ACTIVE"));
   assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
 
+  const certificateWarning = {
+    id: '39dc733d-d52e-48da-8d1b-a2f170ed190f',
+    origin: 'https://gateway.internal:8443',
+    code: 'ERR_CERT_AUTHORITY_INVALID',
+  };
+  await render({
+    webBrowser: { ...session.webBrowser, tabs: [{ ...first, certificateWarning }, second, third] },
+  });
+  const interstitial = document.getElementById('browser-certificate-heading')!.closest('section')!;
+  assert.ok(interstitial.closest('[role=tabpanel]'));
+  assert.ok(interstitial.textContent?.includes(certificateWarning.origin));
+  assert.ok(interstitial.textContent?.includes(certificateWarning.code));
+  assert.equal(document.activeElement?.textContent?.trim(), 'Go back');
+  assert.equal(nativeVisible, false);
+  assert.equal(bounds.at(-1).capturePreview, false);
+  await textClick('Continue for this session');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'certificate-continue',
+    tabId: 'one',
+    warningId: certificateWarning.id,
+  });
+  await key(document.activeElement!, 'Escape');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'certificate-back',
+    tabId: 'one',
+    warningId: certificateWarning.id,
+  });
+  await render({ webBrowser: { ...session.webBrowser, tabs: [first, second, third] } });
+
   for (const interruption of ['tab', 'newer-command', 'lock']) {
     let rejectReload!: (error: Error) => void;
     navigationCommand = () =>

@@ -671,6 +671,7 @@ function popupHarness({
   Object.assign(manager, {
     bitwardenPopupOpens: new KeyedSingleFlight(),
     bitwardenPopupRequest: undefined,
+    certificateTabs: new WeakMap(),
     surfaces: new Map([
       [
         'session',

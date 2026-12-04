@@ -18,6 +18,7 @@ import {
   LockKeyhole,
   Plus,
   RefreshCcw,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -85,6 +86,7 @@ function WebSurfaceContent({
   const tabListRef = useRef<HTMLDivElement>(null);
   const bitwardenButtonRef = useRef<HTMLButtonElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const certificateBackRef = useRef<HTMLButtonElement>(null);
   const previewIdRef = useRef<string | undefined>(undefined);
   const commandRequest = useRef(0);
   const browserActions = useContext(BrowserActionsContext);
@@ -108,8 +110,11 @@ function WebSurfaceContent({
     isActive && isAuthorized && session.status === 'connected' && !connectionCovered;
   const ready = available && !isOccluded;
   const blank = tab?.url === 'about:blank';
-  const visible = ready && !blank && !tab?.error;
-  const showPreview = available && isOccluded && captureWhenOccluded && !blank && !tab?.error;
+  const warning = tab?.certificateWarning;
+  const warningId = warning?.id;
+  const visible = ready && !blank && !tab?.error && !warning;
+  const showPreview =
+    available && isOccluded && captureWhenOccluded && !blank && !tab?.error && !warning;
   const currentAddress =
     tab?.url ||
     session.webUrl ||
@@ -139,7 +144,8 @@ function WebSurfaceContent({
 
   useEffect(() => {
     if (ready && blank) addressRef.current?.focus();
-  }, [ready, blank, tab?.id]);
+    if (ready && warningId) certificateBackRef.current?.focus();
+  }, [ready, blank, tab?.id, warningId]);
 
   useEffect(
     () =>
@@ -309,7 +315,7 @@ function WebSurfaceContent({
 
   const command = (
     operation: Parameters<NonNullable<Window['wormhole']>['commandWebSession']>[0]['operation'],
-    details: { tabId?: string; url?: string } = {},
+    details: { tabId?: string; warningId?: string; url?: string } = {},
   ) => {
     const request = ++commandRequest.current;
     setCommandError('');
@@ -322,6 +328,9 @@ function WebSurfaceContent({
         );
       });
   };
+  function decideCertificate(operation: 'certificate-back' | 'certificate-continue') {
+    if (tab && warning) command(operation, { tabId: tab.id, warningId: warning.id });
+  }
   const tabs = browser?.tabs ?? [];
   const panelId = `web-browser-${session.id}`;
   // A failed or closed session has no live browser surface, so its toolbar is dead chrome.
@@ -395,7 +404,7 @@ function WebSurfaceContent({
                     >
                       {item.isLoading ? (
                         <LoaderCircle className="size-3 shrink-0 animate-spin" />
-                      ) : item.error ? (
+                      ) : item.certificateWarning || item.error ? (
                         <AlertCircle className="size-3 shrink-0 text-destructive" />
                       ) : (
                         <WebTabFavicon favicon={item.favicon} />
@@ -457,14 +466,14 @@ function WebSurfaceContent({
           <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:flex-wrap @max-[340px]:py-1.5">
             <div className="flex shrink-0 items-center gap-0.5 @max-[340px]:mr-auto">
               <ToolbarButton
-                disabled={!ready || !(tab?.canGoBack ?? session.webCanGoBack)}
+                disabled={!ready || (!warning && !(tab?.canGoBack ?? session.webCanGoBack))}
                 label="Back"
                 onClick={() => command('back')}
               >
                 <ArrowLeft />
               </ToolbarButton>
               <ToolbarButton
-                disabled={!ready || !(tab?.canGoForward ?? session.webCanGoForward)}
+                disabled={!ready || !!warning || !(tab?.canGoForward ?? session.webCanGoForward)}
                 label="Forward"
                 onClick={() => command('forward')}
               >
@@ -485,7 +494,12 @@ function WebSurfaceContent({
                 command('navigate', { url: address });
               }}
             >
-              {currentAddress.startsWith('https:') ? (
+              {warning || tab?.certificateException ? (
+                <ShieldAlert
+                  aria-label={warning ? 'Certificate warning' : 'Certificate exception active'}
+                  className="size-3.5 shrink-0 text-amber-800 dark:text-amber-300"
+                />
+              ) : currentAddress.startsWith('https:') ? (
                 <LockKeyhole
                   aria-label="HTTPS"
                   className="size-3.5 shrink-0 text-muted-foreground"
@@ -513,7 +527,13 @@ function WebSurfaceContent({
               <div className="flex shrink-0 items-center gap-0.5">
                 <ToolbarButton
                   disabled={
-                    !ready || !tab || blank || tab.isLoading || !!tab.error || vpnInterrupted
+                    !ready ||
+                    !tab ||
+                    blank ||
+                    tab.isLoading ||
+                    !!tab.error ||
+                    !!warning ||
+                    vpnInterrupted
                   }
                   label="Bookmark this page"
                   onClick={() => {
@@ -553,7 +573,7 @@ function WebSurfaceContent({
                 </ToolbarButton>
               </div>
             ) : null}
-            {session.bitwardenPopupUrl ? (
+            {session.bitwardenPopupUrl && !tab?.certificateException ? (
               <ToolbarButton
                 buttonRef={bitwardenButtonRef}
                 disabled={!visible}
@@ -617,7 +637,64 @@ function WebSurfaceContent({
             ) : null}
           </StatusOverlay>
         ) : null}
-        {ready && tab?.error ? (
+        {ready && warning ? (
+          <section
+            aria-labelledby="browser-certificate-heading"
+            className="absolute inset-0 z-10 grid place-items-center overflow-auto bg-background p-4 @sm:p-8"
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return;
+              event.preventDefault();
+              event.stopPropagation();
+              decideCertificate('certificate-back');
+            }}
+          >
+            <div className="w-full max-w-lg rounded-xl border border-border bg-card p-5 text-card-foreground shadow-sm @sm:p-8">
+              <div className="mb-5 grid size-11 place-items-center rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300">
+                <ShieldAlert aria-hidden="true" className="size-6" />
+              </div>
+              <h2 className="text-xl font-semibold tracking-tight" id="browser-certificate-heading">
+                Wormhole blocked this website
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+                Wormhole could not verify the server’s certificate.
+              </p>
+              <dl className="my-5 space-y-3 rounded-lg border border-border bg-muted/40 p-4 text-sm">
+                <div>
+                  <dt className="text-xs font-medium text-muted-foreground">Endpoint</dt>
+                  <dd className="mt-1 font-mono break-all">{warning.origin}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium text-muted-foreground">Reason</dt>
+                  <dd className="mt-1">{certificateReason(warning.code)}</dd>
+                  <dd className="mt-1 font-mono text-xs break-all text-muted-foreground">
+                    {warning.code}
+                  </dd>
+                </div>
+              </dl>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Continue only if you trust this endpoint. The exception applies to this tab, this
+                endpoint, and the certificate Wormhole received.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center gap-2">
+                <Button
+                  ref={certificateBackRef}
+                  onClick={() => decideCertificate('certificate-back')}
+                  type="button"
+                >
+                  <ArrowLeft data-icon="inline-start" /> Go back
+                </Button>
+                <Button
+                  onClick={() => decideCertificate('certificate-continue')}
+                  type="button"
+                  variant="outline"
+                >
+                  Continue for this session
+                </Button>
+              </div>
+            </div>
+          </section>
+        ) : null}
+        {ready && !warning && tab?.error ? (
           <StatusOverlay>
             <AlertCircle className="size-8 text-destructive" />
             <p className="text-sm font-medium">This page could not load</p>
@@ -652,6 +729,21 @@ function WebSurfaceContent({
       </div>
     </section>
   );
+}
+
+function certificateReason(code: string): string {
+  switch (code) {
+    case 'ERR_CERT_AUTHORITY_INVALID':
+      return 'The certificate was signed by an authority your device does not trust.';
+    case 'ERR_CERT_COMMON_NAME_INVALID':
+      return 'The certificate does not match the endpoint’s hostname.';
+    case 'ERR_CERT_DATE_INVALID':
+      return 'The certificate has expired or is not yet valid.';
+    case 'ERR_CERT_REVOKED':
+      return 'The certificate has been revoked.';
+    default:
+      return 'The certificate did not pass validation.';
+  }
 }
 
 function WebTabFavicon({ favicon }: { favicon?: string }) {

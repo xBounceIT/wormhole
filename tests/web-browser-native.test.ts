@@ -19,6 +19,10 @@ import {
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
+import {
+  browserCertificateFailure,
+  browserCertificateURL,
+} from '../electron/web-browser-certificate.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
 import { adjustWebZoom } from '../electron/web-zoom.ts';
 import { TunnelLeaseRegistry } from '../electron/tunnel-lease-registry.ts';
@@ -330,6 +334,8 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
   };
   const sandbox = {
     WebBrowserTabs,
+    browserCertificateFailure,
+    browserCertificateURL,
     webBrowserTabLimit,
     WebSessionAttemptTracker,
     TunnelLeaseRegistry,
@@ -535,7 +541,7 @@ test('blank browser launch has no saved target, route, or certificate exception'
   assert.equal(result.url, 'about:blank');
   assert.equal(result.browser.route, 'direct');
   assert.equal(h.acquisitions.length, 0);
-  assert.equal([...h.children][0].webContents.listenerCount('certificate-error'), 0);
+  assert.equal([...h.children][0].webContents.listenerCount('certificate-error'), 1);
   assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId));
   await h.command('navigate', { url: 'http://site.test:8080/a?code=fixture#fragment' });
   const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', tabId);
@@ -2258,83 +2264,42 @@ test('production navigation errors retain diagnostic codes without copying sensi
   assert.equal(formatters.describeWebLoadFailure(-2, ''), 'Navigation failed.');
 });
 
-test('browser certificate exceptions resolve after native dispatch and belong to the live tab and origin', async () => {
+test('legacy saved flags and certificate errors alone cannot grant Browser trust', async () => {
   const h = browserHarness();
   const url = 'https://router.internal/admin';
-  const socketUrl = 'wss://router.internal/console/socket';
-  const verify = (contents: EventEmitter, requestUrl: string) => {
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    let prevented = false;
-    let dispatching = true;
-    contents.emit(
-      'certificate-error',
-      { preventDefault: () => (prevented = true) },
-      requestUrl,
-      'net::ERR_CERT_AUTHORITY_INVALID',
-      {},
-      (allowed: boolean) => {
-        assert.equal(dispatching, false, 'Electron still needs the request for the app event');
-        resolve(allowed);
-      },
-    );
-    dispatching = false;
-    if (!prevented) resolve(false); // Electron denies the request by default.
-    return promise;
-  };
-
-  await h.open('strict');
-  const strict = h.manager.surfaces.get('strict').view.webContents;
-  assert.equal(await verify(strict, url), false);
   await h.open('browser-1', 'vpn-1', { ignoreCertErrors: true });
-  const contents = h.manager.surfaces.get('browser-1').view.webContents;
-  assert.equal(await verify(contents, url), true);
-  assert.equal(await verify(contents, 'https://router.internal:8443/admin'), false);
-  assert.equal(await verify(contents, 'https://other.internal/'), false);
-  assert.equal(await verify(contents, socketUrl), true);
-  assert.equal(await verify(contents, 'wss://router.internal:8443/console/socket'), false);
-  assert.equal(await verify(contents, 'wss://other.internal/console/socket'), false);
-  assert.equal(await verify(contents, 'ws://router.internal/console/socket'), false);
-  assert.equal(await verify(strict, url), false);
-  assert.equal(await verify(strict, socketUrl), false);
+  const record = h.manager.surfaces.get('browser-1');
+  const contents = record.view.webContents;
+  let handled = false;
+  contents.emit(
+    'certificate-error',
+    { preventDefault: () => (handled = true) },
+    url,
+    'net::ERR_CERT_AUTHORITY_INVALID',
+    { data: '' },
+    () => (handled = true),
+  );
+  assert.equal(handled, false);
+  assert.equal(record.tabs.snapshot('vpn').tabs[0].certificateWarning, undefined);
+});
 
-  const duringLockRequest = verify(contents, url);
-  h.sandbox.authLockRequested = true;
-  assert.equal(await duringLockRequest, false);
-  h.sandbox.authLockRequested = false;
-  h.authSession.isAccessAllowed = false;
-  const whileLocked = verify(contents, url);
-  h.authSession.isAccessAllowed = true;
-  assert.equal(await whileLocked, false);
-  const beforeLock = verify(contents, url);
-  h.authSession.authorizationEpoch++;
-  assert.equal(await beforeLock, false);
-  const beforeRouteChange = verify(contents, socketUrl);
-  const { onExit } = h.acquisitions.at(-1) as { onExit(): void };
-  onExit();
-  const whileDisconnected = verify(contents, socketUrl);
-  assert.equal(await h.command('reconnect-vpn'), true);
-  assert.equal(await beforeRouteChange, false);
-  assert.equal(await whileDisconnected, false);
-  assert.equal(await verify(contents, url), true);
-  await h.command('new-tab');
-  const tabs = h.manager.surfaces.get('browser-1').tabs;
-  const closingTab = verify(tabs.get().webContents, url);
-  await h.command('close-tab', { tabId: tabs.activeId });
-  assert.equal(await closingTab, false);
-  assert.equal(await verify(contents, url), true);
-  const beforeClose = verify(contents, url);
-  h.manager.close('browser-1');
-  assert.equal(await beforeClose, false);
-
-  const forwarder = browserHarness({ socks: '' });
-  await forwarder.open('forwarded', 'vpn-1', { ignoreCertErrors: true });
-  const forwarded = forwarder.manager.surfaces.get('forwarded').view.webContents;
-  assert.equal(await verify(forwarded, forwarded.getURL()), true);
-  assert.equal(await verify(forwarded, url), false);
-  await h.open('direct', '', { ignoreCertErrors: true });
-  const direct = h.manager.surfaces.get('direct').view.webContents;
-  assert.equal(await verify(direct, url), true);
-  assert.equal(await verify(direct, socketUrl), false);
+test('Browser request diagnostics retain document cache misses and real subresource failures', () => {
+  const url = 'https://router.internal:8443/path?fixture=secret';
+  assert.equal(
+    browserNetworkFailure('net::ERR_CACHE_MISS', 'GET', url, 'subresource', 'direct'),
+    undefined,
+  );
+  assert.deepEqual(browserNetworkFailure('net::ERR_CACHE_MISS', 'GET', url, 'document', 'direct'), {
+    code: 'ERR_CACHE_MISS',
+    method: 'GET',
+    origin: 'https://router.internal:8443',
+    resource: 'document',
+    route: 'direct',
+  });
+  assert.equal(
+    browserNetworkFailure('net::ERR_CERT_DATE_INVALID', 'GET', url, 'subresource', 'vpn')?.code,
+    'ERR_CERT_DATE_INVALID',
+  );
 });
 
 test('revoking a saved certificate exception closes its live tabs and rejects stale opens', async () => {

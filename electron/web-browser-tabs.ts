@@ -1,4 +1,5 @@
 import type { ClientRequest, WebContents } from 'electron';
+import type { BrowserCertificateWarning } from './web-browser-certificate.js';
 
 type BrowserRequestResource = 'document' | 'subresource' | 'favicon';
 
@@ -36,7 +37,8 @@ export function browserNetworkFailure(
   // Native errors can contain arbitrary messages. Only accept Chromium's symbolic code.
   const code = /^net::(ERR_[A-Z0-9_]{1,60})$/.exec(error)?.[1];
   // Redirects, tab closure and superseded favicon fetches use ERR_ABORTED normally.
-  if (!code || code === 'ERR_ABORTED') return;
+  if (!code || code === 'ERR_ABORTED' || (code === 'ERR_CACHE_MISS' && resource === 'subresource'))
+    return;
   const metadata = browserRequestMetadata(method, address, resource);
   if (metadata) return { code, ...metadata, route };
 }
@@ -346,6 +348,8 @@ export type WebBrowserTabState = {
   canGoBack: boolean;
   canGoForward: boolean;
   error?: string;
+  certificateWarning?: BrowserCertificateWarning;
+  certificateException?: boolean;
   favicon?: string;
 };
 
@@ -371,8 +375,11 @@ export type WebBrowserCommand = {
     | 'close-tab'
     | 'select-tab'
     | 'reconnect-vpn'
+    | 'certificate-back'
+    | 'certificate-continue'
     | 'navigate';
   tabId?: string;
+  warningId?: string;
   url?: string;
 };
 
@@ -437,6 +444,11 @@ export class WebBrowserTabs<T> {
     if (!isWebBrowserFavicon(entry.state.favicon)) entry.state.favicon = undefined;
   }
 
+  replaceSurface(id: string, surface: T): void {
+    const entry = this.entries.get(id);
+    if (entry) entry.surface = surface;
+  }
+
   remove(id: string): T | undefined {
     if (this.size <= 1) return undefined;
     const entry = this.entries.get(id);
@@ -471,6 +483,14 @@ export function isWebBrowserCommand(value: unknown): value is WebBrowserCommand 
   }
   if (request.operation === 'select-tab' || request.operation === 'close-tab') {
     return typeof request.tabId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(request.tabId);
+  }
+  if (request.operation === 'certificate-back' || request.operation === 'certificate-continue') {
+    return (
+      typeof request.tabId === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(request.tabId) &&
+      typeof request.warningId === 'string' &&
+      /^[a-f0-9-]{36}$/.test(request.warningId)
+    );
   }
   if (request.operation === 'navigate') {
     return (
