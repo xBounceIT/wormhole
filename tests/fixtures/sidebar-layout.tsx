@@ -28,7 +28,7 @@ import '../../src/index.css';
 declare global {
   interface Window {
     sidebarAssert: typeof import('node:assert/strict');
-    sidebarInput: (event: Record<string, unknown>) => Promise<void>;
+    sidebarInput: (event: Record<string, unknown> | Record<string, unknown>[]) => Promise<void>;
     sidebarReducedMotion: (reduce: boolean) => Promise<void>;
     sidebarViewport: (width?: number) => Promise<void>;
     sidebarObserve: (stage: string) => Promise<void>;
@@ -1640,6 +1640,33 @@ async function runAppIntegrationTests(handleOnly = false) {
           'Escape must restore row focus and release shared surface occlusion',
         );
       }
+
+      await openMenu(rowNamed('Nested folder'));
+      await waitFor(
+        () => Boolean(menu()),
+        'The folder menu did not open before the keyboard sequence',
+      );
+
+      await React.act(async () => {
+        // The first Tab moves to the folder checkbox and the second to the connection row.
+        const inputs = ['Escape', 'Tab', 'Tab', 'F10'].flatMap((keyCode) =>
+          ['keyDown', 'keyUp'].map((type) => ({
+            type,
+            keyCode,
+            modifiers: keyCode === 'F10' ? ['shift'] : [],
+          })),
+        );
+        await window.sidebarInput(inputs);
+      });
+      await waitFor(
+        () => Boolean(menu()?.textContent?.includes('Duplicate connection')),
+        'A rapid Escape, Tab, and Shift+F10 must open the next row menu',
+      );
+      await keypress('Escape');
+      await waitFor(
+        () => !menu() && document.activeElement === rowNamed('SSH demo'),
+        'The second menu must restore focus to its own row',
+      );
     } finally {
       window.wormhole = undefined;
     }

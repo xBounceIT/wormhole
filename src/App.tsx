@@ -34,6 +34,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { Tabs as TabsPrimitive } from 'radix-ui';
 import './index.css';
 import { authenticationIdleSeconds } from './auth-idle';
@@ -1280,6 +1281,7 @@ function TreeContextMenu({
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebar, setSidebar] = useState<Element | null>(null);
   const restoreFocus = useRef(true);
+  const focusBeforeOpen = useRef<HTMLElement | null>(null);
 
   if (disabled && menuOpen) setMenuOpen(false);
 
@@ -1299,8 +1301,10 @@ function TreeContextMenu({
   }, [disabled, menuOpen]);
 
   function changeMenuOpen(open: boolean) {
-    if (open) {
+    if (open && !menuOpen) {
       restoreFocus.current = true;
+      focusBeforeOpen.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setSidebar(triggerRef.current?.closest('[data-sidebar-surface]') ?? null);
       void window.wormhole?.hideTreeTooltip();
     }
@@ -1317,12 +1321,20 @@ function TreeContextMenu({
         {children}
       </ContextMenuTrigger>
       <ContextMenuContent
-        className="w-52"
+        className="w-52 data-closed:animate-none!"
         collisionBoundary={sidebar}
         side={sidebar ? 'bottom' : 'right'}
         sticky={sidebar ? 'always' : undefined}
         onCloseAutoFocus={(event) => {
-          if (disabled || !restoreFocus.current) event.preventDefault();
+          if (disabled || !restoreFocus.current || document.activeElement !== document.body) {
+            event.preventDefault();
+          }
+        }}
+        onEscapeKeyDown={(event) => {
+          event.preventDefault();
+          // Return focus before the next key press can reach the closing menu.
+          flushSync(() => setMenuOpen(false));
+          focusBeforeOpen.current?.focus({ preventScroll: true });
         }}
         onContextMenu={(event) => event.preventDefault()}
       >
