@@ -31,10 +31,10 @@ import {
   type DragEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { Tabs as TabsPrimitive } from 'radix-ui';
 import './index.css';
 import { authenticationIdleSeconds } from './auth-idle';
@@ -1270,93 +1270,89 @@ function TreeContextMenu({
   kind,
   children,
   actions,
+  disabled,
 }: {
   kind: TreeContextMenuKind;
   children: ReactNode;
   actions: Partial<Record<TreeContextMenuAction, () => void>>;
+  disabled: boolean;
 }) {
-  const isFolder = kind === 'folder';
-  const showNativeMenu = isFolder ? undefined : window.wormhole?.showTreeContextMenu;
   const triggerRef = useRef<HTMLDivElement>(null);
-  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [sidebar, setSidebar] = useState<Element | null>(null);
   const restoreFocus = useRef(true);
+  const focusBeforeOpen = useRef<HTMLElement | null>(null);
+
+  if (disabled && menuOpen) setMenuOpen(false);
 
   useEffect(() => {
-    if (!folderMenuOpen) return;
-    // A native Browser click can take focus without a DOM blur in this window.
+    if (!menuOpen || disabled) return;
+    // An embedded Browser click can take focus without a DOM blur in this window.
     const close = () => {
       restoreFocus.current = false;
-      setFolderMenuOpen(false);
+      setMenuOpen(false);
     };
-    const unsubscribe = window.wormhole?.onDismissFolderMenu(close);
+    const unsubscribe = window.wormhole?.onDismissTreeMenu(close);
     window.addEventListener('blur', close);
     return () => {
       unsubscribe?.();
       window.removeEventListener('blur', close);
     };
-  }, [folderMenuOpen]);
-  function openNativeMenu(event: ReactMouseEvent) {
-    if (!showNativeMenu || event.defaultPrevented) return;
-    event.preventDefault();
-    const trigger = event.currentTarget;
-    void showNativeMenu({ kind, x: event.clientX, y: event.clientY })
-      .then((action) => {
-        if (action && trigger.isConnected) actions[action]?.();
-      })
-      .catch(() => undefined);
+  }, [disabled, menuOpen]);
+
+  function changeMenuOpen(open: boolean) {
+    if (open && !menuOpen) {
+      restoreFocus.current = true;
+      focusBeforeOpen.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setSidebar(triggerRef.current?.closest('[data-sidebar-surface]') ?? null);
+      void window.wormhole?.hideTreeTooltip();
+    }
+    setMenuOpen(open);
   }
+
   return (
     <ContextMenu
-      open={isFolder ? folderMenuOpen : undefined}
-      onOpenChange={
-        isFolder
-          ? (open) => {
-              if (open) {
-                restoreFocus.current = true;
-                setSidebar(triggerRef.current?.closest('[data-sidebar-surface]') ?? null);
-              }
-              setFolderMenuOpen(open);
-            }
-          : undefined
-      }
+      open={menuOpen && !disabled}
+      onOpenChange={changeMenuOpen}
       occludesNativeSurface={!sidebar}
     >
-      <ContextMenuTrigger
-        asChild
-        disabled={Boolean(showNativeMenu)}
-        onContextMenu={openNativeMenu}
-        ref={triggerRef}
-      >
+      <ContextMenuTrigger asChild disabled={disabled} ref={triggerRef}>
         {children}
       </ContextMenuTrigger>
-      {showNativeMenu ? null : (
-        <ContextMenuContent
-          className="w-52"
-          collisionBoundary={sidebar}
-          side={sidebar ? 'bottom' : 'right'}
-          sticky={sidebar ? 'always' : undefined}
-          onCloseAutoFocus={(event) => {
-            if (!restoreFocus.current) event.preventDefault();
-          }}
-          onContextMenu={isFolder ? (event) => event.preventDefault() : undefined}
-        >
-          {treeContextMenuItems(kind).map((item, index) => {
-            if (!item) return <ContextMenuSeparator key={index} />;
-            const Icon = treeContextMenuIcons[item.action];
-            return (
-              <ContextMenuItem
-                key={item.action}
-                onSelect={actions[item.action]}
-                variant={item.action === 'delete' ? 'destructive' : 'default'}
-              >
-                <Icon />
-                {item.label}
-              </ContextMenuItem>
-            );
-          })}
-        </ContextMenuContent>
-      )}
+      <ContextMenuContent
+        className="w-52 data-closed:animate-none!"
+        collisionBoundary={sidebar}
+        side={sidebar ? 'bottom' : 'right'}
+        sticky={sidebar ? 'always' : undefined}
+        onCloseAutoFocus={(event) => {
+          if (disabled || !restoreFocus.current || document.activeElement !== document.body) {
+            event.preventDefault();
+          }
+        }}
+        onEscapeKeyDown={(event) => {
+          event.preventDefault();
+          // Return focus before the next key press can reach the closing menu.
+          flushSync(() => setMenuOpen(false));
+          focusBeforeOpen.current?.focus({ preventScroll: true });
+        }}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        {treeContextMenuItems(kind).map((item, index) => {
+          if (!item) return <ContextMenuSeparator key={index} />;
+          const Icon = treeContextMenuIcons[item.action];
+          return (
+            <ContextMenuItem
+              key={item.action}
+              onSelect={actions[item.action]}
+              variant={item.action === 'delete' ? 'destructive' : 'default'}
+            >
+              <Icon />
+              {item.label}
+            </ContextMenuItem>
+          );
+        })}
+      </ContextMenuContent>
     </ContextMenu>
   );
 }
@@ -6812,7 +6808,9 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       const row = (
         <Button
           aria-current={isSelected ? 'true' : undefined}
-          aria-keyshortcuts={isFolder ? 'F2 Delete Shift+F10 ContextMenu' : 'F2 Delete Enter'}
+          aria-keyshortcuts={
+            isFolder ? 'F2 Delete Shift+F10 ContextMenu' : 'F2 Delete Enter Shift+F10 ContextMenu'
+          }
           className={[
             'relative z-10 h-8 w-full justify-start gap-1.5 rounded-none px-2 text-left !text-xs font-medium text-sidebar-foreground/80 transition-[background-color,box-shadow,opacity] duration-150 focus-visible:ring-inset dark:text-sidebar-foreground',
             showsMoveCursor ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
@@ -6900,6 +6898,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               edit: () => openEditNode(node),
               delete: () => openDeleteNode(node),
             }}
+            disabled={authGate !== 'unlocked'}
             key={node.id}
             kind={node.browserBookmark ? 'bookmark' : 'connection'}
           >
@@ -6948,6 +6947,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               edit: () => openEditNode(node),
               delete: () => openDeleteNode(node),
             }}
+            disabled={authGate !== 'unlocked'}
             kind="folder"
           >
             <div
@@ -7522,12 +7522,19 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                       'new-folder': () => openNewFolder(null),
                       'new-connection': () => openNewConnection(null),
                     }}
+                    disabled={authGate !== 'unlocked'}
                     kind="background"
                   >
                     <div
                       className="flex min-h-0 flex-1 flex-col"
+                      aria-keyshortcuts={
+                        visibleTree.length === 0 ? 'Shift+F10 ContextMenu' : undefined
+                      }
+                      aria-label="Connections"
                       data-connection-tree=""
                       data-connection-tree-shortcut-scope=""
+                      role="group"
+                      tabIndex={visibleTree.length === 0 ? 0 : undefined}
                     >
                       {/* Keep Radix's intrinsic-width content from stretching rows past the viewport. */}
                       <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:block!">
