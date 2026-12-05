@@ -1847,6 +1847,7 @@ function parseWorkspaceNodeWriteRequest(
   const kind = value.kind;
   const protocol = value.protocol;
   const host = typeof value.host === 'string' ? value.host.trim() : '';
+  const maxAddressLength = protocol === 'http' || protocol === 'https' ? 8192 : webMaxAddressLength;
   const port = value.port;
   const username = typeof value.username === 'string' ? value.username.trim() : '';
   const inlinePasswordAction = value.inlinePasswordAction;
@@ -1876,7 +1877,7 @@ function parseWorkspaceNodeWriteRequest(
     !validProtocol ||
     (kind === 'connection' && (protocol === '' || host.length === 0)) ||
     (kind === 'folder' && (protocol !== '' || host !== '')) ||
-    host.length > webMaxAddressLength ||
+    host.length > maxAddressLength ||
     username.length > credentialMaxUsernameLength ||
     typeof port !== 'number' ||
     !Number.isSafeInteger(port) ||
@@ -5744,10 +5745,10 @@ class WebSurfaceManager {
         )
         .map((record) => [record.nodeId, record]),
     );
-    return lookups.map(({ id, url, tunnelConfigId }) => {
+    return lookups.map(({ id, url, tunnelConfigId, connectionId }) => {
       const key = bookmarkIconKey(url);
       if (!key) return null;
-      const record = routes.get(id);
+      const record = routes.get(connectionId ?? id);
       const lease = record?.tunnelLeaseId;
       if (
         tunnelConfigId &&
@@ -11473,12 +11474,18 @@ function registerIpcHandlers(
       if (
         !isRecord(item) ||
         !isSshSessionId(item.id) ||
+        (item.connectionId !== undefined && !isSshSessionId(item.connectionId)) ||
         typeof item.url !== 'string' ||
         item.url.length > webMaxUrlLength ||
         (item.tunnelConfigId !== undefined && !isTunnelID(item.tunnelConfigId))
       )
         throw new Error('Browser bookmark icon request is invalid.');
-      return { id: item.id, url: item.url, tunnelConfigId: item.tunnelConfigId };
+      return {
+        id: item.id,
+        url: item.url,
+        tunnelConfigId: item.tunnelConfigId,
+        connectionId: item.connectionId,
+      };
     });
     return runAuthorizedOperation(() => webSurfaces.readBookmarkIcons(owner, lookups));
   });
@@ -11503,6 +11510,8 @@ function registerIpcHandlers(
       value.url.length > webMaxUrlLength ||
       (value.id !== undefined && !isSshSessionId(value.id)) ||
       (value.parentId !== undefined && !isSshSessionId(value.parentId)) ||
+      (value.ownerId !== undefined && !isSshSessionId(value.ownerId)) ||
+      (value.remove !== undefined && typeof value.remove !== 'boolean') ||
       (value.tunnelConfigId !== undefined && !isTunnelID(value.tunnelConfigId))
     ) {
       throw new Error('Browser bookmark is invalid.');
@@ -11516,6 +11525,8 @@ function registerIpcHandlers(
       name: value.name,
       url: url?.href ?? '',
       parentId: value.parentId,
+      ownerId: value.ownerId,
+      remove: value.remove,
       tunnelConfigId: value.tunnelConfigId,
     };
     return serializeAuthOperation(async () => {

@@ -187,6 +187,7 @@ interface WormholeWorkspaceNode {
   httpIgnoreCertErrors?: boolean;
   httpPath?: string;
   browserBookmark?: { url?: string; tunnelConfigId?: string; unavailable?: boolean };
+  browserBookmarks?: { id: string; name: string; url: string }[];
   serialBaudRate?: number;
   serialDataBits?: number;
   serialStopBits?: number;

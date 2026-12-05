@@ -16,6 +16,7 @@ const (
 	workspaceNodeConnection           = int64(1)
 	workspaceNotesMaxLength           = 16384
 	workspaceNodeWriteMaxRequestBytes = 256 * 1024
+	workspaceConnectionHostMaxRunes   = 4096
 )
 
 type workspaceNodeWriteRequest struct {
@@ -149,6 +150,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 	if err != nil {
 		return "", fmt.Errorf("could not create workspace node: %w", err)
 	}
+	if node.protocol.Int64 == 4 && request.HTTPIgnoreCertErrors != nil && *request.HTTPIgnoreCertErrors {
+		if err := scopeNewBrowserTrust(tx, node.id); err != nil {
+			return "", fmt.Errorf("could not scope the HTTP certificate setting: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return "", fmt.Errorf("could not create workspace node: %w", err)
 	}
@@ -193,6 +199,14 @@ func updateWorkspaceNode(databasePath string, request workspaceNodeWriteRequest)
 		return err
 	}
 	defer secretChange.rollback()
+	newBrowserTrust := false
+	if node.protocol.Int64 == 4 && request.HTTPIgnoreCertErrors != nil && *request.HTTPIgnoreCertErrors {
+		var previous sql.NullInt64
+		if err := tx.QueryRow("SELECT HttpIgnoreCertErrors FROM Nodes WHERE lower(Id) = ?;", node.id).Scan(&previous); err != nil {
+			return err
+		}
+		newBrowserTrust = previous.Int64 == 0
+	}
 	var result sql.Result
 	if node.kind == workspaceNodeFolder {
 		// Electron's folder editor exposes only identity, credential, SSH auto-sudo, and tunnel
@@ -265,6 +279,11 @@ WHERE lower(Id) = ? AND Kind = ?;`,
 	}
 	if affected == 0 {
 		return errors.New("workspace node was not found")
+	}
+	if newBrowserTrust {
+		if err := scopeNewBrowserTrust(tx, node.id); err != nil {
+			return fmt.Errorf("could not scope the HTTP certificate setting: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("could not update workspace node: %w", err)
@@ -351,7 +370,10 @@ func normalizeWorkspaceNodeWrite(
 		}
 		node.protocol = sql.NullInt64{Int64: protocol, Valid: true}
 		host := strings.TrimSpace(request.Host)
-		if host == "" || utf8.RuneCountInString(host) > 4096 || strings.ContainsAny(host, "\r\n\x00") {
+		isWebConnection := protocol == 3 || protocol == 4
+		if host == "" || strings.ContainsAny(host, "\r\n\x00") ||
+			(isWebConnection && len(host) > maxBrowserBookmarkURLBytes) ||
+			(!isWebConnection && utf8.RuneCountInString(host) > workspaceConnectionHostMaxRunes) {
 			return normalizedWorkspaceNode{}, errors.New("workspace connection host is invalid")
 		}
 		if request.Port < 0 || request.Port > 65535 {
@@ -372,6 +394,9 @@ func normalizeWorkspaceNodeWrite(
 			parsedHost, parsedPort, parsedPath, err := parseWebAddressTarget(host)
 			if err != nil {
 				return normalizedWorkspaceNode{}, err
+			}
+			if utf8.RuneCountInString(parsedHost) > workspaceConnectionHostMaxRunes {
+				return normalizedWorkspaceNode{}, errors.New("workspace connection host is invalid")
 			}
 			if request.httpPath != "" {
 				parsedPath = request.httpPath

@@ -1566,9 +1566,9 @@ async function runAppIntegrationTests(handleOnly = false) {
                 protocol: 'ssh',
               },
               {
-                id: 'menu-bookmark',
+                id: 'menu-browser',
                 kind: 'connection',
-                name: 'Bookmark demo',
+                name: 'Browser demo',
                 protocol: 'https',
                 browserBookmark: { url: 'https://example.invalid/' },
               },
@@ -1602,14 +1602,18 @@ async function runAppIntegrationTests(handleOnly = false) {
       const rowNamed = (name: string) => rows.find((row) => row.textContent?.trim() === name)!;
       const folderActions = ['New subfolder', 'New connection here', 'Edit', 'Delete'];
       const backgroundActions = ['New folder', 'New connection'];
+      const connectionActions = [
+        ...backgroundActions,
+        'Show credentials',
+        'Duplicate connection',
+        'Edit',
+        'Delete',
+      ];
       const cases: [HTMLElement, string[]][] = [
         [rowNamed('Root folder'), folderActions],
         [rowNamed('Nested folder'), folderActions],
-        [
-          rowNamed('SSH demo'),
-          [...backgroundActions, 'Show credentials', 'Duplicate connection', 'Edit', 'Delete'],
-        ],
-        [rowNamed('Bookmark demo'), [...backgroundActions, 'Edit bookmark', 'Remove bookmark']],
+        [rowNamed('SSH demo'), connectionActions],
+        [rowNamed('Browser demo'), connectionActions],
         [query('[data-connection-tree]'), backgroundActions],
       ];
       for (const [target, actions] of cases) {

@@ -78,6 +78,10 @@ BEGIN SELECT RAISE(ABORT, 'fixture migration interruption'); END;`)
 		children[3].BrowserBookmark != nil || children[3].Protocol != "ssh" || children[3].Port != 2222 {
 		t.Fatal("invalid bookmark or non-browser entry handled incorrectly")
 	}
+	var protocol sql.NullInt64
+	if err := database.QueryRow("SELECT Protocol FROM Nodes WHERE Id = 'legacy'").Scan(&protocol); err != nil || protocol.Valid {
+		t.Fatalf("direct upgrade changed inherited protocol: %v, %v", protocol, err)
+	}
 	var notes, reference, updated string
 	if err := database.QueryRow("SELECT Notes, CredentialId, UpdatedAt FROM Nodes WHERE Id = 'legacy'").Scan(&notes, &reference, &updated); err != nil ||
 		notes != "legacy notes" || reference != "reference" || updated != "updated" {
@@ -186,8 +190,138 @@ func TestSaveBrowserBookmarkAcceptsLongPathOnCreateAndEdit(t *testing.T) {
 	if _, changed, err := saveBrowserBookmark(databasePath, browserBookmarkRequest{ID: id, Name: "Demo", URL: edited}); err != nil || changed {
 		t.Fatalf("edit bookmark with a 4096-byte path: changed origin %v, error %v", changed, err)
 	}
+	request := workspaceNodeWriteRequest{ID: id, Name: "Renamed", Kind: "connection", Protocol: "https", Host: edited}
+	if err := updateWorkspaceNode(databasePath, request); err != nil {
+		t.Fatalf("rename the initial bookmark through the connection editor: %v", err)
+	}
+	for _, invalid := range []string{edited + "z", "https://" + strings.Repeat("x", 4097) + "/"} {
+		request.Host = invalid
+		if err := updateWorkspaceNode(databasePath, request); err == nil {
+			t.Fatal("accepted an oversized path or host")
+		}
+	}
 	target, err := resolveWebTarget(databasePath, webTargetRequest{NodeID: id})
 	if err != nil || target.URL != edited {
 		t.Fatalf("resolve edited bookmark: correct URL %v, error %v", target.URL == edited, err)
+	}
+}
+
+func TestConnectionBrowserBookmarksStayWithOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workspace.db")
+	if err := ensureElectronWorkspaceSchema(path); err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) string {
+		t.Helper()
+		id, err := createWorkspaceNode(path, workspaceNodeWriteRequest{
+			Name: name, Kind: "connection", Protocol: "https", Host: "example.test/home",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first, second := create("First"), create("Second")
+	save := func(request browserBookmarkRequest) string {
+		t.Helper()
+		id, changed, err := saveBrowserBookmark(path, request)
+		if err != nil || changed {
+			t.Fatalf("save returned %q, %t, %v", id, changed, err)
+		}
+		return id
+	}
+	id := save(browserBookmarkRequest{OwnerID: first, Name: "Local",
+		URL: "https://example.test/page?discard=1#fragment"})
+	for _, request := range []browserBookmarkRequest{
+		{OwnerID: second, ID: id, Name: "Other browser"},
+		{OwnerID: second, ID: id, Remove: true},
+		{OwnerID: first, Name: "Own route", URL: "https://example.test/", TunnelConfigID: "invalid"},
+		{OwnerID: first, ID: first, Remove: true},
+	} {
+		if _, _, err := saveBrowserBookmark(path, request); err == nil {
+			t.Fatalf("accepted invalid bookmark operation %+v", request)
+		}
+	}
+	save(browserBookmarkRequest{OwnerID: first, ID: id, Name: "Renamed"})
+	if err := ensureElectronWorkspaceSchema(path); err != nil {
+		t.Fatal(err)
+	}
+	read := func() []*treeNode {
+		t.Helper()
+		workspace, err := loadWorkspace(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(workspace.Tree) != 2 {
+			t.Fatalf("bookmark writes created a workspace entry: %+v", workspace.Tree)
+		}
+		return workspace.Tree
+	}
+	tree := read()
+	if tree[0].ID != first || tree[1].ID != second ||
+		tree[0].BrowserBookmark.URL != "https://example.test:443/home" ||
+		len(tree[0].BrowserBookmarks) != 1 || len(tree[1].BrowserBookmarks) != 0 ||
+		tree[0].BrowserBookmarks[0] != (savedBrowserBookmark{ID: id, Name: "Renamed", URL: "https://example.test:443/page"}) {
+		t.Fatalf("unexpected Browser connection data: %+v, %+v", tree[0], tree[1])
+	}
+	save(browserBookmarkRequest{OwnerID: first, ID: id, Remove: true})
+	if tree := read(); len(tree[0].BrowserBookmarks) != 0 || tree[0].BrowserBookmark.URL != "https://example.test:443/home" {
+		t.Fatalf("removal affected the connection: %+v", tree[0])
+	}
+}
+
+func TestBrowserConnectionEnablingTrustScopesItToCurrentOrigin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workspace.db")
+	if err := ensureElectronWorkspaceSchema(path); err != nil {
+		t.Fatal(err)
+	}
+	checked := true
+	request := workspaceNodeWriteRequest{
+		Name: "Browser", Kind: "connection", Protocol: "https", Host: "old.example.test",
+		HTTPIgnoreCertErrors: &checked,
+	}
+	id, err := createWorkspaceNode(path, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ID = id
+	update := func() {
+		t.Helper()
+		if err := updateWorkspaceNode(path, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolvesTrust := func() bool {
+		t.Helper()
+		target, err := resolveWebTarget(path, webTargetRequest{NodeID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target.IgnoreCertErrors
+	}
+	if !resolvesTrust() {
+		t.Fatal("creating a Browser connection did not enable trust for its original origin")
+	}
+	request.Host = "old.example.test/console"
+	update()
+	if !resolvesTrust() {
+		t.Fatal("editing only the path removed trust for the same origin")
+	}
+	request.Host = "current.example.test"
+	update()
+	if resolvesTrust() {
+		t.Fatal("editing the address with the checkbox unchanged transferred trust from creation")
+	}
+	checked = false
+	update()
+	checked = true
+	update()
+	if !resolvesTrust() {
+		t.Fatal("explicitly enabling trust did not scope it to the current origin")
+	}
+	request.Host = "another.example.test"
+	update()
+	if resolvesTrust() {
+		t.Fatal("editing the address with the checkbox unchanged transferred the new trust")
 	}
 }

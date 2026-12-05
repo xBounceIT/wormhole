@@ -194,7 +194,6 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
-  Bookmark,
   Info,
   KeyRound,
   ListFilter,
@@ -555,6 +554,7 @@ type TreeNode = {
   httpIgnoreCertErrors?: boolean;
   httpPath?: string;
   browserBookmark?: WormholeWorkspaceNode['browserBookmark'];
+  browserBookmarks?: WormholeWorkspaceNode['browserBookmarks'];
   sshAutoSudo?: boolean | null;
   tunnelEnabled?: boolean | null;
   tunnelConfigId?: string;
@@ -763,7 +763,6 @@ type Session = {
   rdpSystemClientSupported?: boolean;
   vncConnectionGeneration?: number;
   webTargetNodeId?: string;
-  webBlank?: true;
   webIgnoreCertErrors?: boolean;
   webUrl?: string;
   webCanGoBack?: boolean;
@@ -2105,11 +2104,10 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const copiedCredentialTimer = useRef<number | undefined>(undefined);
   const [pendingDeleteNodes, setPendingDeleteNodes] = useState<TreeNode[]>([]);
   const [bookmarksView, setBookmarksView] = useState<BrowserBookmarksView | null>(null);
-  const bookmarkCollection = useMemo(() => collectBrowserBookmarks(tree), [tree]);
+  const bookmarkCollection = useMemo(() => collectBrowserBookmarks(tree, true), [tree]);
+  const bookmarkSession = useRef('');
   const browserBookmarks = useBrowserBookmarkIcons(bookmarkCollection, authGate === 'unlocked');
   const bookmarkTrigger = useRef<HTMLButtonElement | null>(null);
-  const pendingBookmarkRemoval = useRef<string | null>(null);
-  const bookmarkRemovalTrigger = useRef<HTMLButtonElement | null>(null);
   const [deleteNodeBusy, setDeleteNodeBusy] = useState(false);
   const [deleteNodeError, setDeleteNodeError] = useState('');
   const [newConnectionForm, setNewConnectionForm] = useState({
@@ -3188,7 +3186,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     setCopiedCredentialField(null);
     setPendingDeleteNodes([]);
     setBookmarksView(null);
-    pendingBookmarkRemoval.current = null;
     setDeleteNodeError('');
     setSessions((current) => {
       if (!current.some((session) => session.sftp)) return current;
@@ -3746,23 +3743,21 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       return;
     }
 
-    const request = session.webBlank
-      ? { sessionId: session.id, attempt: generation, blank: session.webBlank }
-      : session.webTargetNodeId
-        ? {
-            sessionId: session.id,
-            attempt: generation,
-            nodeId: session.webTargetNodeId,
-          }
-        : {
-            sessionId: session.id,
-            attempt: generation,
-            address: session.host,
-            port: session.port,
-            protocol: session.protocol as 'http' | 'https',
-            ignoreCertErrors: session.webIgnoreCertErrors === true,
-            tunnelConfigId: session.tunnelConfigId,
-          };
+    const request = session.webTargetNodeId
+      ? {
+          sessionId: session.id,
+          attempt: generation,
+          nodeId: session.webTargetNodeId,
+        }
+      : {
+          sessionId: session.id,
+          attempt: generation,
+          address: session.host,
+          port: session.port,
+          protocol: session.protocol as 'http' | 'https',
+          ignoreCertErrors: session.webIgnoreCertErrors === true,
+          tunnelConfigId: session.tunnelConfigId,
+        };
 
     void api
       .openWebSession(request)
@@ -4233,7 +4228,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   function openConnection(node: TreeNode) {
     if (node.kind !== 'connection' || !node.protocol) return;
     if (node.browserBookmark?.unavailable) {
-      editBrowserBookmark(node.id);
+      openEditConnection(node);
       return;
     }
 
@@ -4258,15 +4253,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     if (existing) {
       setSelectedSessionId(existing.id);
       setActivePage('sessions');
-      if (node.browserBookmark) {
-        restartWebSession({
-          ...existing,
-          title: node.name,
-          protocol: node.protocol,
-          host: node.host ?? '',
-          port: node.port,
-        });
-      }
       if (existing.protocol === 'rdp' && existing.rdpStatus !== 'connected') {
         requestRdpCredentials(existing.id);
       }
@@ -6071,54 +6057,79 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   function openEditNode(node: TreeNode) {
     if (node.kind === 'folder') {
       openEditFolder(node);
-    } else if (node.browserBookmark) {
-      editBrowserBookmark(node.id);
     } else {
       openEditConnection(node);
     }
   }
 
-  function launchBrowser() {
-    const session: Session = {
-      id: `session-browser-${newSessionToken()}`,
-      title: 'Browser',
-      protocol: 'https',
-      host: '',
-      status: 'connecting',
-      webBlank: true,
-    };
-    sessionResourceReleaseGate.current.reset(session.id);
-    sessionsRef.current = [...sessionsRef.current, session];
-    setSessions((current) => [...current, session]);
-    setSelectedSessionId(session.id);
-    setActivePage('sessions');
-    startWebSession(session);
+  function browserBookmarksFor(sessionId: string) {
+    const ownerId = sessionsRef.current.find(
+      (session) => session.id === sessionId,
+    )?.webTargetNodeId;
+    if (ownerId) return browserBookmarks.entries.filter((entry) => entry.ownerId === ownerId);
   }
 
+  const currentBookmarkEntries = browserBookmarksFor(bookmarkSession.current) ?? [];
+  const currentBookmarkCollection = {
+    entries: currentBookmarkEntries,
+    folders: currentBookmarkEntries.length ? [] : browserBookmarks.folders,
+  };
+
   function editBrowserBookmark(id: string) {
-    const node = findTreeNode(treeRef.current, id);
-    if (!node?.browserBookmark) return;
+    const entry = currentBookmarkEntries.find((bookmark) => bookmark.id === id);
+    if (!entry) return;
+    if (entry.initial) {
+      const node = findTreeNode(treeRef.current, entry.id);
+      if (node) {
+        setBookmarksView(null);
+        openEditConnection(node);
+      }
+      return;
+    }
     setBookmarksView({
       kind: 'editor',
-      draft: { id, name: node.name, url: node.browserBookmark.url ?? '' },
+      draft: { id, name: entry.name, url: entry.bookmark.url ?? '', ownerId: entry.ownerId },
     });
   }
 
   function openBrowserBookmark(id: string) {
-    const node = findTreeNode(treeRef.current, id);
-    if (!node?.browserBookmark || node.browserBookmark.unavailable) return;
-    setBookmarksView(null);
-    openConnection(node);
+    const entry = currentBookmarkEntries.find((bookmark) => bookmark.id === id);
+    const api = window.wormhole;
+    const url = entry?.bookmark.url;
+    if (!api || !url || entry.bookmark.unavailable) return;
+    const sessionId = bookmarkSession.current;
+    const view = bookmarksView;
+    void api.commandWebSession({ sessionId, operation: 'navigate', url }).then(
+      () => setBookmarksView((current) => (current === view ? null : current)),
+      (error: unknown) =>
+        setBookmarksView((current) =>
+          current === view
+            ? { kind: 'error', message: error instanceof Error ? error.message : String(error) }
+            : current,
+        ),
+    );
   }
 
   function addBrowserBookmark(sessionId: string, tabId: string, trigger: HTMLButtonElement) {
     const api = window.wormhole;
     if (!api) return;
     bookmarkTrigger.current = trigger;
+    bookmarkSession.current = sessionId;
+    const ownerId = sessionsRef.current.find(
+      (session) => session.id === sessionId,
+    )?.webTargetNodeId;
     const loading = { kind: 'loading' } as const;
     setBookmarksView(loading);
     void api.browserBookmarkDraft({ sessionId, tabId }).then(
-      (draft) => setBookmarksView((view) => (view === loading ? { kind: 'editor', draft } : view)),
+      (draft) =>
+        setBookmarksView((view) =>
+          view === loading
+            ? {
+                kind: 'editor',
+                draft: ownerId ? { name: draft.name, url: draft.url, ownerId } : draft,
+              }
+            : view,
+        ),
       (error: unknown) =>
         setBookmarksView((view) =>
           view === loading
@@ -6139,7 +6150,9 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     await api.saveBrowserBookmark(draft);
     try {
       await refreshWorkspace();
-      setBookmarksView((view) => (view === editingView ? { kind: 'list' } : view));
+      setBookmarksView((view) =>
+        view === editingView ? (draft.ownerId ? { kind: 'list' } : null) : view,
+      );
     } catch {
       setBookmarksView((view) =>
         view === editingView
@@ -6845,8 +6858,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               ) : (
                 <Folder size={15} />
               )
-            ) : node.browserBookmark ? (
-              <Bookmark size={15} />
             ) : (
               <ProtocolIcon protocol={protocol} />
             )}
@@ -6900,7 +6911,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
             }}
             disabled={authGate !== 'unlocked'}
             key={node.id}
-            kind={node.browserBookmark ? 'bookmark' : 'connection'}
+            kind="connection"
           >
             <div
               className="relative py-0.5"
@@ -7199,24 +7210,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         }}
         open={pendingDeleteNodes.length > 0}
       >
-        <DialogContent
-          className="border-border/70 bg-card text-card-foreground sm:max-w-md"
-          onCloseAutoFocus={(event) => {
-            const trigger = bookmarkRemovalTrigger.current;
-            bookmarkRemovalTrigger.current = null;
-            if (authGate === 'unlocked' && trigger?.getClientRects().length) {
-              event.preventDefault();
-              trigger.focus();
-            }
-          }}
-        >
+        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
               {pendingDeleteNodes.length > 1
                 ? `Delete ${pendingDeleteNodes.length} items`
-                : pendingDeleteNode?.browserBookmark
-                  ? 'Remove bookmark'
-                  : `Delete ${pendingDeleteNode?.kind === 'folder' ? 'folder' : 'connection'}`}
+                : `Delete ${pendingDeleteNode?.kind === 'folder' ? 'folder' : 'connection'}`}
             </DialogTitle>
             <DialogDescription>
               {pendingDeleteNodes.length > 1
@@ -7342,18 +7341,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         </DialogContent>
       </Dialog>
       <BrowserBookmarks
-        collection={browserBookmarks}
+        collection={currentBookmarkCollection}
         onClose={() => setBookmarksView(null)}
         onCloseAutoFocus={(event) => {
           const trigger = bookmarkTrigger.current;
-          const id = pendingBookmarkRemoval.current;
           bookmarkTrigger.current = null;
-          pendingBookmarkRemoval.current = null;
-          if (authGate !== 'unlocked') return;
-          if (id && openDeleteNodes([id])) {
-            event.preventDefault();
-            bookmarkRemovalTrigger.current = trigger;
-          } else if (trigger?.getClientRects().length) {
+          if (authGate === 'unlocked' && trigger?.getClientRects().length) {
             event.preventDefault();
             trigger.focus();
           }
@@ -7361,8 +7354,13 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         onEdit={editBrowserBookmark}
         onOpen={openBrowserBookmark}
         onRemove={(id) => {
-          pendingBookmarkRemoval.current = id;
-          setBookmarksView(null);
+          const entry = currentBookmarkEntries.find((bookmark) => bookmark.id === id);
+          if (entry && !entry.initial) {
+            setBookmarksView({
+              kind: 'remove',
+              draft: { id, name: entry.name, url: '', ownerId: entry.ownerId },
+            });
+          }
         }}
         onSave={saveBookmark}
         tunnels={tunnels}
@@ -7421,16 +7419,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 <SidebarHeader className="gap-2.5 px-3 pt-1 pb-2">
                   <div className="flex items-center justify-between gap-1">
                     <h1 className="!text-xs font-semibold tracking-tight">Connections</h1>
-                    <Button
-                      className="ml-auto"
-                      onClick={launchBrowser}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      <Globe data-icon="inline-start" />
-                      Browser
-                    </Button>
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
@@ -7568,9 +7556,9 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               >
                 <BrowserActionsContext
                   value={{
-                    bookmarks: browserBookmarks.entries,
-                    openBookmark: openBrowserBookmark,
-                    openBookmarks: (trigger) => {
+                    bookmarks: browserBookmarksFor,
+                    openBookmarks: (sessionId, trigger) => {
+                      bookmarkSession.current = sessionId;
                       bookmarkTrigger.current = trigger;
                       setBookmarksView({ kind: 'list' });
                     },
@@ -8100,9 +8088,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                             <SelectItem value="sftp">SFTP</SelectItem>
                             <SelectItem value="smb">SMB</SelectItem>
                             <SelectItem value="rdp">RDP</SelectItem>
-                            {connectionEditorMode === 'quick' ? (
-                              <SelectItem value="browser">Browser</SelectItem>
-                            ) : null}
+                            <SelectItem value="browser">Browser</SelectItem>
                             <SelectItem value="vnc">VNC</SelectItem>
                             <SelectItem value="serial">Serial</SelectItem>
                           </SelectContent>
@@ -8115,7 +8101,9 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                             : newConnectionForm.protocol === 'smb'
                               ? 'Share address'
                               : connectionTypeForProtocol(newConnectionForm.protocol) === 'browser'
-                                ? 'Website URL'
+                                ? connectionEditorMode === 'saved'
+                                  ? 'Home page'
+                                  : 'Website URL'
                                 : 'Host or address'}
                         </Label>
                         <Input

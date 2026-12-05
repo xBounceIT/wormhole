@@ -23,9 +23,8 @@ import { Input } from './ui/input';
 import { Label } from './ui/label';
 
 export const BrowserActionsContext = createContext<{
-  bookmarks: BrowserBookmarkEntry[];
-  openBookmark: (id: string) => void;
-  openBookmarks: (trigger: HTMLButtonElement) => void;
+  bookmarks: (sessionId: string) => BrowserBookmarkEntry[] | undefined;
+  openBookmarks: (sessionId: string, trigger: HTMLButtonElement) => void;
   addBookmark: (sessionId: string, tabId: string, trigger: HTMLButtonElement) => void;
 } | null>(null);
 
@@ -33,9 +32,13 @@ export type BrowserBookmarksView =
   | { kind: 'list' }
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
-  | { kind: 'editor'; draft: BrowserBookmarkWrite };
+  | { kind: 'editor'; draft: BrowserBookmarkWrite }
+  | { kind: 'remove'; draft: BrowserBookmarkWrite };
 
-type BookmarkNode = Pick<WormholeWorkspaceNode, 'id' | 'name' | 'kind' | 'browserBookmark'> & {
+type BookmarkNode = Pick<
+  WormholeWorkspaceNode,
+  'id' | 'name' | 'kind' | 'browserBookmark' | 'browserBookmarks'
+> & {
   children?: BookmarkNode[];
 };
 
@@ -44,10 +47,12 @@ type BrowserBookmarkEntry = {
   name: string;
   folder: string;
   icon?: string;
+  ownerId?: string;
+  initial?: boolean;
   bookmark: NonNullable<BookmarkNode['browserBookmark']>;
 };
 
-export function collectBrowserBookmarks(tree: BookmarkNode[]) {
+export function collectBrowserBookmarks(tree: BookmarkNode[], scopeToConnections = false) {
   const entries: BrowserBookmarkEntry[] = [];
   const folders: { id: string; label: string }[] = [];
   function walk(nodes: BookmarkNode[], path: string) {
@@ -62,12 +67,27 @@ export function collectBrowserBookmarks(tree: BookmarkNode[]) {
           name: node.name,
           folder: path,
           bookmark: node.browserBookmark,
+          ownerId: node.id,
+          initial: scopeToConnections,
         });
+        for (const bookmark of node.browserBookmarks ?? []) {
+          entries.push({
+            id: bookmark.id,
+            name: bookmark.name,
+            folder: path,
+            ownerId: node.id,
+            bookmark: { url: bookmark.url, tunnelConfigId: node.browserBookmark.tunnelConfigId },
+          });
+        }
       }
     }
   }
   walk(tree, '');
   return { entries, folders };
+}
+
+function bookmarkIconLookupKey(id: string, ownerId?: string) {
+  return JSON.stringify([ownerId, id]);
 }
 
 export function useBrowserBookmarkIcons(
@@ -76,9 +96,16 @@ export function useBrowserBookmarkIcons(
 ) {
   const lookups = useMemo(
     () =>
-      collection.entries.flatMap(({ id, bookmark }) =>
+      collection.entries.flatMap(({ id, bookmark, ownerId }) =>
         bookmark.url && !bookmark.unavailable
-          ? [{ id, url: bookmark.url, tunnelConfigId: bookmark.tunnelConfigId }]
+          ? [
+              {
+                id,
+                url: bookmark.url,
+                tunnelConfigId: bookmark.tunnelConfigId,
+                connectionId: ownerId,
+              },
+            ]
           : [],
       ),
     [collection],
@@ -101,7 +128,8 @@ export function useBrowserBookmarkIcons(
           const result = await api.browserBookmarkIcons(batch);
           if (current !== revision) return;
           result.forEach((icon, index) => {
-            if (icon) icons.set(batch[index].id, icon);
+            if (icon)
+              icons.set(bookmarkIconLookupKey(batch[index].id, batch[index].connectionId), icon);
           });
         }
         setImages({ lookups, icons });
@@ -121,7 +149,10 @@ export function useBrowserBookmarkIcons(
     if (!authorized || images?.lookups !== lookups) return collection;
     return {
       folders: collection.folders,
-      entries: collection.entries.map((entry) => ({ ...entry, icon: images.icons.get(entry.id) })),
+      entries: collection.entries.map((entry) => ({
+        ...entry,
+        icon: images.icons.get(bookmarkIconLookupKey(entry.id, entry.ownerId)),
+      })),
     };
   }, [authorized, collection, images, lookups]);
 }
@@ -231,6 +262,7 @@ export function BrowserBookmarks({
 }) {
   const { entries, folders } = collection;
   const editor = view?.kind === 'editor' ? view.draft : undefined;
+  const removal = view?.kind === 'remove' ? view.draft : undefined;
   const editorTunnelId = editor?.id
     ? entries.find(({ id }) => id === editor.id)?.bookmark.tunnelConfigId
     : editor?.tunnelConfigId;
@@ -247,15 +279,25 @@ export function BrowserBookmarks({
       >
         <DialogHeader className={view?.kind === 'list' ? 'pt-1 pr-8' : undefined}>
           <DialogTitle>
-            {editor ? (editor.id ? 'Edit bookmark' : 'Bookmark this page') : 'Browser bookmarks'}
+            {removal
+              ? 'Remove bookmark'
+              : editor
+                ? editor.id
+                  ? 'Edit bookmark'
+                  : 'Bookmark this page'
+                : 'Browser bookmarks'}
           </DialogTitle>
-          <DialogDescription className={editor ? undefined : 'sr-only'}>
-            {editor
-              ? 'Bookmarks save the website and path. Query strings and fragments are omitted.'
-              : 'Search by name, address, or folder.'}
+          <DialogDescription className={editor || removal ? undefined : 'sr-only'}>
+            {removal
+              ? `Remove “${removal.name}” from this Browser connection?`
+              : editor
+                ? 'Bookmarks save the website and path. Query strings and fragments are omitted.'
+                : 'Search by name, address, or folder.'}
           </DialogDescription>
         </DialogHeader>
-        {editor ? (
+        {removal ? (
+          <RemoveBookmark draft={removal} onCancel={onClose} onSave={onSave} />
+        ) : editor ? (
           <BookmarkEditor
             draft={editor}
             folders={folders}
@@ -355,7 +397,7 @@ function BookmarkList({
           className="min-h-0 divide-y divide-border/60 overflow-y-auto overscroll-contain px-1"
           ref={listRef}
         >
-          {results.map(({ id, name, bookmark, folder, icon }) => {
+          {results.map(({ id, name, bookmark, folder, icon, initial }) => {
             const tunnel = tunnels.find((candidate) => candidate.id === bookmark.tunnelConfigId);
             const route = bookmark.tunnelConfigId
               ? tunnel
@@ -409,15 +451,17 @@ function BookmarkList({
                 >
                   <Pencil aria-hidden="true" />
                 </Button>
-                <Button
-                  aria-label={`Remove ${name}`}
-                  onClick={() => onRemove(id)}
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Trash2 aria-hidden="true" />
-                </Button>
+                {initial ? null : (
+                  <Button
+                    aria-label={`Remove ${name}`}
+                    onClick={() => onRemove(id)}
+                    size="icon-xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                )}
               </li>
             );
           })}
@@ -551,5 +595,46 @@ function BookmarkEditor({
         </Button>
       </DialogFooter>
     </form>
+  );
+}
+
+function RemoveBookmark({
+  draft,
+  onCancel,
+  onSave,
+}: {
+  draft: BrowserBookmarkWrite;
+  onCancel: () => void;
+  onSave: (draft: BrowserBookmarkWrite) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function remove() {
+    setBusy(true);
+    setError('');
+    try {
+      await onSave({ ...draft, url: '', remove: true });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not remove this bookmark.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+      <DialogFooter>
+        <Button disabled={busy} onClick={onCancel} type="button" variant="outline">
+          Cancel
+        </Button>
+        <Button disabled={busy} onClick={() => void remove()} type="button" variant="destructive">
+          Remove bookmark
+        </Button>
+      </DialogFooter>
+    </>
   );
 }

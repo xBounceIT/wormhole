@@ -90,6 +90,7 @@ function WebSurfaceContent({
   const previewIdRef = useRef<string | undefined>(undefined);
   const commandRequest = useRef(0);
   const browserActions = useContext(BrowserActionsContext);
+  const bookmarks = browserActions?.bookmarks(session.id);
   const browser = session.webBrowser;
   const vpnLabel = `${browser?.tunnel?.name ? `${browser.tunnel.name}'s ` : ''}${browser?.tunnel?.kind || 'VPN tunnel'}${session.status === 'connected' ? ' ACTIVE' : ''}`;
   const vpnReconnecting = browser?.vpnStatus === 'reconnecting';
@@ -575,12 +576,15 @@ function WebSurfaceContent({
               </ToolbarButton>
             ) : null}
           </header>
-          {browserActions ? (
+          {browserActions && bookmarks ? (
             <BrowserBookmarkBar
-              disabled={!isAuthorized}
-              entries={browserActions.bookmarks}
-              onManage={browserActions.openBookmarks}
-              onOpen={browserActions.openBookmark}
+              disabled={!ready || vpnInterrupted}
+              entries={bookmarks}
+              onManage={(trigger) => browserActions.openBookmarks(session.id, trigger)}
+              onOpen={(id) => {
+                const url = bookmarks.find((entry) => entry.id === id)?.bookmark.url;
+                if (url) command('navigate', { url });
+              }}
             />
           ) : null}
           {commandError ? (
