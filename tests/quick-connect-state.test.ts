@@ -69,7 +69,7 @@ test('Quick Connect maps the selected tunnel only when routing is supported and 
   assert.equal(quickConnectTunnelId('serial', tunnelID), undefined);
 });
 
-test('shared connection fields show Browser and Home page in create, edit and Quick Connect', async (context) => {
+test('only Quick Connect offers Browser in the shared connection editor', async (context) => {
   const require = createRequire(import.meta.url);
   const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replaceAll(
     '\r',
@@ -137,23 +137,25 @@ test('shared connection fields show Browser and Home page in create, edit and Qu
       assert.equal(protocolLabel('https'), 'Browser');
       for (const mode of ['quick', 'saved']) {
         await mount(mode);
-        await choose('browser');
-        assert.equal(state.protocol, 'https');
-        assert.equal(state.credential, mode === 'quick' ? 'none' : 'inherit');
         const options = [...document.querySelectorAll('option')];
-        assert.equal(options.filter(item => item.textContent === 'Browser').length, 1);
+        assert.equal(options.filter(item => item.textContent === 'Browser').length, mode === 'quick' ? 1 : 0);
         assert.equal(options.some(item => ['HTTP', 'HTTPS'].includes(item.textContent)), false);
-        assert.equal(document.querySelector('label[for="connection-host"]').textContent, 'Home page');
-        const input = document.getElementById('connection-host'); input.focus();
-        await address('http://device.test/admin?tab=network#routes');
-        assert.equal(state.protocol, 'http');
-        assert.equal(document.getElementById('connection-host'), input, 'changing the URL scheme must retain the input');
-        assert.equal(document.activeElement, input);
-        assert.equal(document.querySelector('select').value, 'browser');
-        await address('https://device.test/admin');
-        assert.equal(state.protocol, 'https');
-        await choose('ssh');
-        assert.equal(state.host, 'device.test');
+        if (mode === 'quick') {
+          await choose('browser');
+          assert.equal(state.protocol, 'https');
+          assert.equal(state.credential, 'none');
+          assert.equal(document.querySelector('label[for="connection-host"]').textContent, 'Website URL');
+          const input = document.getElementById('connection-host'); input.focus();
+          await address('http://device.test/admin?tab=network#routes');
+          assert.equal(state.protocol, 'http');
+          assert.equal(document.getElementById('connection-host'), input, 'changing the URL scheme must retain the input');
+          assert.equal(document.activeElement, input);
+          assert.equal(document.querySelector('select').value, 'browser');
+          await address('https://device.test/admin');
+          assert.equal(state.protocol, 'https');
+          await choose('ssh');
+          assert.equal(state.host, 'device.test');
+        }
         assert.equal(document.querySelector('label[for="connection-host"]').textContent, 'Host or address');
         await choose('serial');
         assert.equal(document.querySelector('label[for="connection-host"]').textContent, 'Serial line');
@@ -169,13 +171,6 @@ test('shared connection fields show Browser and Home page in create, edit and Qu
       await mount('quick', { host: 'http://pasted.test/start' });
       await choose('browser');
       assert.equal(state.protocol, 'http', 'an address pasted before choosing Browser preserves its scheme');
-      await mount('saved', { protocol: 'http', host: browserHomePageForEditor('http', 'legacy.test', '/admin?q=one#tab'), port: '8080' });
-      assert.equal(document.querySelector('select').value, 'browser');
-      assert.equal(document.getElementById('connection-host').value, 'http://legacy.test/admin?q=one#tab');
-      await choose('browser');
-      assert.equal(state.protocol, 'http');
-      assert.equal(state.port, '8080');
-      assert.equal(state.credential, 'existing');
       await mount('saved', { protocol: 'smb', host: 'smb://files.test/share/folder', port: '1445' });
       assert.equal(document.querySelector('select').value, 'smb');
       assert.equal(document.getElementById('connection-host').value, 'smb://files.test/share/folder');

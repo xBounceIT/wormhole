@@ -44,6 +44,14 @@ import { TunnelProviderIcon } from './components/TunnelProviderIcon';
 import { UpdateNotification } from './components/UpdateNotification';
 import { VisualChangelog } from './components/VisualChangelog';
 import { AppTitlebar } from './components/AppTitlebar';
+import {
+  BrowserActionsContext,
+  BrowserBookmarks,
+  collectBrowserBookmarks,
+  useBrowserBookmarkIcons,
+  type BrowserBookmarksView,
+} from './components/BrowserBookmarks';
+import type { BrowserBookmarkWrite } from '../electron/web-browser-tabs';
 import { SidebarLayout } from './components/SidebarLayout';
 import { SessionTabSearch } from './components/SessionTabSearch';
 import {
@@ -186,6 +194,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  Bookmark,
   Info,
   KeyRound,
   ListFilter,
@@ -545,6 +554,7 @@ type TreeNode = {
   serialFlowControl?: number;
   httpIgnoreCertErrors?: boolean;
   httpPath?: string;
+  browserBookmark?: WormholeWorkspaceNode['browserBookmark'];
   sshAutoSudo?: boolean | null;
   tunnelEnabled?: boolean | null;
   tunnelConfigId?: string;
@@ -753,6 +763,7 @@ type Session = {
   rdpSystemClientSupported?: boolean;
   vncConnectionGeneration?: number;
   webTargetNodeId?: string;
+  webBlank?: true;
   webIgnoreCertErrors?: boolean;
   webUrl?: string;
   webCanGoBack?: boolean;
@@ -1017,7 +1028,7 @@ function formatBitwardenExtensionStatus(state: WormholeBitwardenExtensionState):
         ? 'manual folder, pinned'
         : 'official release, auto-update enabled';
   const parts = [
-    `Installed ${state.installed.version} (${sourceLabel}). Browser connections with HTTPS home pages will load the Bitwarden extension.`,
+    `Installed ${state.installed.version} (${sourceLabel}). The extension loads when you open a Browser session with an HTTPS address.`,
   ];
   if (state.lastUpdateCheckUtc) {
     parts.push(`Last update check: ${formatLocalDateTime(state.lastUpdateCheckUtc)}.`);
@@ -2097,6 +2108,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const credentialRevealRequest = useRef(0);
   const copiedCredentialTimer = useRef<number | undefined>(undefined);
   const [pendingDeleteNodes, setPendingDeleteNodes] = useState<TreeNode[]>([]);
+  const [bookmarksView, setBookmarksView] = useState<BrowserBookmarksView | null>(null);
+  const bookmarkCollection = useMemo(() => collectBrowserBookmarks(tree), [tree]);
+  const browserBookmarks = useBrowserBookmarkIcons(bookmarkCollection, authGate === 'unlocked');
+  const bookmarkTrigger = useRef<HTMLButtonElement | null>(null);
+  const pendingBookmarkRemoval = useRef<string | null>(null);
+  const bookmarkRemovalTrigger = useRef<HTMLButtonElement | null>(null);
   const [deleteNodeBusy, setDeleteNodeBusy] = useState(false);
   const [deleteNodeError, setDeleteNodeError] = useState('');
   const [newConnectionForm, setNewConnectionForm] = useState({
@@ -3174,6 +3191,8 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     setSshKeyEditor(null);
     setCopiedCredentialField(null);
     setPendingDeleteNodes([]);
+    setBookmarksView(null);
+    pendingBookmarkRemoval.current = null;
     setDeleteNodeError('');
     setSessions((current) => {
       if (!current.some((session) => session.sftp)) return current;
@@ -3731,21 +3750,23 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       return;
     }
 
-    const request = session.webTargetNodeId
-      ? {
-          sessionId: session.id,
-          attempt: generation,
-          nodeId: session.webTargetNodeId,
-        }
-      : {
-          sessionId: session.id,
-          attempt: generation,
-          address: session.host,
-          port: session.port,
-          protocol: session.protocol as 'http' | 'https',
-          ignoreCertErrors: session.webIgnoreCertErrors === true,
-          tunnelConfigId: session.tunnelConfigId,
-        };
+    const request = session.webBlank
+      ? { sessionId: session.id, attempt: generation, blank: session.webBlank }
+      : session.webTargetNodeId
+        ? {
+            sessionId: session.id,
+            attempt: generation,
+            nodeId: session.webTargetNodeId,
+          }
+        : {
+            sessionId: session.id,
+            attempt: generation,
+            address: session.host,
+            port: session.port,
+            protocol: session.protocol as 'http' | 'https',
+            ignoreCertErrors: session.webIgnoreCertErrors === true,
+            tunnelConfigId: session.tunnelConfigId,
+          };
 
     void api
       .openWebSession(request)
@@ -4215,6 +4236,10 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
 
   function openConnection(node: TreeNode) {
     if (node.kind !== 'connection' || !node.protocol) return;
+    if (node.browserBookmark?.unavailable) {
+      editBrowserBookmark(node.id);
+      return;
+    }
 
     const sessionId = `session-${node.id}`;
     // Saved connections reuse their tab/native surface ID. Queue a reopen until
@@ -4237,6 +4262,15 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     if (existing) {
       setSelectedSessionId(existing.id);
       setActivePage('sessions');
+      if (node.browserBookmark) {
+        restartWebSession({
+          ...existing,
+          title: node.name,
+          protocol: node.protocol,
+          host: node.host ?? '',
+          port: node.port,
+        });
+      }
       if (existing.protocol === 'rdp' && existing.rdpStatus !== 'connected') {
         requestRdpCredentials(existing.id);
       }
@@ -5847,15 +5881,16 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   }
 
   function openDeleteNodes(nodeIds: readonly string[]) {
-    if (deleteNodeBusy) return;
+    if (deleteNodeBusy) return false;
     const canonicalIds = canonicalizeConnectionTreeNodeIds(tree, nodeIds);
     const nodes = canonicalIds
       .map((nodeId) => findTreeNode(tree, nodeId))
       .filter((node): node is TreeNode => Boolean(node));
-    if (nodes.length === 0) return;
+    if (nodes.length === 0) return false;
 
     setDeleteNodeError('');
     setPendingDeleteNodes(nodes);
+    return true;
   }
 
   function openDeleteNode(node: TreeNode) {
@@ -6040,8 +6075,81 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   function openEditNode(node: TreeNode) {
     if (node.kind === 'folder') {
       openEditFolder(node);
+    } else if (node.browserBookmark) {
+      editBrowserBookmark(node.id);
     } else {
       openEditConnection(node);
+    }
+  }
+
+  function launchBrowser() {
+    const session: Session = {
+      id: `session-browser-${newSessionToken()}`,
+      title: 'Browser',
+      protocol: 'https',
+      host: '',
+      status: 'connecting',
+      webBlank: true,
+    };
+    sessionResourceReleaseGate.current.reset(session.id);
+    sessionsRef.current = [...sessionsRef.current, session];
+    setSessions((current) => [...current, session]);
+    setSelectedSessionId(session.id);
+    setActivePage('sessions');
+    startWebSession(session);
+  }
+
+  function editBrowserBookmark(id: string) {
+    const node = findTreeNode(treeRef.current, id);
+    if (!node?.browserBookmark) return;
+    setBookmarksView({
+      kind: 'editor',
+      draft: { id, name: node.name, url: node.browserBookmark.url ?? '' },
+    });
+  }
+
+  function openBrowserBookmark(id: string) {
+    const node = findTreeNode(treeRef.current, id);
+    if (!node?.browserBookmark || node.browserBookmark.unavailable) return;
+    setBookmarksView(null);
+    openConnection(node);
+  }
+
+  function addBrowserBookmark(sessionId: string, tabId: string, trigger: HTMLButtonElement) {
+    const api = window.wormhole;
+    if (!api) return;
+    bookmarkTrigger.current = trigger;
+    const loading = { kind: 'loading' } as const;
+    setBookmarksView(loading);
+    void api.browserBookmarkDraft({ sessionId, tabId }).then(
+      (draft) => setBookmarksView((view) => (view === loading ? { kind: 'editor', draft } : view)),
+      (error: unknown) =>
+        setBookmarksView((view) =>
+          view === loading
+            ? {
+                kind: 'error',
+                message:
+                  error instanceof Error ? error.message : 'Could not read the current page.',
+              }
+            : view,
+        ),
+    );
+  }
+
+  async function saveBookmark(draft: BrowserBookmarkWrite) {
+    const api = window.wormhole;
+    if (!api) throw new Error('The workspace service is unavailable.');
+    const editingView = bookmarksView;
+    await api.saveBrowserBookmark(draft);
+    try {
+      await refreshWorkspace();
+      setBookmarksView((view) => (view === editingView ? { kind: 'list' } : view));
+    } catch {
+      setBookmarksView((view) =>
+        view === editingView
+          ? { kind: 'error', message: 'Bookmark saved. The workspace could not refresh.' }
+          : view,
+      );
     }
   }
 
@@ -6739,6 +6847,8 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               ) : (
                 <Folder size={15} />
               )
+            ) : node.browserBookmark ? (
+              <Bookmark size={15} />
             ) : (
               <ProtocolIcon protocol={protocol} />
             )}
@@ -6791,7 +6901,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               delete: () => openDeleteNode(node),
             }}
             key={node.id}
-            kind="connection"
+            kind={node.browserBookmark ? 'bookmark' : 'connection'}
           >
             <div
               className="relative py-0.5"
@@ -7089,12 +7199,24 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         }}
         open={pendingDeleteNodes.length > 0}
       >
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
+        <DialogContent
+          className="border-border/70 bg-card text-card-foreground sm:max-w-md"
+          onCloseAutoFocus={(event) => {
+            const trigger = bookmarkRemovalTrigger.current;
+            bookmarkRemovalTrigger.current = null;
+            if (authGate === 'unlocked' && trigger?.getClientRects().length) {
+              event.preventDefault();
+              trigger.focus();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {pendingDeleteNodes.length > 1
                 ? `Delete ${pendingDeleteNodes.length} items`
-                : `Delete ${pendingDeleteNode?.kind === 'folder' ? 'folder' : 'connection'}`}
+                : pendingDeleteNode?.browserBookmark
+                  ? 'Remove bookmark'
+                  : `Delete ${pendingDeleteNode?.kind === 'folder' ? 'folder' : 'connection'}`}
             </DialogTitle>
             <DialogDescription>
               {pendingDeleteNodes.length > 1
@@ -7219,6 +7341,33 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <BrowserBookmarks
+        collection={browserBookmarks}
+        onClose={() => setBookmarksView(null)}
+        onCloseAutoFocus={(event) => {
+          const trigger = bookmarkTrigger.current;
+          const id = pendingBookmarkRemoval.current;
+          bookmarkTrigger.current = null;
+          pendingBookmarkRemoval.current = null;
+          if (authGate !== 'unlocked') return;
+          if (id && openDeleteNodes([id])) {
+            event.preventDefault();
+            bookmarkRemovalTrigger.current = trigger;
+          } else if (trigger?.getClientRects().length) {
+            event.preventDefault();
+            trigger.focus();
+          }
+        }}
+        onEdit={editBrowserBookmark}
+        onOpen={openBrowserBookmark}
+        onRemove={(id) => {
+          pendingBookmarkRemoval.current = id;
+          setBookmarksView(null);
+        }}
+        onSave={saveBookmark}
+        tunnels={tunnels}
+        view={bookmarksView}
+      />
       <McpApprovalDialog
         approval={mcpApprovals[0]}
         onDecision={(approved) => void resolveMcpApproval(approved)}
@@ -7272,6 +7421,16 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 <SidebarHeader className="gap-2.5 px-3 pt-1 pb-2">
                   <div className="flex items-center justify-between gap-1">
                     <h1 className="!text-xs font-semibold tracking-tight">Connections</h1>
+                    <Button
+                      className="ml-auto"
+                      onClick={launchBrowser}
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <Globe data-icon="inline-start" />
+                      Browser
+                    </Button>
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
@@ -7400,64 +7559,76 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                   if (credential?.canEdit) setSshKeyEditor({ credential });
                 }}
               >
-                <SessionsPage
-                  autoCopyOnSelect={autoCopyOnSelect}
-                  bitwardenUnlockPending={bitwardenUnlockPrompt !== null}
-                  captureWebPreview={pendingSessionClose === null}
-                  onBitwardenUnlockRequired={(sessionId, reason, retry) =>
-                    requestRuntimeBitwardenUnlock(`vnc:${sessionId}`, reason, retry)
-                  }
-                  onCloseSession={closeSession}
-                  onConnectRdp={requestRdpCredentials}
-                  onDisconnectSession={disconnectRemoteDesktopSession}
-                  onDisconnectAiAgent={disconnectSessionAiAgent}
-                  onDuplicateSession={duplicateSession}
-                  onCloseSftpBrowser={closeSftpBrowser}
-                  onOpenFileTransfer={openFileTransfer}
-                  onOpenQuickConnect={openQuickConnect}
-                  onOpenSystemRdp={openRdpInSystemClient}
-                  onReconnectSession={reconnectSession}
-                  onRetryRdp={retryRdpSession}
-                  onSelectSession={setSelectedSessionId}
-                  onSerialInput={sendSerialInput}
-                  onSftpLocalNavigate={requestLocalSftpDirectory}
-                  onSftpOperation={operateSftp}
-                  onSftpTransfer={startSftpTransfer}
-                  onSftpConflict={decideSftpConflict}
-                  onSftpTransferCancel={cancelSftpTransfer}
-                  onSftpTransferErrorClear={clearSftpTransferError}
-                  onSftpTransferRemove={removeSftpTransfer}
-                  onSftpNavigate={requestSftpDirectory}
-                  onSftpRefresh={refreshSftpBrowser}
-                  onSshInput={sendSshInput}
-                  onTrustSshHostKey={trustSshHostKey}
-                  onVncStatusChange={(sessionId, status) =>
-                    setSessions((current) =>
-                      current.map((session) =>
-                        session.id === sessionId ? { ...session, status } : session,
-                      ),
-                    )
-                  }
-                  isAuthorized={authGate === 'unlocked'}
-                  isWebSurfaceVisible={
-                    mcpApprovals.length === 0 &&
-                    !bitwardenAccessPromptOpen &&
-                    !contextMenuOverlayOpen &&
-                    !sidebarOverlayOpen &&
-                    !newConnectionOpen &&
-                    !folderDetailsOpen &&
-                    !newFolderOpen &&
-                    !authPrompt &&
-                    !rdpCredentialPrompt &&
-                    !sshCredentialPrompt &&
-                    !sshKeyPassphrasePrompt &&
-                    !sshKeyEditor &&
-                    !pendingSessionClose &&
-                    !pendingWindowClose
-                  }
-                  selectedSession={selectedSession}
-                  sessions={sessions}
-                />
+                <BrowserActionsContext
+                  value={{
+                    bookmarks: browserBookmarks.entries,
+                    openBookmark: openBrowserBookmark,
+                    openBookmarks: (trigger) => {
+                      bookmarkTrigger.current = trigger;
+                      setBookmarksView({ kind: 'list' });
+                    },
+                    addBookmark: addBrowserBookmark,
+                  }}
+                >
+                  <SessionsPage
+                    autoCopyOnSelect={autoCopyOnSelect}
+                    bitwardenUnlockPending={bitwardenUnlockPrompt !== null}
+                    captureWebPreview={pendingSessionClose === null}
+                    onBitwardenUnlockRequired={(sessionId, reason, retry) =>
+                      requestRuntimeBitwardenUnlock(`vnc:${sessionId}`, reason, retry)
+                    }
+                    onCloseSession={closeSession}
+                    onConnectRdp={requestRdpCredentials}
+                    onDisconnectSession={disconnectRemoteDesktopSession}
+                    onDisconnectAiAgent={disconnectSessionAiAgent}
+                    onDuplicateSession={duplicateSession}
+                    onCloseSftpBrowser={closeSftpBrowser}
+                    onOpenFileTransfer={openFileTransfer}
+                    onOpenQuickConnect={openQuickConnect}
+                    onOpenSystemRdp={openRdpInSystemClient}
+                    onReconnectSession={reconnectSession}
+                    onRetryRdp={retryRdpSession}
+                    onSelectSession={setSelectedSessionId}
+                    onSerialInput={sendSerialInput}
+                    onSftpLocalNavigate={requestLocalSftpDirectory}
+                    onSftpOperation={operateSftp}
+                    onSftpTransfer={startSftpTransfer}
+                    onSftpConflict={decideSftpConflict}
+                    onSftpTransferCancel={cancelSftpTransfer}
+                    onSftpTransferErrorClear={clearSftpTransferError}
+                    onSftpTransferRemove={removeSftpTransfer}
+                    onSftpNavigate={requestSftpDirectory}
+                    onSftpRefresh={refreshSftpBrowser}
+                    onSshInput={sendSshInput}
+                    onTrustSshHostKey={trustSshHostKey}
+                    onVncStatusChange={(sessionId, status) =>
+                      setSessions((current) =>
+                        current.map((session) =>
+                          session.id === sessionId ? { ...session, status } : session,
+                        ),
+                      )
+                    }
+                    isAuthorized={authGate === 'unlocked'}
+                    isWebSurfaceVisible={
+                      mcpApprovals.length === 0 &&
+                      !bitwardenAccessPromptOpen &&
+                      !contextMenuOverlayOpen &&
+                      !sidebarOverlayOpen &&
+                      !newConnectionOpen &&
+                      !folderDetailsOpen &&
+                      !newFolderOpen &&
+                      !authPrompt &&
+                      !rdpCredentialPrompt &&
+                      !sshCredentialPrompt &&
+                      !sshKeyPassphrasePrompt &&
+                      !sshKeyEditor &&
+                      !pendingSessionClose &&
+                      !pendingWindowClose
+                    }
+                    selectedSession={selectedSession}
+                    sessions={sessions}
+                  />
+                </BrowserActionsContext>
               </SshCertificateEditorContext>
             ) : (
               <div className="workspace-canvas-frame workspace-page-canvas min-h-0 flex-1 overflow-hidden">
@@ -7922,7 +8093,9 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                             <SelectItem value="sftp">SFTP</SelectItem>
                             <SelectItem value="smb">SMB</SelectItem>
                             <SelectItem value="rdp">RDP</SelectItem>
-                            <SelectItem value="browser">Browser</SelectItem>
+                            {connectionEditorMode === 'quick' ? (
+                              <SelectItem value="browser">Browser</SelectItem>
+                            ) : null}
                             <SelectItem value="vnc">VNC</SelectItem>
                             <SelectItem value="serial">Serial</SelectItem>
                           </SelectContent>
@@ -7935,7 +8108,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                             : newConnectionForm.protocol === 'smb'
                               ? 'Share address'
                               : connectionTypeForProtocol(newConnectionForm.protocol) === 'browser'
-                                ? 'Home page'
+                                ? 'Website URL'
                                 : 'Host or address'}
                         </Label>
                         <Input
@@ -17286,7 +17459,7 @@ function SettingsPage({
             <SettingsSection title="Bitwarden — Browser extension">
               <SettingsSwitch
                 checked={browserExtensionEnabled}
-                description="Use the official Bitwarden extension with HTTPS home pages in Browser connections."
+                description="Use the official Bitwarden extension in Browser sessions opened with an HTTPS address."
                 disabled={browserExtensionBusy}
                 label="Enable Bitwarden in Browser windows"
                 onCheckedChange={(enabled) => void handleBrowserExtensionEnabledChange(enabled)}

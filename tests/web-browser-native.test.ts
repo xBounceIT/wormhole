@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import {
+  BrowserBookmarkIcons,
+  bookmarkIconKey,
+  bookmarkIconPng,
+  bookmarkIconSrc,
+} from '../electron/browser-bookmark-icons.ts';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -6,10 +12,12 @@ import test, { before, after } from 'node:test';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
+import { rootCertificates } from 'node:tls';
 import {
   WebBrowserTabs,
   webBrowserTabLimit,
   resolveWebBrowserAddress,
+  bookmarkableBrowserURL,
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
@@ -18,6 +26,10 @@ import {
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
+import {
+  browserCertificateFailure,
+  browserCertificateURL,
+} from '../electron/web-browser-certificate.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
 import { adjustWebZoom } from '../electron/web-zoom.ts';
 import { TunnelLeaseRegistry } from '../electron/tunnel-lease-registry.ts';
@@ -66,6 +78,7 @@ after(async () => {
       'setBounds',
       'capturePreview',
       'command',
+      'bookmarkDraft',
       'browserNavigationUrl',
       'addBrowserTab',
       'showBrowserTab',
@@ -163,6 +176,9 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
         setPermissionCheckHandler() {},
         fetch: async () => new Response(null, { status: 404 }),
         webRequest: {
+          onBeforeSendHeaders(handler: unknown) {
+            sessions.get(partition)!.requestHeaders = handler;
+          },
           onBeforeRequest(handler: unknown) {
             sessions.get(partition)!.requestFilter = handler;
           },
@@ -252,6 +268,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
       this.zoomFactor = factor;
     }
     async loadURL(url: string) {
+      this.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
       this.loading = true;
       this.emit('did-start-loading');
       this.url = url;
@@ -327,7 +344,13 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     bindTunnelForwarder: async () => ({ host: '127.0.0.1', port: 53001 }),
   };
   const sandbox = {
+    BrowserBookmarkIcons,
+    bookmarkIconKey,
+    bookmarkIconPng,
+    bookmarkIconSrc,
     WebBrowserTabs,
+    browserCertificateFailure,
+    browserCertificateURL,
     webBrowserTabLimit,
     WebSessionAttemptTracker,
     TunnelLeaseRegistry,
@@ -365,6 +388,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     createBitwardenActiveTabContext,
     selectBitwardenTabRegistrationPartition,
     resolveWebBrowserAddress,
+    bookmarkableBrowserURL,
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
@@ -450,17 +474,26 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
       },
     },
     validateWebTarget: (value: unknown) => value,
+    nativeImage: {
+      createFromBuffer: (bytes: Buffer) => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: 1, height: 1 }),
+        toPNG: () => bytes,
+      }),
+    },
     runBackend: async (action: string, request: any) =>
-      action === 'extension-read'
-        ? { enabled: false }
-        : {
-            url: request.nodeId ? 'https://saved.internal/' : request.address,
-            host: new URL(request.nodeId ? 'https://saved.internal/' : request.address).hostname,
-            port: 443,
-            protocol: 'https',
-            ignoreCertErrors: request.ignoreCertErrors ?? false,
-            tunnelConfigId: request.nodeId ? 'vpn-saved' : request.tunnelConfigId,
-          },
+      action === 'browser-bookmark-icons-read'
+        ? null
+        : action === 'extension-read'
+          ? { enabled: false }
+          : {
+              url: request.nodeId ? 'https://saved.internal/' : request.address,
+              host: new URL(request.nodeId ? 'https://saved.internal/' : request.address).hostname,
+              port: 443,
+              protocol: 'https',
+              ignoreCertErrors: request.ignoreCertErrors ?? false,
+              tunnelConfigId: request.nodeId ? 'vpn-saved' : request.tunnelConfigId,
+            },
     getNativeBackend: () => backend,
     releaseNativeTunnelLease: async (lease: string, beforeRelease?: Promise<void>) => {
       if (beforeRelease) await beforeRelease;
@@ -521,6 +554,26 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     diagnostics,
   };
 }
+
+test('blank browser launch has no saved target, route, or certificate exception', async () => {
+  const h = browserHarness();
+  h.sandbox.runBackend = async () => {
+    throw new Error('Blank launch must not call Go.');
+  };
+  const result = await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const tabId = result.browser.activeTabId;
+  assert.equal(result.url, 'about:blank');
+  assert.equal(result.browser.route, 'direct');
+  assert.equal(h.acquisitions.length, 0);
+  assert.equal([...h.children][0].webContents.listenerCount('certificate-error'), 1);
+  assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId));
+  await h.command('navigate', { url: 'http://site.test:8080/a?code=fixture#fragment' });
+  const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', tabId);
+  assert.equal(draft.url, 'http://site.test:8080/a');
+  assert.equal(draft.tunnelConfigId, undefined);
+  await h.command('new-tab');
+  assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId), /tab changed/);
+});
 
 test('saved web connections request their VPN route before resolving a slow target', async () => {
   const h = browserHarness();
@@ -773,6 +826,45 @@ test('browser favicons use the owning session, reject route escapes and cancel s
   assert.equal(requests.at(-1).signal.aborted, true);
   finishing(new Response(null));
   await settle();
+});
+
+test('bookmark cache follows successful explicit visits and leaves automatic navigation uncached', async () => {
+  const h = browserHarness();
+  await h.open('browser-1', undefined, { blank: true, tunnelConfigId: undefined });
+  const contents = h.manager.surfaces.get('browser-1').view.webContents;
+  const bytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6p0AAAAASUVORK5CYII=',
+    'base64',
+  );
+  contents.session.fetch = async () =>
+    new Response(bytes, { headers: { 'content-type': 'image/png' } });
+  const explicit = 'http://router.internal/visited';
+  const automatic = 'http://router.internal/background';
+  const clicked = 'http://router.internal/clicked';
+  const lookups = [explicit, automatic, clicked].map((url) => ({ id: 'bookmark', url }));
+  await h.command('navigate', { url: explicit });
+  await new Promise((resolve) => setImmediate(resolve));
+  await contents.loadURL(automatic);
+  await new Promise((resolve) => setImmediate(resolve));
+  contents.emit('did-start-navigation', {
+    isMainFrame: true,
+    isSameDocument: false,
+    initiator: {},
+  });
+  contents.session.requestHeaders(
+    {
+      resourceType: 'mainFrame',
+      webContentsId: contents.id,
+      requestHeaders: { 'Sec-Fetch-User': '?1' },
+    },
+    () => {},
+  );
+  contents.url = clicked;
+  contents.emit('did-navigate', {}, clicked, 200);
+  contents.emit('did-finish-load');
+  await new Promise((resolve) => setImmediate(resolve));
+  const icon = bookmarkIconSrc(bytes.toString('base64'));
+  assert.deepEqual([...(await h.manager.readBookmarkIcons(h.owner, lookups))], [icon, null, icon]);
 });
 
 test('favicon credentials stay on their page origin rather than following arbitrary icon hosts', async () => {
@@ -1525,9 +1617,14 @@ test('forwarder tabs rewrite their host and deny cross-host navigation and subre
   await h.open();
   const record = h.manager.surfaces.get('browser-1');
   await h.command('new-tab');
-  await h.command('navigate', { url: 'https://router.internal/settings' });
-  assert.equal(record.view.webContents.getURL(), 'https://127.0.0.1:53001/settings');
-  assert.equal(record.tabs.snapshot('vpn').tabs[1].url, 'https://router.internal/settings');
+  await h.command('navigate', { url: 'https://router.internal/settings?code=fixture#fragment' });
+  assert.equal(
+    record.view.webContents.getURL(),
+    'https://127.0.0.1:53001/settings?code=fixture#fragment',
+  );
+  const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', record.tabs.activeId);
+  assert.equal(draft.url, 'https://router.internal/settings');
+  assert.equal(draft.tunnelConfigId, 'vpn-1');
   await assert.rejects(h.command('navigate', { url: 'https://other.internal/' }), /VPN route/);
   const filter = h.sessions.get(record.partition)!.requestFilter as any;
   filter({ url: 'https://other.internal/script.js' }, ({ cancel }: any) =>
@@ -2230,83 +2327,42 @@ test('production navigation errors retain diagnostic codes without copying sensi
   assert.equal(formatters.describeWebLoadFailure(-2, ''), 'Navigation failed.');
 });
 
-test('browser certificate exceptions resolve after native dispatch and belong to the live tab and origin', async () => {
+test('legacy saved flags and certificate errors alone cannot grant Browser trust', async () => {
   const h = browserHarness();
   const url = 'https://router.internal/admin';
-  const socketUrl = 'wss://router.internal/console/socket';
-  const verify = (contents: EventEmitter, requestUrl: string) => {
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    let prevented = false;
-    let dispatching = true;
-    contents.emit(
-      'certificate-error',
-      { preventDefault: () => (prevented = true) },
-      requestUrl,
-      'net::ERR_CERT_AUTHORITY_INVALID',
-      {},
-      (allowed: boolean) => {
-        assert.equal(dispatching, false, 'Electron still needs the request for the app event');
-        resolve(allowed);
-      },
-    );
-    dispatching = false;
-    if (!prevented) resolve(false); // Electron denies the request by default.
-    return promise;
-  };
-
-  await h.open('strict');
-  const strict = h.manager.surfaces.get('strict').view.webContents;
-  assert.equal(await verify(strict, url), false);
   await h.open('browser-1', 'vpn-1', { ignoreCertErrors: true });
-  const contents = h.manager.surfaces.get('browser-1').view.webContents;
-  assert.equal(await verify(contents, url), true);
-  assert.equal(await verify(contents, 'https://router.internal:8443/admin'), false);
-  assert.equal(await verify(contents, 'https://other.internal/'), false);
-  assert.equal(await verify(contents, socketUrl), true);
-  assert.equal(await verify(contents, 'wss://router.internal:8443/console/socket'), false);
-  assert.equal(await verify(contents, 'wss://other.internal/console/socket'), false);
-  assert.equal(await verify(contents, 'ws://router.internal/console/socket'), false);
-  assert.equal(await verify(strict, url), false);
-  assert.equal(await verify(strict, socketUrl), false);
+  const record = h.manager.surfaces.get('browser-1');
+  const contents = record.view.webContents;
+  let handled = false;
+  contents.emit(
+    'certificate-error',
+    { preventDefault: () => (handled = true) },
+    url,
+    'net::ERR_CERT_AUTHORITY_INVALID',
+    { data: '' },
+    () => (handled = true),
+  );
+  assert.equal(handled, false);
+  assert.equal(record.tabs.snapshot('vpn').tabs[0].certificateWarning, undefined);
+});
 
-  const duringLockRequest = verify(contents, url);
-  h.sandbox.authLockRequested = true;
-  assert.equal(await duringLockRequest, false);
-  h.sandbox.authLockRequested = false;
-  h.authSession.isAccessAllowed = false;
-  const whileLocked = verify(contents, url);
-  h.authSession.isAccessAllowed = true;
-  assert.equal(await whileLocked, false);
-  const beforeLock = verify(contents, url);
-  h.authSession.authorizationEpoch++;
-  assert.equal(await beforeLock, false);
-  const beforeRouteChange = verify(contents, socketUrl);
-  const { onExit } = h.acquisitions.at(-1) as { onExit(): void };
-  onExit();
-  const whileDisconnected = verify(contents, socketUrl);
-  assert.equal(await h.command('reconnect-vpn'), true);
-  assert.equal(await beforeRouteChange, false);
-  assert.equal(await whileDisconnected, false);
-  assert.equal(await verify(contents, url), true);
-  await h.command('new-tab');
-  const tabs = h.manager.surfaces.get('browser-1').tabs;
-  const closingTab = verify(tabs.get().webContents, url);
-  await h.command('close-tab', { tabId: tabs.activeId });
-  assert.equal(await closingTab, false);
-  assert.equal(await verify(contents, url), true);
-  const beforeClose = verify(contents, url);
-  h.manager.close('browser-1');
-  assert.equal(await beforeClose, false);
-
-  const forwarder = browserHarness({ socks: '' });
-  await forwarder.open('forwarded', 'vpn-1', { ignoreCertErrors: true });
-  const forwarded = forwarder.manager.surfaces.get('forwarded').view.webContents;
-  assert.equal(await verify(forwarded, forwarded.getURL()), true);
-  assert.equal(await verify(forwarded, url), false);
-  await h.open('direct', '', { ignoreCertErrors: true });
-  const direct = h.manager.surfaces.get('direct').view.webContents;
-  assert.equal(await verify(direct, url), true);
-  assert.equal(await verify(direct, socketUrl), false);
+test('Browser request diagnostics retain document cache misses and real subresource failures', () => {
+  const url = 'https://router.internal:8443/path?fixture=secret';
+  assert.equal(
+    browserNetworkFailure('net::ERR_CACHE_MISS', 'GET', url, 'subresource', 'direct'),
+    undefined,
+  );
+  assert.deepEqual(browserNetworkFailure('net::ERR_CACHE_MISS', 'GET', url, 'document', 'direct'), {
+    code: 'ERR_CACHE_MISS',
+    method: 'GET',
+    origin: 'https://router.internal:8443',
+    resource: 'document',
+    route: 'direct',
+  });
+  assert.equal(
+    browserNetworkFailure('net::ERR_CERT_DATE_INVALID', 'GET', url, 'subresource', 'vpn')?.code,
+    'ERR_CERT_DATE_INVALID',
+  );
 });
 
 test('revoking a saved certificate exception closes its live tabs and rejects stale opens', async () => {
@@ -2319,7 +2375,34 @@ test('revoking a saved certificate exception closes its live tabs and rejects st
     .all()
     .map((view: { webContents: { isDestroyed(): boolean } }) => view.webContents);
   await h.open('copy', undefined, saved);
-  await h.open('strict-copy', undefined, { ...saved, ignoreCertErrors: false });
+  const strict = { ...saved, ignoreCertErrors: false };
+  await h.open('strict-copy', undefined, strict);
+  await h.open('approved-copy', undefined, strict);
+  const approved = h.manager.surfaces.get('approved-copy');
+  const approvedTabId = approved.tabs.activeId;
+  const approvedStrictView = approved.view;
+  const approvedView = new h.sandbox.WebContentsView({
+    webPreferences: { partition: 'temporary-approval' },
+  });
+  let retired = false;
+  h.manager.certificateTabs.set(approvedView, {
+    isolated: {
+      strictView: approvedStrictView,
+      origin: 'https://loopback.test',
+      enabled: true,
+      retire: () => {
+        retired = true;
+      },
+    },
+  });
+  approved.tabs.replaceSurface(approvedTabId, approvedView);
+  await h.open('warning-copy', undefined, strict);
+  const blocked = h.manager.surfaces.get('warning-copy');
+  h.manager.certificateTabs.get(blocked.view).pending = {
+    id: 'warning',
+    origin: 'https://loopback.test',
+    code: 'ERR_CERT_AUTHORITY_INVALID',
+  };
   await h.open('unrelated', undefined, { ...saved, nodeId: 'unrelated' });
   await h.open('quick-connect', '', { ignoreCertErrors: true });
 
@@ -2333,12 +2416,17 @@ test('revoking a saved certificate exception closes its live tabs and rejects st
     }
     return runBackend(action, request);
   };
-  const staleOpen = h.open('pending', undefined, saved);
+  const staleOpen = h.open('pending', undefined, strict);
   await extensionStarted.promise;
 
   h.manager.revokeSavedCertificateExceptions('saved');
   assert.equal(h.manager.surfaces.has('original'), false);
   assert.equal(h.manager.surfaces.has('copy'), false);
+  assert.equal(h.manager.surfaces.has('approved-copy'), false);
+  assert.equal(h.manager.surfaces.has('warning-copy'), false);
+  assert.equal(retired, true);
+  assert.equal(approvedStrictView.webContents.isDestroyed(), true);
+  assert.equal(approvedView.webContents.isDestroyed(), true);
   assert.ok(oldGuests.every((contents: { isDestroyed(): boolean }) => contents.isDestroyed()));
   for (const id of ['strict-copy', 'unrelated', 'quick-connect']) {
     assert.equal(h.manager.surfaces.has(id), true);
@@ -2351,6 +2439,108 @@ test('revoking a saved certificate exception closes its live tabs and rejects st
   assert.equal(h.manager.surfaces.get('original').target.ignoreCertErrors, false);
   assert.notEqual(h.manager.surfaces.get('original').partition, original.partition);
   for (const id of ['original', 'strict-copy', 'unrelated', 'quick-connect']) h.manager.close(id);
+});
+
+test('a replaced certificate guest cannot mark the restored strict tab as failed', async () => {
+  const h = browserHarness();
+  await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const tabId = record.tabs.activeId;
+  const strictView = record.tabs.get(tabId);
+  const approvedView = new h.sandbox.WebContentsView({
+    webPreferences: { partition: 'temporary-approval' },
+  });
+  const navigation = Promise.withResolvers<void>();
+  approvedView.webContents.loadURL = () => navigation.promise;
+  const retire = () => {};
+  h.manager.certificateTabs.set(approvedView, {
+    isolated: { strictView, origin: 'https://loopback.test', enabled: true, retire },
+  });
+  record.tabs.replaceSurface(tabId, approvedView);
+  record.tabs.update(tabId, { certificateException: true });
+
+  const destination = 'http://127.0.0.1:8080/return';
+  await h.command('navigate', { url: destination });
+  h.manager.restoreStrictBrowserTab(record, tabId, approvedView, destination);
+  navigation.reject({ code: 'ERR_FAILED' });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const tab = record.tabs.snapshot('direct').tabs[0];
+  assert.equal(record.tabs.get(tabId), strictView);
+  assert.equal(tab.url, destination);
+  assert.equal(tab.isLoading, false);
+  assert.equal(tab.certificateException, undefined);
+  assert.equal(tab.error, undefined);
+  h.manager.close('browser-1');
+});
+
+test('a blank reset remains the Back destination and cannot erase a later certificate warning', async () => {
+  const h = browserHarness();
+  await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const tabId = record.tabs.activeId;
+  const contents = record.view.webContents;
+  await h.command('new-tab');
+  const siblingId = record.tabs.activeId;
+  const state = (id: string) =>
+    record.tabs.snapshot('direct').tabs.find((tab: { id: string }) => tab.id === id);
+  const sibling = state(siblingId);
+  await h.command('select-tab', { tabId });
+
+  const reset = Promise.withResolvers<void>();
+  const code = 'ERR_CERT_AUTHORITY_INVALID';
+  const observeCertificate = (url: string) =>
+    contents.emit(
+      'certificate-error',
+      { preventDefault: assert.fail },
+      url,
+      'net::' + code,
+      { data: rootCertificates[0] },
+      assert.fail,
+    );
+  const failCertificate = (url: string) =>
+    contents.emit('did-fail-load', {}, -202, code, url, true);
+  contents.loadURL = async (url: string) => {
+    if (url === 'about:blank') return reset.promise;
+    contents.session.requestFilter(
+      { url, method: 'GET', resourceType: 'mainFrame', webContentsId: contents.id },
+      ({ cancel }: { cancel?: boolean }) => assert.ok(!cancel),
+    );
+  };
+
+  const origin = 'https://127.0.0.1:8443';
+  const original = origin + '/first';
+  contents.emit('did-navigate', {}, 'http://127.0.0.1:8080/previous', 200);
+  contents.emit('did-navigate', {}, 'about:blank', -1);
+  await h.command('navigate', { url: original });
+  observeCertificate(original);
+  failCertificate(original);
+  const originalWarning = state(tabId).certificateWarning;
+  assert.ok(originalWarning);
+
+  await h.command('certificate-back', { tabId, warningId: originalWarning.id });
+  assert.equal(state(tabId).url, 'about:blank');
+  const early = origin + '/early';
+  await h.command('navigate', { url: early });
+  observeCertificate(early);
+  contents.emit('did-navigate', {}, 'about:blank', -1);
+  reset.resolve();
+  failCertificate(early);
+
+  const warning = state(tabId).certificateWarning;
+  assert.equal(warning?.origin, origin);
+  assert.equal(warning.code, code);
+  assert.notEqual(warning.id, originalWarning.id);
+  assert.equal(state(tabId).error, undefined);
+  assert.equal(state(tabId).certificateException, undefined);
+
+  const unreachable = 'http://127.0.0.1:8080/unreachable';
+  await h.command('navigate', { url: unreachable });
+  contents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', unreachable, true);
+  assert.equal(state(tabId).certificateWarning, undefined);
+  assert.equal(state(tabId).error, 'Target unavailable');
+  assert.deepEqual(state(siblingId), sibling);
+  h.manager.close('browser-1');
 });
 
 test('navigation restrictions, cancellations and tab limits fail closed', async () => {

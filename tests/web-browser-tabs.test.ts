@@ -10,6 +10,7 @@ import {
   isWebBrowserRouteRequestAllowed,
   isWebBrowserCommand,
   resolveWebBrowserAddress,
+  bookmarkableBrowserURL,
   webBrowserTabLimit,
   webBrowserUrlLimit,
   isWebBrowserFavicon,
@@ -21,6 +22,23 @@ import {
   webBrowserFaviconByteLimit,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
+
+test('bookmark drafts keep the committed web path without URL credential components', () => {
+  assert.equal(
+    bookmarkableBrowserURL('https://localhost:9443/console/%2F?code=fixture#fixture')?.href,
+    'https://localhost:9443/console/%2F',
+  );
+  assert.equal(bookmarkableBrowserURL('http://127.0.0.1:8080/a')?.href, 'http://127.0.0.1:8080/a');
+  for (const address of [
+    'about:blank',
+    'file:///local',
+    'custom://open',
+    'https://user:fixture@example.test/',
+    `https://example.test/${'x'.repeat(webBrowserUrlLimit)}`,
+  ]) {
+    assert.equal(bookmarkableBrowserURL(address), undefined);
+  }
+});
 
 test('HTTP diagnostics record only bounded 4xx and 5xx status and safe request metadata', () => {
   const url =

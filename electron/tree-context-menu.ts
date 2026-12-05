@@ -1,4 +1,4 @@
-export type TreeContextMenuKind = 'background' | 'folder' | 'connection';
+export type TreeContextMenuKind = 'background' | 'folder' | 'connection' | 'bookmark';
 
 export type TreeContextMenuAction =
   | 'new-folder'
@@ -25,7 +25,10 @@ export function isTreeContextMenuRequest(value: unknown): value is TreeContextMe
     return false;
   }
   return (
-    (value.kind === 'background' || value.kind === 'folder' || value.kind === 'connection') &&
+    (value.kind === 'background' ||
+      value.kind === 'folder' ||
+      value.kind === 'connection' ||
+      value.kind === 'bookmark') &&
     [value.x, value.y].every(
       (coordinate) => typeof coordinate === 'number' && coordinate >= 0 && coordinate <= 65535,
     )
@@ -51,6 +54,9 @@ export function treeContextMenuItems(kind: TreeContextMenuKind): TreeContextMenu
       null,
     );
   }
-  items.push({ action: 'edit', label: 'Edit' }, { action: 'delete', label: 'Delete' });
+  items.push(
+    { action: 'edit', label: kind === 'bookmark' ? 'Edit bookmark' : 'Edit' },
+    { action: 'delete', label: kind === 'bookmark' ? 'Remove bookmark' : 'Delete' },
+  );
   return items;
 }

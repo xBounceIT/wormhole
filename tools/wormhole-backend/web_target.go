@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -25,14 +26,15 @@ type webTargetRequest struct {
 // webTargetResponse is the non-secret part of a resolved HTTP(S) connection. Electron owns the
 // Chromium view lifecycle; Go owns the domain rules and gives it this already-validated target.
 type webTargetResponse struct {
-	URL              string `json:"url"`
-	Protocol         string `json:"protocol"`
-	Host             string `json:"host"`
-	Port             int    `json:"port"`
-	IgnoreCertErrors bool   `json:"ignoreCertErrors"`
-	TunnelConfigID   string `json:"tunnelConfigId,omitempty"`
-	ProxyURL         string `json:"proxyUrl,omitempty"`
-	path             string
+	URL                   string `json:"url"`
+	Protocol              string `json:"protocol"`
+	Host                  string `json:"host"`
+	Port                  int    `json:"port"`
+	IgnoreCertErrors      bool   `json:"ignoreCertErrors"`
+	TunnelConfigID        string `json:"tunnelConfigId,omitempty"`
+	ProxyURL              string `json:"proxyUrl,omitempty"`
+	BookmarkOriginChanged bool   `json:"bookmarkOriginChanged,omitempty"`
+	path                  string
 }
 
 type webNode struct {
@@ -47,6 +49,7 @@ type webNode struct {
 	TunnelEnabled        sql.NullInt64
 	TunnelConfigID       sql.NullString
 	HTTPIgnoreCertErrors sql.NullInt64
+	BookmarkOrigin       sql.NullString
 }
 
 func resolveWebTarget(databasePath string, request webTargetRequest) (webTargetResponse, error) {
@@ -137,12 +140,19 @@ func loadWebNodes(database *sql.DB) (map[string]*webNode, error) {
 		}
 		return "NULL"
 	}
-	rows, err := database.Query(`SELECT Id, ParentId, Name, Kind, Protocol, Host, ` +
-		columnOrNull("Port") + ` AS Port, ` +
-		columnOrNull("HttpPath") + ` AS HttpPath, ` +
-		columnOrNull("TunnelEnabled") + ` AS TunnelEnabled, ` +
-		columnOrNull("TunnelConfigId") + ` AS TunnelConfigId, ` +
-		columnOrNull("HttpIgnoreCertErrors") + ` AS HttpIgnoreCertErrors FROM Nodes;`)
+	return queryWebNodes(context.Background(), database, columnOrNull)
+}
+
+func queryWebNodes(ctx context.Context, database interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, columnOrNull func(string) string) (map[string]*webNode, error) {
+	rows, err := database.QueryContext(ctx, `SELECT Id, ParentId, Name, Kind, Protocol, Host, `+
+		columnOrNull("Port")+` AS Port, `+
+		columnOrNull("HttpPath")+` AS HttpPath, `+
+		columnOrNull("TunnelEnabled")+` AS TunnelEnabled, `+
+		columnOrNull("TunnelConfigId")+` AS TunnelConfigId, `+
+		columnOrNull("HttpIgnoreCertErrors")+` AS HttpIgnoreCertErrors, `+
+		columnOrNull("BrowserBookmarkOrigin")+` FROM Nodes;`)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read web connections: %w", err)
 	}
@@ -163,6 +173,7 @@ func loadWebNodes(database *sql.DB) (map[string]*webNode, error) {
 			&node.TunnelEnabled,
 			&node.TunnelConfigID,
 			&node.HTTPIgnoreCertErrors,
+			&node.BookmarkOrigin,
 		); err != nil {
 			return nil, fmt.Errorf("cannot read a web connection: %w", err)
 		}
@@ -274,7 +285,7 @@ func resolveWebTargetFromNodes(leaf *webNode, nodes map[string]*webNode) (webTar
 	}
 
 	ignoreCertErrors := protocol.Int64 == 4 && leaf.HTTPIgnoreCertErrors.Valid && leaf.HTTPIgnoreCertErrors.Int64 != 0
-	return webTargetResponse{
+	target := webTargetResponse{
 		URL:              uri,
 		Protocol:         protocolName,
 		Host:             resolvedHost,
@@ -282,7 +293,12 @@ func resolveWebTargetFromNodes(leaf *webNode, nodes map[string]*webNode) (webTar
 		IgnoreCertErrors: ignoreCertErrors,
 		TunnelConfigID:   resolvedTunnelID,
 		path:             resolvedPath,
-	}, nil
+	}
+	if leaf.BookmarkOrigin.Valid {
+		target.BookmarkOriginChanged = leaf.BookmarkOrigin.String != browserBookmarkOrigin(target)
+		target.IgnoreCertErrors = target.IgnoreCertErrors && !target.BookmarkOriginChanged
+	}
+	return target, nil
 }
 
 func resolvedProtocolForWebNode(node *webNode, nodes map[string]*webNode) (sql.NullInt64, error) {

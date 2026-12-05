@@ -1,5 +1,6 @@
 declare const React: typeof import('react');
 declare const createRoot: typeof import('react-dom/client').createRoot;
+declare const flushSync: typeof import('react-dom').flushSync;
 declare const assert: typeof import('node:assert/strict');
 declare const WebSurface: typeof import('../../src/components/WebSurface').WebSurface;
 declare const BrowserSessionSurface: typeof WebSurface;
@@ -83,16 +84,17 @@ async function runWebBrowserTests() {
   let props = { isActive: true, isAuthorized: true, isOccluded: false, bitwardenOpen: false };
   let hostHeight = '100vh';
   let hostWidth = '100%';
-  const render = async (patch = {}, nextProps = {}) => {
+  const renderSurface = (patch = {}, nextProps = {}) => {
     session = { ...session, ...patch };
     props = { ...props, ...nextProps };
-    await React.act(async () => {
-      root.render(
-        <div style={{ height: hostHeight, width: hostWidth }}>
-          <WebSurface session={session} {...props} onReconnect={(id) => reconnects.push(id)} />
-        </div>,
-      );
-    });
+    root.render(
+      <div style={{ height: hostHeight, width: hostWidth }}>
+        <WebSurface session={session} {...props} onReconnect={(id) => reconnects.push(id)} />
+      </div>,
+    );
+  };
+  const render = async (patch = {}, nextProps = {}) => {
+    await React.act(async () => renderSurface(patch, nextProps));
     await new Promise(requestAnimationFrame);
   };
   const click = async (label: string) => {
@@ -188,6 +190,37 @@ async function runWebBrowserTests() {
   await render({ webBrowser: { ...session.webBrowser, vpnStatus: 'active' } });
   assert.ok(document.body.textContent?.includes("Office's OpenVPN ACTIVE"));
   assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
+
+  const certificateWarning = {
+    id: '39dc733d-d52e-48da-8d1b-a2f170ed190f',
+    origin: 'https://gateway.internal:8443',
+    code: 'ERR_CERT_AUTHORITY_INVALID',
+  };
+  await render({
+    webBrowser: { ...session.webBrowser, tabs: [{ ...first, certificateWarning }, second, third] },
+  });
+  const interstitial = document.getElementById('browser-certificate-heading')!.closest('section')!;
+  assert.ok(interstitial.closest('[role=tabpanel]'));
+  assert.ok(interstitial.textContent?.includes(certificateWarning.origin));
+  assert.ok(interstitial.textContent?.includes(certificateWarning.code));
+  assert.equal(document.activeElement?.textContent?.trim(), 'Go back');
+  assert.equal(nativeVisible, false);
+  assert.equal(bounds.at(-1).capturePreview, false);
+  await textClick('Continue for this session');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'certificate-continue',
+    tabId: 'one',
+    warningId: certificateWarning.id,
+  });
+  await key(document.activeElement!, 'Escape');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'certificate-back',
+    tabId: 'one',
+    warningId: certificateWarning.id,
+  });
+  await render({ webBrowser: { ...session.webBrowser, tabs: [first, second, third] } });
 
   for (const interruption of ['tab', 'newer-command', 'lock']) {
     let rejectReload!: (error: Error) => void;
@@ -328,14 +361,16 @@ async function runWebBrowserTests() {
     assert.ok(acknowledgements.every((ack) => ack.decoded && ack.paintedFrames > 0));
     const firstPreviewId = acknowledgements.at(-1)!.id;
 
-    // Selecting Edit closes the tree menu before the connection dialog opens.
-    await render({}, { isOccluded: false });
-    assert.equal(nativeVisible, true);
-    assert.ok(preview(), 'Keep the painted preview beneath the live page during restoration');
-    delayDecode = true;
-    await render({}, { isOccluded: true });
+    // Selecting Edit can close the menu and open the dialog before the next paint.
+    await React.act(async () => {
+      flushSync(() => renderSurface({}, { isOccluded: false }));
+      assert.equal(nativeVisible, true);
+      assert.ok(preview(), 'Keep the painted preview beneath the live page during restoration');
+      delayDecode = true;
+      flushSync(() => renderSurface({}, { isOccluded: true }));
+      assert.ok(preview(), 'Opening the editor must not clear the previous painted frame');
+    });
     await waitFor(() => pendingDecodes.length > 0);
-    assert.ok(preview(), 'Opening the editor must not clear the previous painted frame');
     assert.equal(nativeVisible, true);
     await finishDecode();
     await frames(2);
@@ -713,12 +748,10 @@ async function runWebBrowserTests() {
   const addressBounds = addressForm.getBoundingClientRect();
   for (const button of toolbar.querySelectorAll('button')) {
     const controls = button.getBoundingClientRect();
-    assert.ok(controls.right <= toolbarBounds.right && controls.bottom <= addressBounds.top);
+    assert.ok(controls.right <= toolbarBounds.right && controls.bottom <= toolbarBounds.bottom);
+    assert.ok(controls.top <= addressBounds.bottom && controls.bottom >= addressBounds.top);
   }
-  assert.ok(
-    addressBounds.width >= toolbarBounds.width - 24,
-    'Narrow panes need a full address row',
-  );
+  assert.ok(addressBounds.width >= 80, 'Narrow panes retain a usable address field');
   const pageBounds = canvas.getBoundingClientRect();
   const browserBounds = section.getBoundingClientRect();
   assert.equal(pageBounds.top, toolbarBounds.bottom);

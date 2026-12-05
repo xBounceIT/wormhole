@@ -186,6 +186,7 @@ interface WormholeWorkspaceNode {
   rdp?: WormholeWorkspaceRdpSettings;
   httpIgnoreCertErrors?: boolean;
   httpPath?: string;
+  browserBookmark?: { url?: string; tunnelConfigId?: string; unavailable?: boolean };
   serialBaudRate?: number;
   serialDataBits?: number;
   serialStopBits?: number;
@@ -1008,6 +1009,7 @@ interface Window {
     openWebSession(request: {
       sessionId: string;
       attempt: number;
+      blank?: true;
       nodeId?: string;
       address?: string;
       port?: number;
@@ -1015,6 +1017,17 @@ interface Window {
       ignoreCertErrors?: boolean;
       tunnelConfigId?: string;
     }): Promise<WormholeWebTarget>;
+    browserBookmarkIcons(
+      lookups: import('../electron/browser-bookmark-icons').BookmarkIconLookup[],
+    ): Promise<(string | null)[]>;
+    onBrowserBookmarkIconsChanged(callback: () => void): () => void;
+    browserBookmarkDraft(request: {
+      sessionId: string;
+      tabId: string;
+    }): Promise<import('../electron/web-browser-tabs').BrowserBookmarkDraft>;
+    saveBrowserBookmark(
+      request: import('../electron/web-browser-tabs').BrowserBookmarkWrite,
+    ): Promise<{ id: string }>;
     setWebSessionBounds(request: {
       sessionId: string;
       x: number;

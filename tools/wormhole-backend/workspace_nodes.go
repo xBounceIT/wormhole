@@ -42,6 +42,8 @@ type workspaceNodeWriteRequest struct {
 	SerialParity         int                   `json:"serialParity"`
 	SerialFlowControl    int                   `json:"serialFlowControl"`
 	RDP                  *workspaceRdpSettings `json:"rdp"`
+	// Internal callers can supply a path separately from the host.
+	httpPath string
 }
 
 type normalizedWorkspaceNode struct {
@@ -370,6 +372,9 @@ func normalizeWorkspaceNodeWrite(
 			parsedHost, parsedPort, parsedPath, err := parseWebAddressTarget(host)
 			if err != nil {
 				return normalizedWorkspaceNode{}, err
+			}
+			if request.httpPath != "" {
+				parsedPath = request.httpPath
 			}
 			persistedPath, err := normalizePersistedWebPath(parsedPath)
 			if err != nil {

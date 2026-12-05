@@ -125,6 +125,7 @@ test('native web sessions honor zoom controls and confirmation dialog visibility
           });
         };
         Object.assign(manager, {
+          certificateTabs: new WeakMap(),
           surfaces: new Map([['session', { owner, view, disposed: false, tabs }]]),
           bitwardenPopups: new Map(), sendEvent: () => {},
         });

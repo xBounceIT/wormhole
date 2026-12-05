@@ -10,6 +10,7 @@ import (
 type workspaceMigration struct {
 	id        string
 	ensure    func(context.Context, *sql.Conn) error
+	apply     func(context.Context, *sql.Conn) error
 	transform []string
 }
 
@@ -345,6 +346,15 @@ WHERE HttpPath IS NOT NULL
 				})
 			},
 		},
+		{
+			id: "0022_browser_bookmarks",
+			ensure: func(ctx context.Context, connection *sql.Conn) error {
+				return ensureWorkspaceColumns(ctx, connection, "Nodes", []workspaceColumn{
+					{"BrowserBookmarkOrigin", "TEXT NULL"},
+				})
+			},
+			apply: migrateBrowserBookmarks,
+		},
 	}
 	for _, migration := range migrations {
 		if err := applyWorkspaceMigration(ctx, connection, migration); err != nil {
@@ -387,6 +397,11 @@ func applyWorkspaceMigration(
 	}
 	if applied != 0 {
 		return nil
+	}
+	if migration.apply != nil {
+		if err := migration.apply(ctx, connection); err != nil {
+			return fmt.Errorf("cannot apply Wormhole migration %s: %w", migration.id, err)
+		}
 	}
 	for _, statement := range migration.transform {
 		if _, err := connection.ExecContext(ctx, statement); err != nil {
