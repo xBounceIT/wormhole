@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -168,5 +169,25 @@ WHERE Id = ?;`, id); err != nil {
 	if err := database.QueryRow("SELECT Name, Notes, CredentialId FROM Nodes WHERE Id = ?", id).Scan(&name, &notes, &reference); err != nil ||
 		name != "Renamed" || notes != "keep this" || reference.String != "retained" {
 		t.Fatalf("bookmark edit changed legacy metadata: %q %q %v, %v", name, notes, reference, err)
+	}
+}
+
+func TestSaveBrowserBookmarkAcceptsLongPathOnCreateAndEdit(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "bookmarks.db")
+	if err := ensureElectronWorkspaceSchema(databasePath); err != nil {
+		t.Fatal(err)
+	}
+	address := "https://demo.test:8443/" + strings.Repeat("x", 4095)
+	id, _, err := saveBrowserBookmark(databasePath, browserBookmarkRequest{Name: "Demo", URL: address})
+	if err != nil {
+		t.Fatalf("create bookmark with a 4096-byte path: %v", err)
+	}
+	edited := strings.TrimSuffix(address, "x") + "y"
+	if _, changed, err := saveBrowserBookmark(databasePath, browserBookmarkRequest{ID: id, Name: "Demo", URL: edited}); err != nil || changed {
+		t.Fatalf("edit bookmark with a 4096-byte path: changed origin %v, error %v", changed, err)
+	}
+	target, err := resolveWebTarget(databasePath, webTargetRequest{NodeID: id})
+	if err != nil || target.URL != edited {
+		t.Fatalf("resolve edited bookmark: correct URL %v, error %v", target.URL == edited, err)
 	}
 }

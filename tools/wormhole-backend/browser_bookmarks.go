@@ -101,7 +101,8 @@ func saveBrowserBookmark(databasePath string, request browserBookmarkRequest) (s
 		tunneled := request.TunnelConfigID != ""
 		id, err := createWorkspaceNode(databasePath, workspaceNodeWriteRequest{
 			ParentID: request.ParentID, Kind: "connection", Name: name, Protocol: target.Protocol,
-			Host: target.URL, Port: target.Port, TunnelEnabled: &tunneled, TunnelConfigID: request.TunnelConfigID,
+			Host: target.Host, Port: target.Port, httpPath: target.path,
+			TunnelEnabled: &tunneled, TunnelConfigID: request.TunnelConfigID,
 			CredentialMode: 1,
 		})
 		return id, false, err
