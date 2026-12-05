@@ -193,6 +193,14 @@ func updateWorkspaceNode(databasePath string, request workspaceNodeWriteRequest)
 		return err
 	}
 	defer secretChange.rollback()
+	newBrowserTrust := false
+	if node.protocol.Int64 == 4 && request.HTTPIgnoreCertErrors != nil && *request.HTTPIgnoreCertErrors {
+		var previous sql.NullInt64
+		if err := tx.QueryRow("SELECT HttpIgnoreCertErrors FROM Nodes WHERE lower(Id) = ?;", node.id).Scan(&previous); err != nil {
+			return err
+		}
+		newBrowserTrust = previous.Int64 == 0
+	}
 	var result sql.Result
 	if node.kind == workspaceNodeFolder {
 		// Electron's folder editor exposes only identity, credential, SSH auto-sudo, and tunnel
@@ -265,6 +273,11 @@ WHERE lower(Id) = ? AND Kind = ?;`,
 	}
 	if affected == 0 {
 		return errors.New("workspace node was not found")
+	}
+	if newBrowserTrust {
+		if err := scopeNewBrowserTrust(tx, node.id); err != nil {
+			return fmt.Errorf("could not scope the HTTP certificate setting: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("could not update workspace node: %w", err)

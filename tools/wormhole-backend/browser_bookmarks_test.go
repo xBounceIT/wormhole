@@ -259,3 +259,59 @@ func TestConnectionBrowserBookmarksStayWithOwner(t *testing.T) {
 		t.Fatalf("removal affected the connection: %+v", tree[0])
 	}
 }
+
+func TestBrowserConnectionEnablingTrustScopesItToCurrentOrigin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workspace.db")
+	if err := ensureElectronWorkspaceSchema(path); err != nil {
+		t.Fatal(err)
+	}
+	checked := true
+	request := workspaceNodeWriteRequest{
+		Name: "Browser", Kind: "connection", Protocol: "https", Host: "old.example.test",
+		HTTPIgnoreCertErrors: &checked,
+	}
+	id, err := createWorkspaceNode(path, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := openDatabase(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec("UPDATE Nodes SET BrowserBookmarkOrigin = ? WHERE Id = ?;", "https://old.example.test:443/", id); err != nil {
+		t.Fatal(err)
+	}
+	request.ID = id
+	request.Host = "current.example.test"
+	update := func() {
+		t.Helper()
+		if err := updateWorkspaceNode(path, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolvesTrust := func() bool {
+		t.Helper()
+		target, err := resolveWebTarget(path, webTargetRequest{NodeID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target.IgnoreCertErrors
+	}
+	update()
+	if resolvesTrust() {
+		t.Fatal("editing the address with the checkbox unchanged transferred legacy trust")
+	}
+	checked = false
+	update()
+	checked = true
+	update()
+	if !resolvesTrust() {
+		t.Fatal("explicitly enabling trust did not scope it to the current origin")
+	}
+	request.Host = "another.example.test"
+	update()
+	if resolvesTrust() {
+		t.Fatal("editing the address with the checkbox unchanged transferred the new trust")
+	}
+}

@@ -1327,6 +1327,11 @@ func importBackupContext(
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
+		if raw, present := (*node)["browserBookmarks"]; present {
+			if err := validateBackupBrowserBookmarks(raw, backupObjectString(*node, "id")); err != nil {
+				return result, err
+			}
+		}
 		if raw, present := (*node)["notes"]; present {
 			if _, err := parseWorkspaceNotesJSON(raw); err != nil {
 				return result, errors.New("Backup contains invalid connection notes.")
@@ -1392,6 +1397,37 @@ func importBackupContext(
 		result.TunnelsImported, result.TunnelsSkipped, len(result.Warnings))
 	reportOperationProgress(progress, "complete", "Backup import complete.", 100)
 	return result, nil
+}
+
+func validateBackupBrowserBookmarks(raw json.RawMessage, ownerID string) error {
+	invalid := errors.New("Backup contains invalid Browser bookmarks.")
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return invalid
+	}
+	if value == nil {
+		return nil
+	}
+	bookmarks, err := decodeBrowserBookmarks(sql.NullString{String: *value, Valid: true})
+	if err != nil || len(bookmarks) > maxConnectionBrowserBookmarks {
+		return invalid
+	}
+	seen := make(map[string]struct{}, len(bookmarks))
+	for _, bookmark := range bookmarks {
+		id, ok := canonicalBackupID(bookmark.ID)
+		if !ok || id != bookmark.ID || id == normalizeID(ownerID) || !validBrowserBookmarkName(bookmark.Name) {
+			return invalid
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return invalid
+		}
+		seen[id] = struct{}{}
+		target, err := parseBrowserBookmarkURL(bookmark.URL)
+		if err != nil || target.URL != bookmark.URL {
+			return invalid
+		}
+	}
+	return nil
 }
 
 func normalizeBackupPayloadLists(payload *backupPayload) {

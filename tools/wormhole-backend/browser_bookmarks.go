@@ -62,6 +62,27 @@ UPDATE Nodes SET BrowserBookmarkOrigin = ? WHERE Id = ?;`,
 	return nil
 }
 
+func scopeNewBrowserTrust(tx *sql.Tx, id string) error {
+	nodes, err := queryWebNodes(context.Background(), tx, workspaceQuotedIdentifier)
+	if err != nil {
+		return err
+	}
+	stored := nodes[id]
+	if stored == nil {
+		return errors.New("Browser connection was not found.")
+	}
+	leaf := *stored
+	// A missing VPN definition must not change the origin of the trust setting.
+	// Only this lookup bypasses route resolution. Browser opens still resolve the VPN.
+	leaf.TunnelEnabled = sql.NullInt64{Valid: true}
+	var origin string
+	if target, err := resolveWebTargetFromNodes(&leaf, nodes); err == nil {
+		origin = browserBookmarkOrigin(target)
+	}
+	_, err = tx.Exec("UPDATE Nodes SET BrowserBookmarkOrigin = ? WHERE Id = ?;", origin, leaf.ID)
+	return err
+}
+
 func browserBookmarkOrigin(target webTargetResponse) string {
 	origin, _ := buildWebURL(target.Protocol, strings.ToLower(target.Host), target.Port)
 	return origin

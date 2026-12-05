@@ -287,7 +287,7 @@ export function BrowserBookmarks({
                   : 'Bookmark this page'
                 : 'Browser bookmarks'}
           </DialogTitle>
-          <DialogDescription className={editor ? undefined : 'sr-only'}>
+          <DialogDescription className={editor || removal ? undefined : 'sr-only'}>
             {removal
               ? `Remove “${removal.name}” from this Browser connection?`
               : editor
