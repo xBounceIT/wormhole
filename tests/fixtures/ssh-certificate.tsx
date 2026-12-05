@@ -445,6 +445,8 @@ window.runCertificateTests = async () => {
   assert.equal((document.getElementById('credential-kind') as HTMLButtonElement).disabled, true);
   window.wormhole = {
     ...bridge,
+    hideTreeTooltip: () => {},
+    onDismissTreeMenu: () => () => {},
     createCredential: async (request) => {
       requests.push(request);
       return saved;
@@ -534,7 +536,9 @@ window.runCertificateTests = async () => {
   const editSaved = async () => {
     const row = button('Saved certificate target', document);
     await React.act(async () =>
-      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 })),
+      row.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }),
+      ),
     );
     await tick();
     const edit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
