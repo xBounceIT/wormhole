@@ -150,6 +150,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 	if err != nil {
 		return "", fmt.Errorf("could not create workspace node: %w", err)
 	}
+	if node.protocol.Int64 == 4 && request.HTTPIgnoreCertErrors != nil && *request.HTTPIgnoreCertErrors {
+		if err := scopeNewBrowserTrust(tx, node.id); err != nil {
+			return "", fmt.Errorf("could not scope the HTTP certificate setting: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return "", fmt.Errorf("could not create workspace node: %w", err)
 	}

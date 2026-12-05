@@ -284,16 +284,7 @@ func TestBrowserConnectionEnablingTrustScopesItToCurrentOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database, err := openDatabase(path, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	if _, err := database.Exec("UPDATE Nodes SET BrowserBookmarkOrigin = ? WHERE Id = ?;", "https://old.example.test:443/", id); err != nil {
-		t.Fatal(err)
-	}
 	request.ID = id
-	request.Host = "current.example.test"
 	update := func() {
 		t.Helper()
 		if err := updateWorkspaceNode(path, request); err != nil {
@@ -308,9 +299,18 @@ func TestBrowserConnectionEnablingTrustScopesItToCurrentOrigin(t *testing.T) {
 		}
 		return target.IgnoreCertErrors
 	}
+	if !resolvesTrust() {
+		t.Fatal("creating a Browser connection did not enable trust for its original origin")
+	}
+	request.Host = "old.example.test/console"
+	update()
+	if !resolvesTrust() {
+		t.Fatal("editing only the path removed trust for the same origin")
+	}
+	request.Host = "current.example.test"
 	update()
 	if resolvesTrust() {
-		t.Fatal("editing the address with the checkbox unchanged transferred legacy trust")
+		t.Fatal("editing the address with the checkbox unchanged transferred trust from creation")
 	}
 	checked = false
 	update()
