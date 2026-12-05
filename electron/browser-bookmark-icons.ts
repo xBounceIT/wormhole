@@ -8,7 +8,12 @@ const bookmarkIconSize = 32;
 const bookmarkIconByteLimit = 4608;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-export type BookmarkIconLookup = { id: string; url: string; tunnelConfigId?: string };
+export type BookmarkIconLookup = {
+  id: string;
+  url: string;
+  tunnelConfigId?: string;
+  connectionId?: string;
+};
 type BookmarkIcon = { key: string; png: string };
 
 export function bookmarkIconKey(url: string) {

@@ -69,7 +69,7 @@ test('Quick Connect maps the selected tunnel only when routing is supported and 
   assert.equal(quickConnectTunnelId('serial', tunnelID), undefined);
 });
 
-test('only Quick Connect offers Browser in the shared connection editor', async (context) => {
+test('Quick Connect and saved connections offer Browser in the shared editor', async (context) => {
   const require = createRequire(import.meta.url);
   const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replaceAll(
     '\r',
@@ -138,13 +138,13 @@ test('only Quick Connect offers Browser in the shared connection editor', async 
       for (const mode of ['quick', 'saved']) {
         await mount(mode);
         const options = [...document.querySelectorAll('option')];
-        assert.equal(options.filter(item => item.textContent === 'Browser').length, mode === 'quick' ? 1 : 0);
+        assert.equal(options.filter(item => item.textContent === 'Browser').length, 1);
         assert.equal(options.some(item => ['HTTP', 'HTTPS'].includes(item.textContent)), false);
-        if (mode === 'quick') {
+        {
           await choose('browser');
           assert.equal(state.protocol, 'https');
-          assert.equal(state.credential, 'none');
-          assert.equal(document.querySelector('label[for="connection-host"]').textContent, 'Website URL');
+          assert.equal(state.credential, mode === 'quick' ? 'none' : 'inherit');
+          assert.equal(document.querySelector('label[for="connection-host"]').textContent, mode === 'quick' ? 'Website URL' : 'Home page');
           const input = document.getElementById('connection-host'); input.focus();
           await address('http://device.test/admin?tab=network#routes');
           assert.equal(state.protocol, 'http');

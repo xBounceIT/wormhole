@@ -690,11 +690,26 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
       assert.equal(carousel(), null);
     }
 
+    if (!slides.length) {
+      let checked = false;
+      await mountApp({
+        currentVersion: version,
+        claimVisualChangelog: async (hasChangelog) => {
+          checked = true;
+          assert.equal(hasChangelog, false);
+          return { claimed: false };
+        },
+      });
+      assert.equal(checked, true, 'Record the release without a changelog');
+      assert.equal(carousel(), null);
+      return;
+    }
+
     await mountApp({ currentVersion: version, claimVisualChangelog: checkVisualChangelog });
     await waitFor(() => carousel() !== null, 'Changelog did not open for its release');
     assert.equal(claims, 1, 'StrictMode must send one claim');
     assert.equal(overlayState(), 'true', 'Native session surfaces must stay below the dialog');
-    assert.equal(title(), slides[0].title);
+    assert.equal(title(), slides[0]!.title);
     const bounds = carousel()!.getBoundingClientRect();
     assert.ok(bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0);
 
@@ -703,7 +718,7 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
       await clickElement(button('Next'));
       assert.equal(title(), slides[1]!.title, 'Next must advance the carousel');
       await clickElement(button('Back'));
-      assert.equal(title(), slides[0].title, 'Back must show the previous slide');
+      assert.equal(title(), slides[0]!.title, 'Back must show the previous slide');
       await keypress('Right');
       assert.equal(title(), slides[1]!.title, 'Arrow navigation must retain focus after Back');
     } else {

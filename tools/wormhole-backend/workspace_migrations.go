@@ -353,7 +353,15 @@ WHERE HttpPath IS NOT NULL
 					{"BrowserBookmarkOrigin", "TEXT NULL"},
 				})
 			},
-			apply: migrateBrowserBookmarks,
+			apply: scopeLegacyBrowserTrust,
+		},
+		{
+			id: "0023_connection_browser_bookmarks",
+			ensure: func(ctx context.Context, connection *sql.Conn) error {
+				return ensureWorkspaceColumns(ctx, connection, "Nodes", []workspaceColumn{
+					{"BrowserBookmarks", "TEXT NULL"},
+				})
+			},
 		},
 	}
 	for _, migration := range migrations {

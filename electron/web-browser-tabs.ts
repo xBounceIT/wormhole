@@ -55,6 +55,8 @@ export type BrowserBookmarkDraft = {
 export type BrowserBookmarkWrite = BrowserBookmarkDraft & {
   id?: string;
   parentId?: string;
+  ownerId?: string;
+  remove?: boolean;
 };
 
 export function bookmarkableBrowserURL(value: string): URL | undefined {

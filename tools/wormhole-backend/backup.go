@@ -271,6 +271,7 @@ var backupNodeColumns = []backupColumn{
 	{DB: "SerialFlowControl", JSON: "serialFlowControl", Kind: backupInteger, SQLType: "INTEGER NULL"},
 	{DB: "HttpIgnoreCertErrors", JSON: "httpIgnoreCertErrors", Kind: backupBoolean, SQLType: "INTEGER NULL"},
 	{DB: "BrowserBookmarkOrigin", JSON: "browserBookmarkOrigin", Kind: backupString, SQLType: "TEXT NULL"},
+	{DB: "BrowserBookmarks", JSON: "browserBookmarks", Kind: backupString, SQLType: "TEXT NULL"},
 	{DB: "TunnelEnabled", JSON: "tunnelEnabled", Kind: backupBoolean, SQLType: "INTEGER NULL"},
 	{DB: "TunnelConfigId", JSON: "tunnelConfigId", Kind: backupString, SQLType: "TEXT NULL"},
 	{DB: "CreatedAt", JSON: "createdAt", Kind: backupString, Required: true, Default: "", SQLType: "TEXT NOT NULL"},
