@@ -2375,7 +2375,34 @@ test('revoking a saved certificate exception closes its live tabs and rejects st
     .all()
     .map((view: { webContents: { isDestroyed(): boolean } }) => view.webContents);
   await h.open('copy', undefined, saved);
-  await h.open('strict-copy', undefined, { ...saved, ignoreCertErrors: false });
+  const strict = { ...saved, ignoreCertErrors: false };
+  await h.open('strict-copy', undefined, strict);
+  await h.open('approved-copy', undefined, strict);
+  const approved = h.manager.surfaces.get('approved-copy');
+  const approvedTabId = approved.tabs.activeId;
+  const approvedStrictView = approved.view;
+  const approvedView = new h.sandbox.WebContentsView({
+    webPreferences: { partition: 'temporary-approval' },
+  });
+  let retired = false;
+  h.manager.certificateTabs.set(approvedView, {
+    isolated: {
+      strictView: approvedStrictView,
+      origin: 'https://loopback.test',
+      enabled: true,
+      retire: () => {
+        retired = true;
+      },
+    },
+  });
+  approved.tabs.replaceSurface(approvedTabId, approvedView);
+  await h.open('warning-copy', undefined, strict);
+  const blocked = h.manager.surfaces.get('warning-copy');
+  h.manager.certificateTabs.get(blocked.view).pending = {
+    id: 'warning',
+    origin: 'https://loopback.test',
+    code: 'ERR_CERT_AUTHORITY_INVALID',
+  };
   await h.open('unrelated', undefined, { ...saved, nodeId: 'unrelated' });
   await h.open('quick-connect', '', { ignoreCertErrors: true });
 
@@ -2389,12 +2416,17 @@ test('revoking a saved certificate exception closes its live tabs and rejects st
     }
     return runBackend(action, request);
   };
-  const staleOpen = h.open('pending', undefined, saved);
+  const staleOpen = h.open('pending', undefined, strict);
   await extensionStarted.promise;
 
   h.manager.revokeSavedCertificateExceptions('saved');
   assert.equal(h.manager.surfaces.has('original'), false);
   assert.equal(h.manager.surfaces.has('copy'), false);
+  assert.equal(h.manager.surfaces.has('approved-copy'), false);
+  assert.equal(h.manager.surfaces.has('warning-copy'), false);
+  assert.equal(retired, true);
+  assert.equal(approvedStrictView.webContents.isDestroyed(), true);
+  assert.equal(approvedView.webContents.isDestroyed(), true);
   assert.ok(oldGuests.every((contents: { isDestroyed(): boolean }) => contents.isDestroyed()));
   for (const id of ['strict-copy', 'unrelated', 'quick-connect']) {
     assert.equal(h.manager.surfaces.has(id), true);
@@ -2442,7 +2474,7 @@ test('a replaced certificate guest cannot mark the restored strict tab as failed
   h.manager.close('browser-1');
 });
 
-test('an earlier blank reset cannot erase a new address-bar certificate warning', async () => {
+test('a blank reset remains the Back destination and cannot erase a later certificate warning', async () => {
   const h = browserHarness();
   await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
   const record = h.manager.surfaces.get('browser-1');
@@ -2478,6 +2510,8 @@ test('an earlier blank reset cannot erase a new address-bar certificate warning'
 
   const origin = 'https://127.0.0.1:8443';
   const original = origin + '/first';
+  contents.emit('did-navigate', {}, 'http://127.0.0.1:8080/previous', 200);
+  contents.emit('did-navigate', {}, 'about:blank', -1);
   await h.command('navigate', { url: original });
   observeCertificate(original);
   failCertificate(original);

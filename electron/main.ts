@@ -5359,7 +5359,7 @@ class WebSurfaceManager {
         );
       }
 
-      if (pending.certificateRevoked && target.ignoreCertErrors) {
+      if (pending.certificateRevoked) {
         throw new Error('The saved browser certificate settings changed. Reconnect to continue.');
       }
       const view = new WebContentsView({
@@ -7036,11 +7036,15 @@ class WebSurfaceManager {
       if (pending.nodeId === nodeId) pending.certificateRevoked = true;
     }
     for (const [sessionId, record] of this.surfaces) {
-      if (record.nodeId !== nodeId || !record.target.ignoreCertErrors) continue;
+      if (record.nodeId !== nodeId) continue;
+      const hasCertificateState = record.tabs.all().some((view) => {
+        const certificate = this.certificateTabs.get(view);
+        return certificate?.pending || certificate?.isolated;
+      });
+      if (!hasCertificateState && !record.target.ignoreCertErrors) continue;
       this.sendEvent(sessionId, record, 'failed', {
         error: 'The saved browser certificate settings changed. Reconnect to continue.',
       });
-      // Chromium can reuse certificate decisions and open TLS connections in this partition.
       this.close(sessionId);
     }
   }
@@ -7844,7 +7848,7 @@ class WebSurfaceManager {
       else update({ isLoading: false });
     });
     contents.on('did-navigate', (_event, url, httpResponseCode) => {
-      if (httpResponseCode > 0) certificate.lastPage = url;
+      if (httpResponseCode > 0 || url === 'about:blank') certificate.lastPage = url;
       // A blank reset can commit after Chromium observes a certificate for the next document.
       if (certificate.observed && certificate.observed.url === browserCertificateURL(url)?.href)
         certificate.observed = undefined;
