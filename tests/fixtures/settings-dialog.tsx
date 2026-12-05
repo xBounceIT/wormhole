@@ -670,7 +670,13 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     });
     const { slides, version } = latestRelease;
 
-    for (const currentVersion of [version.replace(/0$/, '1'), `${version}-preview.1`, '0.0.0']) {
+    for (const currentVersion of [
+      version.replace(/0$/, '1'),
+      `${version}-preview.1`,
+      '0.0.0',
+      '2.5.0',
+      '2.5.6',
+    ]) {
       let checked = false;
       await mountApp({
         currentVersion,
@@ -689,10 +695,21 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     assert.equal(claims, 1, 'StrictMode must send one claim');
     assert.equal(overlayState(), 'true', 'Native session surfaces must stay below the dialog');
     assert.equal(title(), slides[0].title);
-    assert.equal(button('Back'), undefined);
-    assert.equal(button('Next'), undefined);
     const bounds = carousel()!.getBoundingClientRect();
     assert.ok(bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0);
+
+    if (slides.length > 1) {
+      assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
+      await clickElement(button('Next'));
+      assert.equal(title(), slides[1]!.title, 'Next must advance the carousel');
+      await clickElement(button('Back'));
+      assert.equal(title(), slides[0].title, 'Back must show the previous slide');
+      await keypress('Right');
+      assert.equal(title(), slides[1]!.title, 'Arrow navigation must retain focus after Back');
+    } else {
+      assert.equal(button('Back'), undefined);
+      assert.equal(button('Next'), undefined);
+    }
 
     await clickElement(carousel()!.querySelector('[data-slot="dialog-close"]')!);
     await waitFor(() => carousel() === null, 'The close button did not dismiss the changelog');
