@@ -8,33 +8,6 @@ export type TreeContextMenuAction =
   | 'edit'
   | 'delete';
 
-export type TreeContextMenuRequest = {
-  kind: TreeContextMenuKind;
-  x: number;
-  y: number;
-};
-
-export function isTreeContextMenuRequest(value: unknown): value is TreeContextMenuRequest {
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    !('kind' in value) ||
-    !('x' in value) ||
-    !('y' in value)
-  ) {
-    return false;
-  }
-  return (
-    (value.kind === 'background' ||
-      value.kind === 'folder' ||
-      value.kind === 'connection' ||
-      value.kind === 'bookmark') &&
-    [value.x, value.y].every(
-      (coordinate) => typeof coordinate === 'number' && coordinate >= 0 && coordinate <= 65535,
-    )
-  );
-}
-
 type TreeContextMenuItem = { action: TreeContextMenuAction; label: string } | null;
 
 export function treeContextMenuItems(kind: TreeContextMenuKind): TreeContextMenuItem[] {

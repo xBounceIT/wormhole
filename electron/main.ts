@@ -47,11 +47,6 @@ import {
   type BookmarkIconLookup,
 } from './browser-bookmark-icons.js';
 import { AuthSession } from './auth-session.js';
-import {
-  isTreeContextMenuRequest,
-  treeContextMenuItems,
-  type TreeContextMenuAction,
-} from './tree-context-menu.js';
 import { TreeTooltipManager, type TreeTooltipRequest } from './tree-tooltip.js';
 import { parseWorkspaceNotes, workspaceNodeWriteMaxRequestBytes } from './workspace-notes.js';
 import { hasValidCredentialSecretLength } from './credential-secret-length.js';
@@ -701,6 +696,7 @@ function requestRendererCloseConfirmation(
     contents.once('destroyed', rendererGone);
     contents.once('render-process-gone', rendererGone);
     try {
+      contents.send('tree-menu:dismiss');
       contents.send('lifecycle:confirm-close', requestId, {
         activeSessionCount,
         action,
@@ -5014,7 +5010,6 @@ async function loadBitwardenExtensionWhenReady(
 }
 
 const treeTooltips = new TreeTooltipManager((options) => new BrowserWindow(options));
-const workspaceTreeMenus = new WeakMap<BrowserWindow, () => void>();
 
 class WebSurfaceManager {
   private readonly bookmarkIcons = new BrowserBookmarkIcons(
@@ -7674,7 +7669,7 @@ class WebSurfaceManager {
         record.view.getVisible() &&
         !record.owner.isDestroyed()
       ) {
-        record.owner.webContents.send('tree-menu:dismiss-folder');
+        record.owner.webContents.send('tree-menu:dismiss');
       }
     });
     contents.on('context-menu', (_event, params) => {
@@ -11231,7 +11226,6 @@ function registerIpcHandlers(
 
   ipcMain.handle('auth:lock', async (event) => {
     authLockRequested = true;
-    for (const window of BrowserWindow.getAllWindows()) workspaceTreeMenus.get(window)?.();
     clearFortinetIPsecDrafts();
     // A confirmation can still own Hello when idle locking starts. Cancel it
     // before waiting for mutations queued behind that interactive operation.
@@ -11435,62 +11429,11 @@ function registerIpcHandlers(
       return result;
     });
   });
-  ipcMain.handle('tree-menu:show', async (event, request: unknown) => {
-    if (!isTreeContextMenuRequest(request)) throw new Error('Tree menu request is invalid.');
-    const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner || !windowCloseCoordinators.has(owner) || workspaceTreeMenus.has(owner)) return;
-
-    const epoch = authSession.authorizationEpoch;
-    const isCurrent = () =>
-      !quitCleanupStarted &&
-      !isQuitting &&
-      !authLockRequested &&
-      isAuthorizationEpochCurrent(epoch) &&
-      !owner.isDestroyed() &&
-      owner.webContents === event.sender &&
-      event.senderFrame === owner.webContents.mainFrame;
-    if (!isCurrent()) return;
-
-    treeTooltips.hide(owner);
-    const { width, height } = owner.getContentBounds();
-    const zoom = owner.webContents.getZoomFactor();
-    let action: TreeContextMenuAction | undefined;
-    const menu = Menu.buildFromTemplate(
-      treeContextMenuItems(request.kind).map((item) =>
-        item
-          ? {
-              label: item.label,
-              click: () => {
-                action = item.action;
-              },
-            }
-          : { type: 'separator' },
-      ),
-    );
-    try {
-      return await new Promise<TreeContextMenuAction | undefined>((resolve) => {
-        workspaceTreeMenus.set(owner, () => {
-          resolve(undefined);
-          if (!owner.isDestroyed()) menu.closePopup(owner);
-        });
-        // The window's native popup owns menu input and stacks above every session
-        // surface. Opening it does not change the workspace's surface visibility.
-        menu.popup({
-          window: owner,
-          x: Math.max(0, Math.min(width - 1, Math.round(request.x * zoom))),
-          y: Math.max(0, Math.min(height - 1, Math.round(request.y * zoom))),
-          callback: () => setImmediate(() => resolve(isCurrent() ? action : undefined)),
-        });
-      });
-    } finally {
-      workspaceTreeMenus.delete(owner);
-    }
-  });
   ipcMain.handle('tree-tooltip:show', (event, request: unknown) => {
     if (quitCleanupStarted || isQuitting) return;
     if (!isTreeTooltipRequest(request)) throw new Error('Tree tooltip request is invalid.');
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!ownerWindow || ownerWindow.isDestroyed() || workspaceTreeMenus.has(ownerWindow)) return;
+    if (!ownerWindow || ownerWindow.isDestroyed()) return;
     treeTooltips.show(ownerWindow, request);
   });
   ipcMain.handle('tree-tooltip:hide', (event, placement: unknown) => {
@@ -12908,7 +12851,6 @@ function createWindow() {
   showFallbackTimer = setTimeout(showWindow, 10_000);
 
   window.webContents.on('did-start-loading', () => {
-    workspaceTreeMenus.get(window)?.();
     fortinetIPsecDrafts.discard(credentialSelectionOwner);
     failedWorkspaceWindows.delete(window);
     startupReadyWindows.delete(window);
@@ -12978,7 +12920,6 @@ function createWindow() {
     if (!window.isDestroyed()) window.close();
   });
   window.on('close', (event) => {
-    workspaceTreeMenus.get(window)?.();
     if (isQuitting || closeCoordinator.isComplete) return;
     event.preventDefault();
     void closeCoordinator
@@ -13022,7 +12963,6 @@ function createWindow() {
       });
   });
   window.once('closed', () => {
-    workspaceTreeMenus.get(window)?.();
     closeReason.dispose();
     treeTooltips.closeForWindow(window);
     webSurfaces.closeForWindow(window);
@@ -13155,7 +13095,6 @@ app.on('before-quit', (event) => {
   quitCleanupStarted = true;
   // Auxiliary tooltips have no renderer close-confirmation or teardown handlers.
   for (const window of BrowserWindow.getAllWindows()) {
-    workspaceTreeMenus.get(window)?.();
     treeTooltips.closeForWindow(window);
   }
   void (async () => {

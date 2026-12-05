@@ -379,14 +379,13 @@ test('a failed page load after hiding is discarded before the next hover', async
   assert.equal(second.shown, 1);
 });
 
-test('quit confirmation and native tree menus suppress tooltips until dismissed', () => {
+test('tooltips stay hidden during quit confirmation and cleanup', () => {
   const main = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const handler = main.slice(
     main.indexOf("  ipcMain.handle('tree-tooltip:show'"),
     main.indexOf("  ipcMain.handle('tree-tooltip:hide'"),
   );
   const owner = { isDestroyed: () => false };
-  const workspaceTreeMenus = new WeakMap<typeof owner, () => void>();
   const event = { sender: {} };
   const { request } = harness();
   let show!: (event: unknown, request: unknown) => void;
@@ -401,7 +400,6 @@ test('quit confirmation and native tree menus suppress tooltips until dismissed'
     },
     isTreeTooltipRequest: () => true,
     BrowserWindow: { fromWebContents: () => owner },
-    workspaceTreeMenus,
     treeTooltips: {
       show: () => {
         shows += 1;
@@ -412,10 +410,6 @@ test('quit confirmation and native tree menus suppress tooltips until dismissed'
   show(event, request);
   assert.equal(shows, 0);
   state.quitCleanupStarted = false;
-  workspaceTreeMenus.set(owner, () => undefined);
-  show(event, request);
-  assert.equal(shows, 0);
-  workspaceTreeMenus.delete(owner);
   show(event, request);
   assert.equal(shows, 1);
   state.isQuitting = true;

@@ -119,8 +119,11 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
         } });
         ipcMain.handle('test:input', async (_event, input) => {
           // Commit the hidden window's current hit-test regions before native hover input.
-          if (input.type === 'mouseMove') await window.webContents.capturePage();
-          window.webContents.sendInputEvent(input);
+          const inputs = Array.isArray(input) ? input : [input];
+          for (const event of inputs) {
+            if (event.type === 'mouseMove') await window.webContents.capturePage();
+            window.webContents.sendInputEvent(event);
+          }
         });
         ipcMain.handle('test:viewport', async (_event, width) => {
           const debuggerApi = window.webContents.debugger;
