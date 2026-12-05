@@ -1851,6 +1851,7 @@ function parseWorkspaceNodeWriteRequest(
   const kind = value.kind;
   const protocol = value.protocol;
   const host = typeof value.host === 'string' ? value.host.trim() : '';
+  const maxAddressLength = protocol === 'http' || protocol === 'https' ? 8192 : webMaxAddressLength;
   const port = value.port;
   const username = typeof value.username === 'string' ? value.username.trim() : '';
   const inlinePasswordAction = value.inlinePasswordAction;
@@ -1880,7 +1881,7 @@ function parseWorkspaceNodeWriteRequest(
     !validProtocol ||
     (kind === 'connection' && (protocol === '' || host.length === 0)) ||
     (kind === 'folder' && (protocol !== '' || host !== '')) ||
-    host.length > webMaxAddressLength ||
+    host.length > maxAddressLength ||
     username.length > credentialMaxUsernameLength ||
     typeof port !== 'number' ||
     !Number.isSafeInteger(port) ||

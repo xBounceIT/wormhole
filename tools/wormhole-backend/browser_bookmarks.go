@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 )
 
+const maxBrowserBookmarkURLBytes = 8192
+
 type browserBookmark struct {
 	URL            string `json:"url,omitempty"`
 	TunnelConfigID string `json:"tunnelConfigId,omitempty"`
@@ -91,7 +93,7 @@ func browserBookmarkOrigin(target webTargetResponse) string {
 func parseBrowserBookmarkURL(raw string) (webTargetResponse, error) {
 	invalid := errors.New("Enter an HTTP or HTTPS bookmark URL without credentials.")
 	raw = strings.TrimSpace(raw)
-	if len(raw) > 8192 || strings.Contains(raw, "\\") || strings.ContainsFunc(raw, unicode.IsControl) {
+	if len(raw) > maxBrowserBookmarkURLBytes || strings.Contains(raw, "\\") || strings.ContainsFunc(raw, unicode.IsControl) {
 		return webTargetResponse{}, invalid
 	}
 	address, err := url.Parse(raw)

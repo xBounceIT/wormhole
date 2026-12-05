@@ -16,6 +16,7 @@ const (
 	workspaceNodeConnection           = int64(1)
 	workspaceNotesMaxLength           = 16384
 	workspaceNodeWriteMaxRequestBytes = 256 * 1024
+	workspaceConnectionHostMaxRunes   = 4096
 )
 
 type workspaceNodeWriteRequest struct {
@@ -364,7 +365,10 @@ func normalizeWorkspaceNodeWrite(
 		}
 		node.protocol = sql.NullInt64{Int64: protocol, Valid: true}
 		host := strings.TrimSpace(request.Host)
-		if host == "" || utf8.RuneCountInString(host) > 4096 || strings.ContainsAny(host, "\r\n\x00") {
+		isWebConnection := protocol == 3 || protocol == 4
+		if host == "" || strings.ContainsAny(host, "\r\n\x00") ||
+			(isWebConnection && len(host) > maxBrowserBookmarkURLBytes) ||
+			(!isWebConnection && utf8.RuneCountInString(host) > workspaceConnectionHostMaxRunes) {
 			return normalizedWorkspaceNode{}, errors.New("workspace connection host is invalid")
 		}
 		if request.Port < 0 || request.Port > 65535 {
@@ -385,6 +389,9 @@ func normalizeWorkspaceNodeWrite(
 			parsedHost, parsedPort, parsedPath, err := parseWebAddressTarget(host)
 			if err != nil {
 				return normalizedWorkspaceNode{}, err
+			}
+			if utf8.RuneCountInString(parsedHost) > workspaceConnectionHostMaxRunes {
+				return normalizedWorkspaceNode{}, errors.New("workspace connection host is invalid")
 			}
 			if request.httpPath != "" {
 				parsedPath = request.httpPath

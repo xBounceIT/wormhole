@@ -190,6 +190,16 @@ func TestSaveBrowserBookmarkAcceptsLongPathOnCreateAndEdit(t *testing.T) {
 	if _, changed, err := saveBrowserBookmark(databasePath, browserBookmarkRequest{ID: id, Name: "Demo", URL: edited}); err != nil || changed {
 		t.Fatalf("edit bookmark with a 4096-byte path: changed origin %v, error %v", changed, err)
 	}
+	request := workspaceNodeWriteRequest{ID: id, Name: "Renamed", Kind: "connection", Protocol: "https", Host: edited}
+	if err := updateWorkspaceNode(databasePath, request); err != nil {
+		t.Fatalf("rename the initial bookmark through the connection editor: %v", err)
+	}
+	for _, invalid := range []string{edited + "z", "https://" + strings.Repeat("x", 4097) + "/"} {
+		request.Host = invalid
+		if err := updateWorkspaceNode(databasePath, request); err == nil {
+			t.Fatal("accepted an oversized path or host")
+		}
+	}
 	target, err := resolveWebTarget(databasePath, webTargetRequest{NodeID: id})
 	if err != nil || target.URL != edited {
 		t.Fatalf("resolve edited bookmark: correct URL %v, error %v", target.URL == edited, err)
