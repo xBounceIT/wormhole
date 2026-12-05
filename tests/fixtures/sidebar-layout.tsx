@@ -1538,15 +1538,9 @@ async function runAppIntegrationTests(handleOnly = false) {
       window.wormhole = undefined;
     }
   };
-  const checkWorkspaceFolderMenus = async () => {
-    const nativeRequests: { kind: string }[] = [];
+  const checkWorkspaceTreeMenus = async () => {
     window.wormhole = new Proxy(
-      {
-        platform: 'win32',
-        showTreeContextMenu: async (request: { kind: string }) => {
-          nativeRequests.push(request);
-        },
-      },
+      { platform: 'win32' },
       {
         get(target, key) {
           if (key in target) return Reflect.get(target, key);
@@ -1568,8 +1562,15 @@ async function runAppIntegrationTests(handleOnly = false) {
               {
                 id: 'menu-connection',
                 kind: 'connection',
-                name: 'Browser demo',
+                name: 'SSH demo',
+                protocol: 'ssh',
+              },
+              {
+                id: 'menu-bookmark',
+                kind: 'connection',
+                name: 'Bookmark demo',
                 protocol: 'https',
+                browserBookmark: { url: 'https://example.invalid/' },
               },
             ],
           },
@@ -1598,40 +1599,47 @@ async function runAppIntegrationTests(handleOnly = false) {
         });
       };
 
-      for (const name of ['Root folder', 'Nested folder']) {
-        const row = rows.find((element) => element.textContent?.trim() === name)!;
-        await openMenu(row);
-        await waitFor(() => Boolean(menu()), name + ' must open the shared menu');
+      const rowNamed = (name: string) => rows.find((row) => row.textContent?.trim() === name)!;
+      const folderActions = ['New subfolder', 'New connection here', 'Edit', 'Delete'];
+      const backgroundActions = ['New folder', 'New connection'];
+      const cases: [HTMLElement, string[]][] = [
+        [rowNamed('Root folder'), folderActions],
+        [rowNamed('Nested folder'), folderActions],
+        [
+          rowNamed('SSH demo'),
+          [...backgroundActions, 'Show credentials', 'Duplicate connection', 'Edit', 'Delete'],
+        ],
+        [rowNamed('Bookmark demo'), [...backgroundActions, 'Edit bookmark', 'Remove bookmark']],
+        [query('[data-connection-tree]'), backgroundActions],
+      ];
+      for (const [target, actions] of cases) {
+        await openMenu(target);
+        await waitFor(() => Boolean(menu()), 'The workspace must open the shared menu');
+        assert.equal(
+          document.querySelectorAll('[data-slot="context-menu-content"][data-state="open"]').length,
+          1,
+        );
         assert.deepEqual(
           [...menu()!.querySelectorAll('[role="menuitem"]')].map((item) =>
             item.textContent?.trim(),
           ),
-          ['New subfolder', 'New connection here', 'Edit', 'Delete'],
+          actions,
         );
         await waitFor(() => {
           const bounds = menu()!.getBoundingClientRect();
           const sidebar = query('[data-sidebar-surface]').getBoundingClientRect();
           return bounds.left >= sidebar.left && bounds.right <= sidebar.right;
-        }, 'The folder menu must fit within the sidebar next to native sessions');
+        }, 'The tree menu must fit within the sidebar next to native sessions');
         assert.ok(query('[data-native-overlay-open="false"]'));
-        assert.deepEqual(nativeRequests, []);
         await keypress('Escape');
         await waitFor(
           () =>
             !menu() &&
-            document.activeElement === row &&
+            (!target.matches('[data-connection-tree-row]') || document.activeElement === target) &&
             Boolean(query('[data-native-overlay-open="false"]')),
           'Escape must restore row focus and release shared surface occlusion',
         );
       }
-
-      await openMenu(rows.find((element) => element.textContent?.trim() === 'Browser demo')!);
-      await openMenu(query('[data-connection-tree]'));
-      assert.deepEqual(
-        nativeRequests.map(({ kind }) => kind),
-        ['connection', 'background'],
-      );
-      assert.equal(menu(), null);
     } finally {
       window.wormhole = undefined;
     }
@@ -2364,7 +2372,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       await checkNativeRdpTabOverlays();
       return;
     }
-    await checkWorkspaceFolderMenus();
+    await checkWorkspaceTreeMenus();
     await checkSessionTabContextTooltip();
     await window.sidebarObserve('mount');
     await mount([
