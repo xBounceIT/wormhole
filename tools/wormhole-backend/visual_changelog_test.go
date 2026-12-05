@@ -29,6 +29,8 @@ func TestVisualChangelogClaimThroughBackendCLI(t *testing.T) {
 		{"2.4.0", true, false, false},
 		{"2.5.1", false, false, true},
 		{"2.5.1", false, false, false},
+		{"2.6.0", true, true, true},
+		{"2.6.0", true, false, false},
 		{"2.9.0", true, true, true},
 		{"2.10.0", true, true, true},
 		{"3.0.0", true, true, true},

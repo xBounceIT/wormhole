@@ -689,18 +689,11 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     assert.equal(claims, 1, 'StrictMode must send one claim');
     assert.equal(overlayState(), 'true', 'Native session surfaces must stay below the dialog');
     assert.equal(title(), slides[0].title);
-    assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
+    assert.equal(button('Back'), undefined);
+    assert.equal(button('Next'), undefined);
     const bounds = carousel()!.getBoundingClientRect();
     assert.ok(bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0);
 
-    if (slides.length > 1) {
-      await clickElement(button('Next'));
-      assert.equal(title(), slides[1]!.title, 'Next must advance the carousel');
-      await clickElement(button('Back'));
-      assert.equal(title(), slides[0].title, 'Back must show the previous slide');
-      await keypress('Right');
-      assert.equal(title(), slides[1]!.title, 'Arrow navigation must retain focus after Back');
-    }
     await clickElement(carousel()!.querySelector('[data-slot="dialog-close"]')!);
     await waitFor(() => carousel() === null, 'The close button did not dismiss the changelog');
     assert.equal(overlayState(), 'false');
@@ -818,7 +811,9 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
       const image = carousel()!.querySelector('img')!;
       await image.decode();
       assert.equal(image.currentSrc, poster, 'Reduced motion must select the static GIF preview');
-      await clickElement(button('Next'));
+      assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
+      await keypress('Right');
+      assert.equal(title(), 'Video preview');
       const player = carousel()!.querySelector('video')!;
       assert.equal(player.controls, true);
       assert.equal(player.autoplay, false);
