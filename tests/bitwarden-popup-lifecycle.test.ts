@@ -553,7 +553,7 @@ test('pending storage and failed installers cannot leave the mutation guard or c
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(harness.manager.bitwardenStoragePaused, true);
   assert.deepEqual(harness.events, []);
-  await assert.rejects(harness.update(), /Close every HTTPS tab/);
+  await assert.rejects(harness.update(), /Close every Browser/);
   assert.equal(
     harness.manager.bitwardenStoragePaused,
     true,
@@ -564,7 +564,7 @@ test('pending storage and failed installers cannot leave the mutation guard or c
   assert.equal(harness.manager.bitwardenStoragePaused, false);
   assert.equal(harness.manager.bitwardenExtensionMutation.canAutoMutate, true);
   const release = harness.manager.bitwardenExtensionMutation.reserveUse();
-  await assert.rejects(harness.update(), /Close every HTTPS tab/);
+  await assert.rejects(harness.update(), /Close every Browser/);
   assert.equal(harness.manager.bitwardenStoragePaused, false);
   release();
   await harness.update();
@@ -583,6 +583,8 @@ function popupHarness({
   flush,
   dialogClosed = Promise.resolve(),
   failReport = false,
+  vaultOnly = false,
+  installed = true,
 }: {
   hydrated?: boolean;
   failSync?: boolean;
@@ -593,6 +595,8 @@ function popupHarness({
   flush?: () => Promise<void>;
   dialogClosed?: Promise<void>;
   failReport?: boolean;
+  vaultOnly?: boolean;
+  installed?: boolean;
 } = {}) {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const start = source.indexOf('  async openBitwardenPopup(');
@@ -607,9 +611,27 @@ function popupHarness({
   const background = {};
   let visible = false;
   let loaded = false;
+  let nextContentsId = 0;
+  let shellCurrent = true;
+  let pageURLReads = 0;
+  const popupPartitions: string[] = [];
+  const extensionLoads: unknown[][] = [];
+  let filterVaultRequest:
+    | ((
+        details: { url: string; resourceType: string },
+        callback: (result: { cancel: boolean }) => void,
+      ) => void)
+    | undefined;
+
   const contents = () =>
     Object.assign(new EventEmitter(), {
+      id: ++nextContentsId,
       isDestroyed: () => false,
+      getURL: () => {
+        pageURLReads++;
+        return 'https://fixture.test/';
+      },
+      setWebRTCIPHandlingPolicy: () => {},
       setWindowOpenHandler: () => {},
       close: () => {},
       send: (_channel: string, event: unknown) => events.push(event),
@@ -627,12 +649,32 @@ function popupHarness({
   const context = {
     WebContentsView: class {
       webContents = contents();
+      constructor(options: { webPreferences: { partition: string } }) {
+        popupPartitions.push(options.webPreferences.partition);
+      }
       setBounds() {}
       setVisible(value: boolean) {
         visible = value;
       }
     },
     authSession: { authorizationEpoch: 1 },
+    runBackend: async () => ({
+      enabled: installed,
+      installed: installed
+        ? { path: '/fixture-extension', version: '1', defaultPopup: 'popup.html' }
+        : null,
+    }),
+    electronSession: {
+      fromPartition: () => ({
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        webRequest: {
+          onBeforeRequest: (handler: typeof filterVaultRequest) => {
+            filterVaultRequest = handler;
+          },
+        },
+      }),
+    },
     isAuthorizationEpochCurrent: () => authorized,
     mcpApprovalWindowCoordinator: coordinator,
     bitwardenExtensionHostMaxListeners: 50,
@@ -670,6 +712,12 @@ function popupHarness({
   );
   Object.assign(manager, {
     bitwardenPopupOpens: new KeyedSingleFlight(),
+    bitwardenExtensionMutation: new ExtensionMutationGuard(),
+    extensionIds: new Map(),
+    loadBitwardenExtension: async (...args: unknown[]) => {
+      extensionLoads.push(args);
+      return { id: 'test', defaultPopup: 'popup.html' };
+    },
     bitwardenPopupRequest: undefined,
     certificateTabs: new WeakMap(),
     surfaces: new Map([
@@ -680,6 +728,7 @@ function popupHarness({
           disposed: false,
           view: { webContents: contents() },
           bitwarden: { partition: 'persist:test', popupUrl: 'chrome-extension://test/popup.html' },
+          ...(vaultOnly ? { bitwardenVault: { partition: 'persist:vault-fixture' } } : {}),
         },
       ],
     ]),
@@ -701,12 +750,31 @@ function popupHarness({
       throw new Error('private vault data');
     },
   });
+  if (vaultOnly)
+    manager.certificateTabs.set(manager.surfaces.get('session').view, { isolated: true });
   return {
-    open: (sessionId = 'session') =>
-      manager.openBitwardenPopup({
-        sessionId,
-        anchor: { x: 20, y: 20, width: 28, height: 28 },
-      }),
+    open: (sessionId = 'session', candidateOwner = owner) =>
+      manager.openBitwardenPopup(
+        candidateOwner,
+        {
+          sessionId,
+          anchor: { x: 20, y: 20, width: 28, height: 28 },
+        },
+        () => shellCurrent,
+      ),
+    loseShell: () => {
+      shellCurrent = false;
+    },
+    popupPartitions,
+    extensionLoads,
+    pageURLReads: () => pageURLReads,
+    cancelsVaultRequest: (url: string, resourceType: string) => {
+      let canceled: boolean | undefined;
+      filterVaultRequest?.({ url, resourceType }, (result) => {
+        canceled = result.cancel;
+      });
+      return canceled;
+    },
     events,
     dialogs,
     warnings,
@@ -729,6 +797,66 @@ function popupHarness({
     popupIds: () => [...manager.bitwardenPopups.keys()],
   };
 }
+
+test('a certificate exception opens the vault in its own profile and never reads the guest URL', async () => {
+  const h = popupHarness({ vaultOnly: true, failSync: false });
+  assert.equal((await h.open()).open, true);
+  assert.deepEqual(h.popupPartitions, ['persist:vault-fixture']);
+  assert.equal(h.extensionLoads[0][0], 'persist:vault-fixture');
+  assert.equal(h.extensionLoads[0][4], undefined, 'No cookie seed');
+  assert.equal(h.extensionLoads[0][5], true, 'Vault-only extension APIs');
+  assert.equal(h.pageURLReads(), 0);
+  assert.equal(
+    h.cancelsVaultRequest('chrome-extension://test/background.html', 'mainFrame'),
+    false,
+  );
+  assert.equal(h.cancelsVaultRequest('https://fixture.test/page', 'mainFrame'), true);
+  assert.equal(h.cancelsVaultRequest('https://fixture.test/api', 'xhr'), false);
+  await h.dismiss();
+});
+
+test('vault popup creation requires the current owning shell, an existing Browser and an installed extension', async () => {
+  const blocked = popupHarness({ vaultOnly: true, installed: false });
+  assert.equal((await blocked.open('missing')).open, false);
+  assert.equal((await blocked.open('session', {} as never)).open, false);
+  assert.equal((await blocked.open()).open, false);
+  assert.deepEqual(blocked.extensionLoads, []);
+  assert.deepEqual(blocked.popupPartitions, []);
+  assert.equal(
+    (blocked.dialogs[0] as { message: string }).message,
+    'Could not open the Bitwarden vault.',
+  );
+  const active = popupHarness({ vaultOnly: true });
+  active.loseShell();
+  assert.equal((await active.open()).open, false);
+  assert.deepEqual(active.popupPartitions, []);
+});
+
+test('the Bitwarden popup shell request belongs to the current trusted main frame', () => {
+  const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('function bitwardenPopupShell(');
+  const end = source.indexOf('function fortinetIPsecEditorOwner', start);
+  const trustedUrl = 'file:///fixture/index.html';
+  const frame = { url: trustedUrl };
+  const sender = { mainFrame: frame };
+  const owner = { webContents: sender, isDestroyed: () => false };
+  const verify = vm.runInNewContext(stripTypeScriptTypes(`(${source.slice(start, end)})`), {
+    BrowserWindow: {
+      fromWebContents: (candidate: unknown) => (candidate === sender ? owner : null),
+    },
+    windowCloseCoordinators: new Map([[owner, {}]]),
+    isTrustedRendererNavigation: (value: string) => value === trustedUrl,
+    productionRendererPath: '/fixture/index.html',
+  });
+  const valid = verify({ sender, senderFrame: frame });
+  assert.equal(valid.owner, owner);
+  assert.equal(valid.isCurrent(), true);
+  assert.equal(verify({ sender, senderFrame: { url: trustedUrl } }), undefined);
+  assert.equal(verify({ sender: {}, senderFrame: frame }), undefined);
+  frame.url = 'https://fixture.test/';
+  assert.equal(valid.isCurrent(), false);
+  assert.equal(verify({ sender, senderFrame: frame }), undefined);
+});
 
 test('the newest popup request wins while an older request waits for another popup to flush', async () => {
   let finishFlush!: () => void;

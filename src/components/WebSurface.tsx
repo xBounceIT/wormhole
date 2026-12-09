@@ -44,6 +44,7 @@ type WebSessionSurface = BrowserLoadingSession & {
   webIsLoading?: boolean;
   webBrowser?: WormholeWebBrowserState;
   bitwardenPopupUrl?: string;
+  bitwardenVaultAvailable?: boolean;
 };
 
 type WebSurfaceProps = {
@@ -113,6 +114,7 @@ function WebSurfaceContent({
   const blank = tab?.url === 'about:blank';
   const warning = tab?.certificateWarning;
   const warningId = warning?.id;
+  const showBitwarden = Boolean(session.bitwardenVaultAvailable || session.bitwardenPopupUrl);
   const visible = ready && !blank && !tab?.error && !warning;
   const showPreview =
     available && isOccluded && captureWhenOccluded && !blank && !tab?.error && !warning;
@@ -160,14 +162,14 @@ function WebSurfaceContent({
   );
 
   useEffect(() => {
-    if (!visible) {
+    if (!ready) {
       void window.wormhole?.closeBitwardenPopup(session.id).catch(() => undefined);
     }
-  }, [session.id, visible]);
+  }, [session.id, ready]);
 
   function toggleBitwarden() {
     const api = window.wormhole;
-    if (!api || !session.bitwardenPopupUrl) return;
+    if (!api || !ready || !showBitwarden) return;
     if (bitwardenOpen) {
       void api.closeBitwardenPopup(session.id).catch(() => undefined);
     } else {
@@ -565,10 +567,10 @@ function WebSurfaceContent({
                 </ToolbarButton>
               </div>
             ) : null}
-            {session.bitwardenPopupUrl && !tab?.certificateException ? (
+            {showBitwarden ? (
               <ToolbarButton
                 buttonRef={bitwardenButtonRef}
-                disabled={!visible}
+                disabled={!ready}
                 label={bitwardenOpen ? 'Close Bitwarden' : 'Open Bitwarden'}
                 onClick={() => toggleBitwarden()}
               >

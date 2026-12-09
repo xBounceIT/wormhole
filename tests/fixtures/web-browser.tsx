@@ -581,6 +581,21 @@ async function runWebBrowserTests() {
   await render({}, { bitwardenOpen: true });
   await click('Close Bitwarden');
   assert.equal(popups.at(-1).close, 'browser');
+  const browserWithVault = {
+    route: 'vpn',
+    activeTabId: third.id,
+    tabs: [first, second, { ...third, certificateException: true }],
+  };
+  await render(
+    { webBrowser: browserWithVault, bitwardenVaultAvailable: true },
+    { bitwardenOpen: false },
+  );
+  assert.ok(document.querySelector('[aria-label="Certificate exception active"]'));
+  await click('Open Bitwarden');
+  assert.equal(popups.at(-1).sessionId, 'browser');
+  await render({ webBrowser: { ...browserWithVault, activeTabId: second.id } });
+  await click('Open Bitwarden');
+  assert.equal(popups.at(-1).sessionId, 'browser');
   await React.act(async () => {
     for (const listener of listeners) {
       listener({ sessionId: 'other', type: 'focus-address' });
