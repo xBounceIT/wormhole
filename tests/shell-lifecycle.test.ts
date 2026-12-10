@@ -583,12 +583,8 @@ test('MCP approval restores and foregrounds the Wormhole window before notifying
   const auxiliaryShow = openExtensionWindowFlow.indexOf('extensionWindow.show');
   assert.ok(auxiliaryLoad < approvalGuardAfterLoad && approvalGuardAfterLoad < auxiliaryShow);
   const popupLoad = openBitwardenPopupFlow.indexOf('await withBitwardenBrowserTimeout');
-  const popupApprovalGuard = openBitwardenPopupFlow.indexOf(
-    'mcpApprovalWindowCoordinator.hasPendingApprovals',
-    popupLoad,
-  );
   const popupShow = openBitwardenPopupFlow.indexOf('popup.setVisible(true)');
-  assert.ok(popupLoad < popupApprovalGuard && popupApprovalGuard < popupShow);
+  assert.ok(popupLoad >= 0 && popupLoad < popupShow);
   const popupRestore = openBitwardenPopupFlow.indexOf(
     'await this.synchronizeBitwardenStorageInBridge',
   );
@@ -668,9 +664,10 @@ test('MCP approval restores and foregrounds the Wormhole window before notifying
     mainSource.indexOf("ipcMain.handle('web:bitwarden-popup-open'"),
     mainSource.indexOf("ipcMain.handle('web:bitwarden-popup-close'"),
   );
+  assert.match(bitwardenPopupOpen, /if \(!shell\) return \{ open: false \}/);
   assert.match(
     bitwardenPopupOpen,
-    /runAuthorizedOperation\(async \(\) => \{\s*if \(mcpApprovalWindowCoordinator\.hasPendingApprovals\)/,
+    /runAuthorizedOperation\(\(\) =>\s*webSurfaces\.openBitwardenPopup\(shell\.owner, request, shell\.isCurrent\)/,
   );
 });
 

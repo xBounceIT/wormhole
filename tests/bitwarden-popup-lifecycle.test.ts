@@ -586,6 +586,7 @@ function popupHarness({
   vaultOnly = false,
   installed = true,
   loadExtension = async () => {},
+  navigatePopup = async () => {},
 }: {
   hydrated?: boolean;
   failSync?: boolean;
@@ -599,6 +600,7 @@ function popupHarness({
   vaultOnly?: boolean;
   installed?: boolean;
   loadExtension?: () => Promise<void>;
+  navigatePopup?: () => Promise<void>;
 } = {}) {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const start = source.indexOf('  async openBitwardenPopup(');
@@ -643,6 +645,7 @@ function popupHarness({
       loadURL: async () => {
         loaded = true;
         if (failNavigation) throw new Error('navigation failed');
+        await navigatePopup();
       },
     });
   const owner = Object.assign(new EventEmitter(), {
@@ -1117,6 +1120,30 @@ test('lock or approval arriving during storage preparation prevents late popup p
     if (interrupt === 'lock') harness.lock();
     else await harness.coordinator.beginApproval('approval');
     finish();
+    assert.equal((await opening).open, false);
+    assert.equal(harness.visible(), false);
+    assert.equal(harness.dialogs.length, 0);
+    assert.deepEqual(harness.popupIds(), []);
+  }
+});
+
+test('an approval during popup navigation prevents both site and vault popups from appearing', async () => {
+  for (const vaultOnly of [false, true]) {
+    const loading = Promise.withResolvers<void>();
+    const navigation = Promise.withResolvers<void>();
+    const harness = popupHarness({
+      vaultOnly,
+      failSync: false,
+      flush: async () => {},
+      navigatePopup: async () => {
+        loading.resolve();
+        await navigation.promise;
+      },
+    });
+    const opening = harness.open();
+    await loading.promise;
+    await harness.coordinator.beginApproval('approval');
+    navigation.resolve();
     assert.equal((await opening).open, false);
     assert.equal(harness.visible(), false);
     assert.equal(harness.dialogs.length, 0);
