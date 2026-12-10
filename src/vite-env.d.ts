@@ -268,6 +268,7 @@ interface WormholeWebTarget {
   port: number;
   ignoreCertErrors: boolean;
   browser?: WormholeWebBrowserState;
+  bitwardenVaultAvailable?: boolean;
   bitwarden?: {
     partition: string;
     popupUrl: string;

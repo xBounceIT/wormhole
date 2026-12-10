@@ -2204,6 +2204,57 @@ test('locking cancels a browser reconnect waiting for the previous VPN lease to 
   assert.equal(h.events.at(-1).browser.vpnStatus, 'active');
 });
 
+test('a vault proxy stays on its Browser relay and both partitions release the old port on reopen', async () => {
+  const proxy = new WebTunnelProxy();
+  const events: string[] = [];
+  const vaultFlushed = Promise.withResolvers<void>();
+  const session = (name: string, flush?: Promise<void>) =>
+    ({
+      setProxy: async ({ proxyRules }: Electron.ProxyConfig) => {
+        events.push(`${name} ${proxyRules}`);
+      },
+      closeAllConnections: async () => {
+        await flush;
+      },
+    }) as unknown as Electron.Session;
+  const vault = session('vault', vaultFlushed.promise);
+  const originalWeb = session('original Web');
+  const replacementWeb = session('replacement Web');
+  const makeEndpoint = (name: string) =>
+    ({
+      disconnect: async () => {
+        events.push(`disconnect ${name}`);
+      },
+      close: async () => {
+        events.push(`close ${name}`);
+      },
+    }) as unknown as WebTunnelEndpoint;
+  const original = makeEndpoint('original');
+  const replacement = makeEndpoint('replacement');
+  const originalConfig = { ...blockedWebTunnelProxy, proxyRules: 'socks5://127.0.0.1:53001' };
+  const replacementConfig = { ...blockedWebTunnelProxy, proxyRules: 'socks5://127.0.0.1:53002' };
+  await proxy.attach(vault, original, originalConfig, [originalWeb]);
+  const detached = proxy.detach(vault, original);
+  const reopened = proxy.attach(vault, replacement, replacementConfig, [replacementWeb]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, [
+    `vault ${originalConfig.proxyRules}`,
+    `original Web ${originalConfig.proxyRules}`,
+    'disconnect original',
+    `vault ${blockedWebTunnelProxy.proxyRules}`,
+    `original Web ${blockedWebTunnelProxy.proxyRules}`,
+  ]);
+  vaultFlushed.resolve();
+  await detached;
+  await reopened;
+  assert.equal(events.filter((event) => event === 'close original').length, 1);
+  assert.equal(events.includes(`original Web ${replacementConfig.proxyRules}`), false);
+  assert.ok(
+    events.indexOf('close original') < events.indexOf(`vault ${replacementConfig.proxyRules}`),
+  );
+  assert.equal(events.at(-1), `replacement Web ${replacementConfig.proxyRules}`);
+});
+
 test('a retired browser proxy keeps its port reserved through Chromium cleanup and failed retries', async () => {
   const calls: string[] = [];
   let flushConnections!: () => void;

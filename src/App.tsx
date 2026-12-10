@@ -770,6 +770,7 @@ type Session = {
   webIsLoading?: boolean;
   webBrowser?: WormholeWebBrowserState;
   bitwardenPopupUrl?: string;
+  bitwardenVaultAvailable?: boolean;
 };
 
 type RdpCredentials = {
@@ -3773,6 +3774,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                         webBrowser: candidate.webBrowser ?? target.browser,
                         webIgnoreCertErrors: target.ignoreCertErrors,
                         bitwardenPopupUrl: target.bitwarden?.popupUrl,
+                        bitwardenVaultAvailable: target.bitwardenVaultAvailable,
                       }
                     : candidate,
                 )

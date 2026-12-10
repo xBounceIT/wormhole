@@ -12,7 +12,7 @@ test('extension mutation guard blocks replacement while an extension tab is rese
       async () => undefined,
       async () => undefined,
     ),
-    /Close every HTTPS tab/,
+    /Close every Browser/,
   );
 
   release();

@@ -886,6 +886,7 @@ type WebTargetResponse = {
   tunnelConfigId?: string;
   proxyUrl?: string;
   browser?: WebBrowserState;
+  bitwardenVaultAvailable?: boolean;
   bitwarden?: {
     partition: string;
     popupUrl: string;
@@ -4853,11 +4854,15 @@ type WebSurfaceRecord = {
   tunnelLeaseId?: string;
   bitwardenUseRelease?: () => void;
   bitwardenTabRegistered?: boolean;
-  bitwarden?: {
+  bitwarden?: BitwardenPopupProfile;
+  bitwardenVault?: {
     partition: string;
-    popupUrl: string;
+    profile?: BitwardenPopupProfile;
+    release?: () => void;
   };
 };
+
+type BitwardenPopupProfile = { partition: string; popupUrl: string };
 
 type LoadedBitwardenExtension = {
   id: string;
@@ -4963,6 +4968,7 @@ function withBitwardenBrowserTimeout<T>(
 async function loadBitwardenExtensionWhenReady(
   browserSession: Electron.Session,
   extensionPath: string,
+  vaultOnly = false,
 ): Promise<Electron.Extension> {
   const readyIds = new Set<string>();
   let loadedId = '';
@@ -4979,6 +4985,7 @@ async function loadBitwardenExtensionWhenReady(
       // electron-chrome-extensions installs one cleanup listener per chrome.* event subscribed by
       // Bitwarden. They all belong to this host and are removed when it is destroyed.
       contents.setMaxListeners(bitwardenExtensionHostMaxListeners);
+      if (vaultOnly) contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     }
   };
   const onWebContentsCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
@@ -5049,6 +5056,7 @@ class WebSurfaceManager {
     string,
     {
       owner: BrowserWindow;
+      profile: BitwardenPopupProfile;
       pageContents: Electron.WebContents;
       ownerBlur: () => void;
       ownerMouse: (event: Electron.Event, mouse: Electron.MouseInputEvent) => void;
@@ -5206,63 +5214,48 @@ class WebSurfaceManager {
         'Web session was superseded before its browser could open.',
       );
 
-      let extensionPath: string | undefined;
+      let extensionState: BitwardenExtensionState | undefined;
+      try {
+        extensionState = await runBackend<BitwardenExtensionState>('extension-read');
+      } catch (error) {
+        // An optional extension must never prevent a Browser from opening.
+        reportWarning('Could not read the Bitwarden browser extension setup.', error);
+      }
+      const install = extensionState?.enabled ? extensionState.installed : undefined;
       let bitwardenPartition: string | undefined;
-      let bitwardenDefaultPopup: string | undefined;
-      let bitwardenInstallKey: string | undefined;
       let bitwardenCookieSeed: BitwardenCookieSeed | undefined;
-      if (target.url.startsWith('https://')) {
-        let freshState: BitwardenExtensionState | undefined;
-        let reservedUseRelease: (() => void) | undefined;
-        try {
-          const extensionState = await runBackend<BitwardenExtensionState>('extension-read');
-          if (extensionState.enabled && extensionState.installed) {
-            // Updating the extension is background maintenance. Opening an HTTPS tab must never
-            // wait for a GitHub request or a storage flush before its browser surface is created.
-            reservedUseRelease = this.bitwardenExtensionMutation.reserveUse();
-            if (!isAuthorizationEpochCurrent(authorizationEpoch)) {
-              throw new Error('Web session was cancelled while Wormhole locked.');
-            }
-            freshState = extensionState;
-            bitwardenUseRelease = reservedUseRelease;
-            reservedUseRelease = undefined;
-          }
-        } catch (error) {
-          reservedUseRelease?.();
-          // An optional extension failure must not prevent the appliance session itself from
-          // opening. The plain HTTPS tab remains available and Settings exposes the install error.
-          reportWarning('Bitwarden browser extension setup failed for this HTTPS tab.', error);
-        }
-        const freshInstall = freshState?.installed;
-        if (freshState?.enabled && freshInstall) {
-          // Each dedicated browser has its own profile. SOCKS endpoints can change on reconnect;
-          // the stable browser/route identity preserves only that browser's appliance cookies.
-          let routeKey = '';
-          if (target.tunnelConfigId && resolvedTunnelRoute !== 'direct') {
-            routeKey = buildBitwardenPersistentRouteKey(
-              target.tunnelConfigId,
-              resolvedTunnelRoute,
-              logicalTargetUrl,
-              request.sessionId,
-            );
-          }
-          const bookmarkOrigin = target.bookmarkOriginChanged
-            ? `\0origin=${new URL(logicalTargetUrl).origin}`
+      let vaultPartition: string | undefined;
+      if (install) {
+        const routeKey =
+          target.tunnelConfigId && resolvedTunnelRoute !== 'direct'
+            ? buildBitwardenPersistentRouteKey(
+                target.tunnelConfigId,
+                resolvedTunnelRoute,
+                logicalTargetUrl,
+                request.sessionId,
+              )
             : '';
-          const browserContext = `${buildBitwardenBrowserContext(target.proxyUrl, routeKey)}\0browser=${request.sessionId}${bookmarkOrigin}`;
-          bitwardenPartition = getBitwardenBrowserPartition(
-            browserContext,
+        const bookmarkOrigin = target.bookmarkOriginChanged
+          ? `\0origin=${new URL(logicalTargetUrl).origin}`
+          : '';
+        const browserContext = `${buildBitwardenBrowserContext(target.proxyUrl, routeKey)}\0browser=${request.sessionId}${bookmarkOrigin}`;
+        // The popup partition never hosts a Browser tab, including those using strict TLS.
+        if (install.defaultPopup)
+          vaultPartition = getBitwardenBrowserPartition(
+            `${browserContext}\0vault`,
             target.ignoreCertErrors,
           );
-          if (routeKey) {
-            bitwardenCookieSeed = {
-              routeKey,
-              targetUrl: logicalTargetUrl,
-            };
+        if (target.url.startsWith('https://')) {
+          try {
+            bitwardenUseRelease = this.bitwardenExtensionMutation.reserveUse();
+            bitwardenPartition = getBitwardenBrowserPartition(
+              browserContext,
+              target.ignoreCertErrors,
+            );
+            if (routeKey) bitwardenCookieSeed = { routeKey, targetUrl: logicalTargetUrl };
+          } catch (error) {
+            reportWarning('Bitwarden browser extension setup failed for this HTTPS tab.', error);
           }
-          extensionPath = freshInstall.path;
-          bitwardenDefaultPopup = freshInstall.defaultPopup;
-          bitwardenInstallKey = `${freshInstall.path}\0${freshState.sha256 ?? freshInstall.version}`;
         }
       }
       if (!isAuthorizationEpochCurrent(authorizationEpoch)) {
@@ -5280,6 +5273,9 @@ class WebSurfaceManager {
       const browserSession = electronSession.fromPartition(partition, {
         cache: true,
       });
+      const vaultSession = vaultPartition
+        ? electronSession.fromPartition(vaultPartition)
+        : undefined;
       const routedOrigin =
         resolvedTunnelRoute === 'forwarder' ? new URL(target.url).origin : undefined;
       if (openingEndpoint) {
@@ -5291,18 +5287,27 @@ class WebSurfaceManager {
           target.proxyUrl = `socks5://127.0.0.1:${openingEndpoint.port}`;
           proxyConfig.proxyRules = target.proxyUrl;
         }
-        openingProxySession = browserSession;
-        await this.tunnelProxy.attach(browserSession, openingEndpoint, proxyConfig);
+        // Reused partitions must queue their proxy changes against the same Electron session.
+        const routedVaultSession = !routedOrigin ? vaultSession : undefined;
+        openingProxySession = routedVaultSession ?? browserSession;
+        await this.tunnelProxy.attach(
+          openingProxySession,
+          openingEndpoint,
+          proxyConfig,
+          routedVaultSession ? [browserSession] : [],
+        );
+        // An origin-specific forwarder cannot carry vault traffic without widening the route.
+        if (routedOrigin && vaultSession) await vaultSession.setProxy(blockedWebTunnelProxy);
       }
-      if (extensionPath && bitwardenPartition) {
+      if (install && bitwardenPartition) {
         // Chromium derives the unpacked extension id from its folder path; the popup URL can only
         // be built after Electron reports the id back. A failed load degrades to a plain HTTPS tab
         // (matching WinUI 3, where the toolbar button hides but the session still opens).
         const loadedExtension = await this.loadBitwardenExtension(
           bitwardenPartition,
-          extensionPath,
-          bitwardenInstallKey ?? extensionPath,
-          bitwardenDefaultPopup,
+          install.path,
+          `${install.path}\0${extensionState?.sha256 ?? install.version}`,
+          install.defaultPopup,
           bitwardenCookieSeed,
         );
         if (loadedExtension?.defaultPopup) {
@@ -5375,6 +5380,7 @@ class WebSurfaceManager {
       const tabs = new WebBrowserTabs<WebContentsView>();
       const initialTabId = randomUUID();
       tabs.add(initialTabId, view, logicalTargetUrl);
+      target.bitwardenVaultAvailable = !!vaultPartition;
       const record: WebSurfaceRecord = {
         sessionId: request.sessionId,
         nodeId: request.nodeId,
@@ -5392,7 +5398,7 @@ class WebSurfaceManager {
           ? {
               configId: target.tunnelConfigId!,
               endpoint: openingEndpoint,
-              session: browserSession,
+              session: openingProxySession!,
               status: 'active',
             }
           : undefined,
@@ -5405,6 +5411,7 @@ class WebSurfaceManager {
         tunnelLeaseId: openingLeaseId,
         bitwardenUseRelease,
         bitwarden: target.bitwarden,
+        bitwardenVault: vaultPartition ? { partition: vaultPartition } : undefined,
       };
       this.surfaces.set(request.sessionId, record);
       openingRecord = record;
@@ -5852,27 +5859,24 @@ class WebSurfaceManager {
   private showBrowserTab(record: WebSurfaceRecord): void {
     if (record.displayedTabId !== record.tabs.activeId) {
       record.displayedTabId = record.tabs.activeId;
-      if (this.bitwardenPopupRequest?.sessionId === record.sessionId) {
-        this.bitwardenPopupRequest = undefined;
-      }
-      const popup = this.bitwardenPopups.get(record.sessionId);
-      if (popup) {
-        try {
-          popup.setVisible(false);
-        } catch {
-          /* The extension already closed it. */
-        }
-        void afterBitwardenPopupInputEvent(async () => {
-          if (this.bitwardenPopups.get(record.sessionId) === popup) {
-            await this.closeBitwardenPopup(record.sessionId);
-          }
-        }).catch(() => {
-          reportWarning('Could not dismiss the previous browser tab’s Bitwarden popup.');
-        });
-      }
+      this.dismissBrowserBitwardenPopup(record.sessionId);
     }
     if (record.bounds) this.setBounds(record.owner, record.bounds);
     else for (const view of record.tabs.all()) view.setVisible(false);
+  }
+
+  private dismissBrowserBitwardenPopup(sessionId: string): void {
+    if (this.bitwardenPopupRequest?.sessionId === sessionId) this.bitwardenPopupRequest = undefined;
+    const popup = this.bitwardenPopups.get(sessionId);
+    if (!popup) return;
+    try {
+      popup.setVisible(false);
+    } catch {
+      /* The extension already closed it. */
+    }
+    void afterBitwardenPopupInputEvent(async () => {
+      if (this.bitwardenPopups.get(sessionId) === popup) await this.closeBitwardenPopup(sessionId);
+    }).catch(() => reportWarning('Could not dismiss the previous browser tab’s Bitwarden popup.'));
   }
 
   private destroyBrowserTab(record: WebSurfaceRecord, view: WebContentsView): void {
@@ -5898,54 +5902,159 @@ class WebSurfaceManager {
     if (contents && !contents.isDestroyed()) contents.close();
   }
 
-  async openBitwardenPopup(request: BitwardenPopupOpenRequest): Promise<{ open: boolean }> {
-    return this.bitwardenPopupOpens.run(request.sessionId, () =>
-      this.openBitwardenPopupCore(request),
+  async openBitwardenPopup(
+    owner: BrowserWindow,
+    request: BitwardenPopupOpenRequest,
+    isShellCurrent: () => boolean,
+  ): Promise<{ open: boolean }> {
+    const record = this.surfaces.get(request.sessionId);
+    if (!record || record.owner !== owner || !isShellCurrent()) return { open: false };
+    // A new selection must not join an older popup request waiting on extension startup.
+    const key = `${request.sessionId}\0${record.view.webContents.id}`;
+    return this.bitwardenPopupOpens.run(key, () =>
+      this.openBitwardenPopupCore(owner, request, isShellCurrent),
     );
   }
 
+  private async prepareBitwardenVault(
+    record: WebSurfaceRecord,
+    isCurrent: () => boolean,
+  ): Promise<BitwardenPopupProfile | undefined> {
+    const vault = record.bitwardenVault;
+    if (!vault || !isCurrent()) return;
+    if (vault.profile) return vault.profile;
+    const release = this.bitwardenExtensionMutation.reserveUse();
+    let keepReservation = false;
+    try {
+      const state = await runBackend<BitwardenExtensionState>('extension-read');
+      const install = state.enabled ? state.installed : undefined;
+      if (!install?.defaultPopup || !isCurrent()) return;
+      const session = electronSession.fromPartition(vault.partition);
+      session.webRequest.onBeforeRequest((details, callback) => {
+        const protocol = URL.parse(details.url)?.protocol;
+        // The background document starts during loadExtension, before its ID is returned.
+        // Chromium serves only extensions installed in this session.
+        callback({
+          cancel:
+            details.resourceType === 'mainFrame' &&
+            protocol !== 'about:' &&
+            protocol !== 'chrome-extension:',
+        });
+      });
+      const canWriteClipboard = (url: string, permission: string) => {
+        const extensionId = this.extensionIds.get(vault.partition);
+        const origin = URL.parse(url);
+        return (
+          !!extensionId &&
+          origin?.protocol === 'chrome-extension:' &&
+          origin.hostname === extensionId &&
+          permission === 'clipboard-sanitized-write'
+        );
+      };
+      session.setPermissionRequestHandler((contents, permission, callback) => {
+        callback(canWriteClipboard(contents.getURL(), permission));
+      });
+      session.setPermissionCheckHandler((_contents, permission, origin) =>
+        canWriteClipboard(origin, permission),
+      );
+      const extension = await this.loadBitwardenExtension(
+        vault.partition,
+        install.path,
+        `${install.path}\0${state.sha256 ?? install.version}`,
+        install.defaultPopup,
+        undefined,
+        true,
+      );
+      if (!extension?.defaultPopup) return;
+      if (record.disposed || this.surfaces.get(record.sessionId) !== record) {
+        void this.retireBitwardenProfile(vault.partition).catch(() => {
+          reportWarning('Bitwarden vault profile remains loaded until its storage can be saved.');
+        });
+        return;
+      }
+      // A tab switch can cancel the popup while the Browser still owns the initialized vault.
+      if (!vault.profile) {
+        vault.profile = {
+          partition: vault.partition,
+          popupUrl: `chrome-extension://${extension.id}/${extension.defaultPopup}`,
+        };
+        vault.release = release;
+        keepReservation = true;
+      }
+      return isCurrent() ? vault.profile : undefined;
+    } finally {
+      if (!keepReservation) release();
+    }
+  }
+
   private async openBitwardenPopupCore(
+    owner: BrowserWindow,
     request: BitwardenPopupOpenRequest,
+    isShellCurrent: () => boolean,
   ): Promise<{ open: boolean }> {
     const { sessionId } = request;
     const authorizationEpoch = authSession.authorizationEpoch;
     const record = this.surfaces.get(sessionId);
     if (
       !record ||
+      record.owner !== owner ||
       record.disposed ||
-      !record.bitwarden?.popupUrl ||
-      this.certificateTabs.get(record.view)?.pending ||
-      this.certificateTabs.get(record.view)?.isolated
-    ) {
+      !isShellCurrent() ||
+      (!record.bitwarden && !record.bitwardenVault)
+    )
       return { open: false };
-    }
-    const pageContents = record.view.webContents;
-    if (this.bitwardenPopups.has(sessionId)) {
-      return { open: true };
-    }
+    const page = record.view;
+    const pageContents = page.webContents;
+    if (this.bitwardenPopups.has(sessionId)) return { open: true };
     const openRequest = { sessionId };
     this.bitwardenPopupRequest = openRequest;
-    // Only one Bitwarden popup at a time: a popup on another tab would otherwise float over the
-    // window independently of the tab that owns it.
+    const isCurrent = () =>
+      this.bitwardenPopupRequest === openRequest &&
+      this.surfaces.get(sessionId) === record &&
+      !record.disposed &&
+      record.view === page &&
+      !pageContents.isDestroyed() &&
+      !owner.isDestroyed() &&
+      isShellCurrent() &&
+      isAuthorizationEpochCurrent(authorizationEpoch) &&
+      !mcpApprovalWindowCoordinator.hasPendingApprovals;
+    // A popup in another tab may be flushing storage. Recheck both owners after any wait.
     for (const otherSessionId of [...this.bitwardenPopups.keys()]) {
       if (otherSessionId !== sessionId) await this.closeBitwardenPopup(otherSessionId);
     }
-    // Closing another popup can wait on storage. A newer click, a disconnected tab, or a lock
-    // must win before this request allocates and attaches a native view.
-    if (
-      this.bitwardenPopupRequest !== openRequest ||
-      this.surfaces.get(sessionId) !== record ||
-      record.view.webContents !== pageContents ||
-      this.certificateTabs.get(record.view)?.pending ||
-      record.disposed ||
-      record.owner.isDestroyed() ||
-      !isAuthorizationEpochCurrent(authorizationEpoch) ||
-      mcpApprovalWindowCoordinator.hasPendingApprovals
-    ) {
+    if (!isCurrent()) return { open: false };
+
+    const canUseSiteProfile = () => {
+      const certificate = this.certificateTabs.get(page);
+      return (
+        !certificate?.pending &&
+        !certificate?.isolated &&
+        !pageContents.isLoadingMainFrame() &&
+        pageContents.getURL().startsWith('https://')
+      );
+    };
+    const siteProfile = record.bitwarden && canUseSiteProfile() ? record.bitwarden : undefined;
+    const isPopupCurrent = () => isCurrent() && (!siteProfile || canUseSiteProfile());
+    let profile: BitwardenPopupProfile | undefined;
+    try {
+      profile = siteProfile ?? (await this.prepareBitwardenVault(record, isCurrent));
+    } catch (error) {
+      if (isCurrent()) this.reportBitwardenBrowserFailure(error, 'prepare');
+    }
+    if (!profile || !isPopupCurrent()) {
+      if (isCurrent()) {
+        await showCoordinatedMessageBox(owner, {
+          type: 'error',
+          title: 'Bitwarden',
+          message: 'Could not open the Bitwarden vault.',
+          detail: 'Check the Bitwarden browser extension in Settings and try again.',
+          buttons: ['OK'],
+        }).catch(() => undefined);
+      }
+      if (this.bitwardenPopupRequest === openRequest) this.bitwardenPopupRequest = undefined;
       return { open: false };
     }
-
-    const { partition, popupUrl } = record.bitwarden;
+    const { partition, popupUrl } = profile;
     const popup = new WebContentsView({
       webPreferences: {
         partition,
@@ -5958,11 +6067,12 @@ class WebSurfaceManager {
       },
     });
     popup.webContents.setMaxListeners(bitwardenExtensionHostMaxListeners);
-    this.activeBitwardenSessions.set(partition, sessionId);
+    if (siteProfile) this.activeBitwardenSessions.set(partition, sessionId);
+    else popup.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     const [contentWidth, contentHeight] = record.owner.getContentSize();
     popup.setBounds(positionBitwardenPopup(request.anchor, [contentWidth, contentHeight]));
     popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    popup.webContents.on('will-navigate', (event, url) => {
+    const restrictPopupNavigation = (event: Electron.Event, url: string) => {
       let sameExtensionPage = false;
       try {
         const target = new URL(url);
@@ -5973,7 +6083,9 @@ class WebSurfaceManager {
         // A malformed URL cannot be an extension page.
       }
       if (!sameExtensionPage) event.preventDefault();
-    });
+    };
+    popup.webContents.on('will-navigate', restrictPopupNavigation);
+    popup.webContents.on('will-redirect', restrictPopupNavigation);
     let dismissScheduled = false;
     const dismiss = () => {
       if (dismissScheduled) return;
@@ -6013,6 +6125,7 @@ class WebSurfaceManager {
     this.bitwardenPopups.set(sessionId, popup);
     this.bitwardenPopupDismissHandlers.set(sessionId, {
       owner: record.owner,
+      profile,
       pageContents,
       ownerBlur: dismiss,
       ownerMouse: onOwnerMouse,
@@ -6038,7 +6151,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (record.view.webContents !== pageContents || this.bitwardenPopupRequest !== openRequest) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId, false);
         return { open: false };
       }
@@ -6051,12 +6164,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (
-        mcpApprovalWindowCoordinator.hasPendingApprovals ||
-        record.view.webContents !== pageContents ||
-        this.bitwardenPopupRequest !== openRequest ||
-        !isAuthorizationEpochCurrent(authorizationEpoch)
-      ) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId);
         return { open: false };
       }
@@ -6071,7 +6179,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (record.view.webContents !== pageContents || this.bitwardenPopupRequest !== openRequest) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId, false);
         return { open: false };
       }
@@ -6083,6 +6191,7 @@ class WebSurfaceManager {
         !record.disposed &&
         record.view.webContents === pageContents &&
         !record.owner.isDestroyed() &&
+        isShellCurrent() &&
         isAuthorizationEpochCurrent(authorizationEpoch) &&
         !mcpApprovalWindowCoordinator.hasPendingApprovals
       ) {
@@ -6091,7 +6200,7 @@ class WebSurfaceManager {
           type: 'error',
           title: 'Bitwarden',
           message: 'Could not open Bitwarden.',
-          detail: `The browser session could not be prepared. Please try again or reconnect the HTTPS session.\n\nDiagnostic code: ${failure.code}`,
+          detail: `The browser session could not be prepared. Please try again or reconnect this Browser.\n\nDiagnostic code: ${failure.code}`,
           buttons: ['OK'],
         }).catch(() => undefined);
       }
@@ -6111,6 +6220,14 @@ class WebSurfaceManager {
     return failure;
   }
 
+  async closeBitwardenPopupForOwner(
+    owner: BrowserWindow,
+    sessionId: string,
+  ): Promise<{ open: false }> {
+    if (this.surfaces.get(sessionId)?.owner !== owner) return { open: false };
+    return this.closeBitwardenPopup(sessionId);
+  }
+
   async closeBitwardenPopup(sessionId: string, flushStorage = true): Promise<{ open: false }> {
     if (this.bitwardenPopupRequest?.sessionId === sessionId) {
       this.bitwardenPopupRequest = undefined;
@@ -6118,8 +6235,8 @@ class WebSurfaceManager {
     const popup = this.bitwardenPopups.get(sessionId);
     const record = this.surfaces.get(sessionId);
     const owner = record?.owner;
-    const bitwarden = record?.bitwarden;
     const dismissHandlers = this.bitwardenPopupDismissHandlers.get(sessionId);
+    const bitwarden = dismissHandlers?.profile;
     this.bitwardenPopupDismissHandlers.delete(sessionId);
     if (dismissHandlers) {
       try {
@@ -6429,11 +6546,21 @@ class WebSurfaceManager {
     });
   }
 
-  private async ensureChromeExtensionApis(partition: string): Promise<ElectronChromeExtensions> {
+  private async ensureChromeExtensionApis(
+    partition: string,
+    vaultOnly = false,
+  ): Promise<ElectronChromeExtensions> {
     const existing = this.chromeExtensionApis.get(partition);
     if (existing) return existing;
     const { ElectronChromeExtensions } = await import('electron-chrome-extensions');
     const session = electronSession.fromPartition(partition, { cache: true });
+    if (vaultOnly) {
+      // The MV2 background needs the extension API shim. Its store stays empty, and it
+      // has no callbacks for creating, selecting or accessing Wormhole page tabs.
+      const api = new ElectronChromeExtensions({ session });
+      this.chromeExtensionApis.set(partition, api);
+      return api;
+    }
     let instance!: ElectronChromeExtensions;
     instance = new ElectronChromeExtensions({
       session,
@@ -6680,6 +6807,7 @@ class WebSurfaceManager {
     installKey: string,
     defaultPopup?: string,
     cookieSeed?: BitwardenCookieSeed,
+    vaultOnly = false,
   ): Promise<LoadedBitwardenExtension | undefined> {
     const existing = this.extensionLoads.get(partition);
     if (existing) {
@@ -6693,6 +6821,7 @@ class WebSurfaceManager {
         installKey,
         defaultPopup,
         cookieSeed,
+        vaultOnly,
       );
     }
     let loading!: Promise<void>;
@@ -6703,7 +6832,10 @@ class WebSurfaceManager {
         // partition, so compare the install digest/version and reload it before opening a new tab.
         const previousId = this.extensionIds.get(partition);
         const activeSurfaceCount = [...this.surfaces.values()].filter(
-          (record) => !record.disposed && record.bitwarden?.partition === partition,
+          (record) =>
+            !record.disposed &&
+            (record.bitwarden?.partition === partition ||
+              record.bitwardenVault?.profile?.partition === partition),
         ).length;
         if (
           previousId &&
@@ -6719,8 +6851,8 @@ class WebSurfaceManager {
           return;
         }
         for (const [sessionId, popup] of this.bitwardenPopups) {
-          const record = this.surfaces.get(sessionId);
-          if (record?.bitwarden?.partition === partition && !popup.webContents.isDestroyed()) {
+          const profile = this.bitwardenPopupDismissHandlers.get(sessionId)?.profile;
+          if (profile?.partition === partition && !popup.webContents.isDestroyed()) {
             await this.closeBitwardenPopup(sessionId);
           }
         }
@@ -6746,7 +6878,7 @@ class WebSurfaceManager {
           this.extensionIds.delete(partition);
           this.extensionPopupPaths.delete(partition);
         }
-        if (profilePath) {
+        if (profilePath && !vaultOnly) {
           try {
             const seedResult = await runBitwardenBackend<BitwardenBrowserProfileSeedResult>(
               'bitwarden.browser-profile-seed',
@@ -6773,8 +6905,12 @@ class WebSurfaceManager {
         // Initialize the chrome.* API bridge before Electron starts Bitwarden's persistent MV2
         // background page. Loading without this bridge produces a popup that looks healthy but
         // cannot communicate with the vault background context.
-        await this.ensureChromeExtensionApis(partition);
-        const extension = await loadBitwardenExtensionWhenReady(browserSession, extensionPath);
+        await this.ensureChromeExtensionApis(partition, vaultOnly);
+        const extension = await loadBitwardenExtensionWhenReady(
+          browserSession,
+          extensionPath,
+          vaultOnly,
+        );
         this.extensionIds.set(partition, extension.id);
         this.extensionLoadKeys.set(partition, installKey);
         // Hydrate each background before its first user-visible tab or popup can edit storage.
@@ -6788,7 +6924,7 @@ class WebSurfaceManager {
           }
         }
         this.startBitwardenStorageCheckpoints();
-        if (profilePath) {
+        if (profilePath && !vaultOnly) {
           try {
             await runBitwardenBackend('bitwarden.browser-profile-register', {
               profilePath,
@@ -7059,7 +7195,10 @@ class WebSurfaceManager {
       this.pendingOpens.size === 0 &&
       !this.extensionLoads.has(partition) &&
       ![...this.surfaces.values()].some(
-        (record) => !record.disposed && record.bitwarden?.partition === partition,
+        (record) =>
+          !record.disposed &&
+          (record.bitwarden?.partition === partition ||
+            record.bitwardenVault?.profile?.partition === partition),
       )
     );
   }
@@ -7114,6 +7253,12 @@ class WebSurfaceManager {
     }
     record.bitwardenUseRelease?.();
     record.bitwardenUseRelease = undefined;
+    record.bitwardenVault?.release?.();
+    if (record.bitwardenVault?.profile) {
+      void this.retireBitwardenProfile(record.bitwardenVault.partition).catch(() => {
+        reportWarning('Bitwarden vault profile remains loaded until its storage can be saved.');
+      });
+    }
     if (
       record.bitwarden &&
       this.activeBitwardenSessions.get(record.bitwarden.partition) === sessionId
@@ -7558,6 +7703,7 @@ class WebSurfaceManager {
     let bookmarkVisit: { key: string; lease?: string; until: number } | undefined;
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
+      if (record.view === view) this.dismissBrowserBitwardenPopup(sessionId);
       bookmarkVisit = undefined;
       bookmarkNavigation.activated = bookmarkNavigation.requested;
       bookmarkNavigation.fromGuest = !!details.initiator;
@@ -8143,7 +8289,7 @@ class WebSurfaceManager {
     if (record.tabs.activeId === tabId) {
       record.preview = undefined;
       if (wasVisible) record.owner.webContents.focus();
-      this.bitwardenPopups.get(record.sessionId)?.setVisible(false);
+      this.dismissBrowserBitwardenPopup(record.sessionId);
     }
     this.sendEvent(record.sessionId, record, 'navigation');
   }
@@ -9585,6 +9731,19 @@ function queueFortinetIPsecSecret(
   return pending;
 }
 
+function bitwardenPopupShell(event: Electron.IpcMainInvokeEvent) {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const frame = event.senderFrame;
+  if (!owner || !frame) return;
+  const isCurrent = () =>
+    !owner.isDestroyed() &&
+    windowCloseCoordinators.has(owner) &&
+    owner.webContents === event.sender &&
+    frame === event.sender.mainFrame &&
+    isTrustedRendererNavigation(frame.url, productionRendererPath);
+  return isCurrent() ? { owner, isCurrent } : undefined;
+}
+
 function fortinetIPsecEditorOwner(event: Electron.IpcMainInvokeEvent): BrowserWindow {
   const owner = BrowserWindow.fromWebContents(event.sender);
   if (
@@ -10829,19 +10988,26 @@ function registerIpcHandlers(
     });
   });
 
-  ipcMain.handle('web:bitwarden-popup-open', async (_event, request: unknown) => {
+  ipcMain.handle('web:bitwarden-popup-open', async (event, request: unknown) => {
     if (!isBitwardenPopupOpenRequest(request)) {
       throw new Error('Bitwarden popup request is invalid.');
     }
-    return runAuthorizedOperation(async () => {
-      if (mcpApprovalWindowCoordinator.hasPendingApprovals) return { open: false };
-      return webSurfaces.openBitwardenPopup(request);
-    });
+    const shell = bitwardenPopupShell(event);
+    if (!shell) return { open: false };
+    return runAuthorizedOperation(() =>
+      webSurfaces.openBitwardenPopup(shell.owner, request, shell.isCurrent),
+    );
   });
 
-  ipcMain.handle('web:bitwarden-popup-close', async (_event, sessionId: unknown) => {
+  ipcMain.handle('web:bitwarden-popup-close', async (event, sessionId: unknown) => {
     if (!isSshSessionId(sessionId)) throw new Error('Web session id is invalid.');
-    return afterBitwardenPopupInputEvent(() => webSurfaces.closeBitwardenPopup(sessionId));
+    const shell = bitwardenPopupShell(event);
+    if (!shell) return { open: false };
+    return afterBitwardenPopupInputEvent(() =>
+      shell.isCurrent()
+        ? webSurfaces.closeBitwardenPopupForOwner(shell.owner, sessionId)
+        : Promise.resolve({ open: false as const }),
+    );
   });
 
   ipcMain.handle('tunnel:enter-ipsec-credential', async (event, draftId: unknown, key: unknown) => {
