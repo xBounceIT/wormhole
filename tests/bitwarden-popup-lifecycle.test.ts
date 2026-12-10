@@ -585,6 +585,7 @@ function popupHarness({
   failReport = false,
   vaultOnly = false,
   installed = true,
+  loadExtension = async () => {},
 }: {
   hydrated?: boolean;
   failSync?: boolean;
@@ -597,6 +598,7 @@ function popupHarness({
   failReport?: boolean;
   vaultOnly?: boolean;
   installed?: boolean;
+  loadExtension?: () => Promise<void>;
 } = {}) {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const start = source.indexOf('  async openBitwardenPopup(');
@@ -613,9 +615,11 @@ function popupHarness({
   let loaded = false;
   let nextContentsId = 0;
   let shellCurrent = true;
+  let mainFrameLoading = false;
   let pageURLReads = 0;
   const popupPartitions: string[] = [];
   const extensionLoads: unknown[][] = [];
+  const retiredPartitions: string[] = [];
   let filterVaultRequest:
     | ((
         details: { url: string; resourceType: string },
@@ -627,6 +631,7 @@ function popupHarness({
     Object.assign(new EventEmitter(), {
       id: ++nextContentsId,
       isDestroyed: () => false,
+      isLoadingMainFrame: () => mainFrameLoading,
       getURL: () => {
         pageURLReads++;
         return 'https://fixture.test/';
@@ -716,7 +721,11 @@ function popupHarness({
     extensionIds: new Map(),
     loadBitwardenExtension: async (...args: unknown[]) => {
       extensionLoads.push(args);
+      await loadExtension();
       return { id: 'test', defaultPopup: 'popup.html' };
+    },
+    retireBitwardenProfile: async (partition: string) => {
+      retiredPartitions.push(partition);
     },
     bitwardenPopupRequest: undefined,
     certificateTabs: new WeakMap(),
@@ -725,6 +734,7 @@ function popupHarness({
         'session',
         {
           owner,
+          sessionId: 'session',
           disposed: false,
           view: { webContents: contents() },
           bitwarden: { partition: 'persist:test', popupUrl: 'chrome-extension://test/popup.html' },
@@ -767,6 +777,7 @@ function popupHarness({
     },
     popupPartitions,
     extensionLoads,
+    retiredPartitions,
     pageURLReads: () => pageURLReads,
     cancelsVaultRequest: (url: string, resourceType: string) => {
       let canceled: boolean | undefined;
@@ -794,6 +805,9 @@ function popupHarness({
     switchTab: () => {
       manager.surfaces.get('session').view = { webContents: contents() };
     },
+    startMainFrameLoad: () => {
+      mainFrameLoading = true;
+    },
     popupIds: () => [...manager.bitwardenPopups.keys()],
   };
 }
@@ -812,6 +826,64 @@ test('a certificate exception opens the vault in its own profile and never reads
   );
   assert.equal(h.cancelsVaultRequest('https://fixture.test/page', 'mainFrame'), true);
   assert.equal(h.cancelsVaultRequest('https://fixture.test/api', 'xhr'), false);
+  await h.dismiss();
+});
+
+test('opening Bitwarden during a main frame load uses the isolated vault instead of a stale HTTPS URL', async () => {
+  const h = popupHarness({ vaultOnly: true, failSync: false });
+  h.switchTab();
+  h.startMainFrameLoad();
+  assert.equal((await h.open()).open, true);
+  assert.deepEqual(h.popupPartitions, ['persist:vault-fixture']);
+  assert.equal(h.pageURLReads(), 0);
+  await h.dismiss();
+});
+
+test('an HTTPS popup waiting on storage cannot surface during a subsequent main frame load', async () => {
+  const storage = Promise.withResolvers<void>();
+  const h = popupHarness({ synchronize: () => storage.promise });
+  const opening = h.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.popupPartitions, ['persist:test']);
+  h.startMainFrameLoad();
+  storage.resolve();
+  assert.equal((await opening).open, false);
+  assert.equal(h.visible(), false);
+  assert.deepEqual(h.popupIds(), []);
+});
+
+test('closing a Browser during vault startup retires the newly loaded profile', async () => {
+  const extension = Promise.withResolvers<void>();
+  const h = popupHarness({ vaultOnly: true, loadExtension: () => extension.promise });
+  const opening = h.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.extensionLoads.length, 1);
+  h.disposeSession();
+  extension.resolve();
+  assert.equal((await opening).open, false);
+  assert.deepEqual(h.popupPartitions, []);
+  assert.deepEqual(h.retiredPartitions, ['persist:vault-fixture']);
+});
+
+test('a pending vault load can serve a later tab without opening the canceled popup', async () => {
+  const extension = Promise.withResolvers<void>();
+  const h = popupHarness({
+    vaultOnly: true,
+    failSync: false,
+    loadExtension: () => extension.promise,
+  });
+  const opening = h.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.extensionLoads.length, 1);
+  await h.dismiss();
+  extension.resolve();
+  assert.equal((await opening).open, false);
+  assert.deepEqual(h.popupPartitions, []);
+  h.switchTab();
+  h.startMainFrameLoad();
+  assert.equal((await h.open()).open, true);
+  assert.equal(h.extensionLoads.length, 1);
+  assert.deepEqual(h.popupPartitions, ['persist:vault-fixture']);
   await h.dismiss();
 });
 

@@ -5965,14 +5965,23 @@ class WebSurfaceManager {
         undefined,
         true,
       );
-      if (!extension?.defaultPopup || !isCurrent()) return;
-      vault.profile = {
-        partition: vault.partition,
-        popupUrl: `chrome-extension://${extension.id}/${extension.defaultPopup}`,
-      };
-      vault.release = release;
-      keepReservation = true;
-      return vault.profile;
+      if (!extension?.defaultPopup) return;
+      if (record.disposed || this.surfaces.get(record.sessionId) !== record) {
+        void this.retireBitwardenProfile(vault.partition).catch(() => {
+          reportWarning('Bitwarden vault profile remains loaded until its storage can be saved.');
+        });
+        return;
+      }
+      // A tab switch can cancel the popup while the Browser still owns the initialized vault.
+      if (!vault.profile) {
+        vault.profile = {
+          partition: vault.partition,
+          popupUrl: `chrome-extension://${extension.id}/${extension.defaultPopup}`,
+        };
+        vault.release = release;
+        keepReservation = true;
+      }
+      return isCurrent() ? vault.profile : undefined;
     } finally {
       if (!keepReservation) release();
     }
@@ -6015,21 +6024,24 @@ class WebSurfaceManager {
     }
     if (!isCurrent()) return { open: false };
 
-    const certificate = this.certificateTabs.get(page);
-    const siteProfile =
-      record.bitwarden &&
-      !certificate?.pending &&
-      !certificate?.isolated &&
-      pageContents.getURL().startsWith('https://')
-        ? record.bitwarden
-        : undefined;
+    const canUseSiteProfile = () => {
+      const certificate = this.certificateTabs.get(page);
+      return (
+        !certificate?.pending &&
+        !certificate?.isolated &&
+        !pageContents.isLoadingMainFrame() &&
+        pageContents.getURL().startsWith('https://')
+      );
+    };
+    const siteProfile = record.bitwarden && canUseSiteProfile() ? record.bitwarden : undefined;
+    const isPopupCurrent = () => isCurrent() && (!siteProfile || canUseSiteProfile());
     let profile: BitwardenPopupProfile | undefined;
     try {
       profile = siteProfile ?? (await this.prepareBitwardenVault(record, isCurrent));
     } catch (error) {
       if (isCurrent()) this.reportBitwardenBrowserFailure(error, 'prepare');
     }
-    if (!profile || !isCurrent()) {
+    if (!profile || !isPopupCurrent()) {
       if (isCurrent()) {
         await showCoordinatedMessageBox(owner, {
           type: 'error',
@@ -6139,7 +6151,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (!isCurrent()) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId, false);
         return { open: false };
       }
@@ -6152,7 +6164,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (!isCurrent()) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId);
         return { open: false };
       }
@@ -6167,7 +6179,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (!isCurrent()) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId, false);
         return { open: false };
       }
@@ -6188,7 +6200,7 @@ class WebSurfaceManager {
           type: 'error',
           title: 'Bitwarden',
           message: 'Could not open Bitwarden.',
-          detail: `The browser session could not be prepared. Please try again or reconnect the HTTPS session.\n\nDiagnostic code: ${failure.code}`,
+          detail: `The browser session could not be prepared. Please try again or reconnect this Browser.\n\nDiagnostic code: ${failure.code}`,
           buttons: ['OK'],
         }).catch(() => undefined);
       }
