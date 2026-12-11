@@ -21,26 +21,27 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
     assert.ok(start >= 0 && end > start, `Missing production section: ${from}`);
     return source.slice(start, end);
   };
-  const mounted = section(app, '            {value.kind === 7 ? (', '            ) : null}');
+  const mounted = section(app, '{value.kind === 7 ? (', ') : null}');
   const fortinet = section(
     app,
-    '            {value.kind === 9 ? (',
-    '            {value.kind === 7 ? (',
+    'function FortinetIpsecSections(',
+    'function TunnelProviderSections(',
   );
   const fortinetVpnSettings = fortinet.match(
     /<TunnelSection\b[^>]*title="VPN settings"[\s\S]*?(?=<TunnelAdvanced)/,
   )?.[0];
   assert.ok(fortinetVpnSettings, 'Missing mounted Fortinet VPN settings');
-  const tunnelPageMount = section(app, '<TunnelsPage', '            ) : (');
+  const tunnelPageMount = app.match(/<TunnelsPage\b[\s\S]*?\n\s*\/>/)?.[0];
+  assert.ok(tunnelPageMount, 'Missing workspace tunnel page');
   const tunnelEditorMount = section(
     app,
-    '      {editorOpen ? (\n        <TunnelEditorDialog',
-    '      <Dialog\n',
+    '{editorOpen ? (\n        <TunnelEditorDialog',
+    '<TunnelTestDialog',
   );
   const confirmationFixture = JSON.parse(read('fixtures/forcepoint-certificate-prompt.json'));
-  const promptOpen = app.indexOf('        open={tunnelPrompts.length > 0}');
-  const promptStart = app.lastIndexOf('      <Dialog', promptOpen);
-  const promptEnd = app.indexOf('      </Dialog>', promptOpen) + '      </Dialog>'.length;
+  const promptOpen = app.indexOf('open={tunnelPrompts.length > 0}');
+  const promptStart = app.lastIndexOf('<Dialog', promptOpen);
+  const promptEnd = app.indexOf('</Dialog>', promptOpen) + '</Dialog>'.length;
   assert.ok(promptStart > 0 && promptEnd > promptStart);
   const promptHandlerStart = app.indexOf("      if (event.type === 'tunnel.prompt-closed'");
   const promptHandlerEnd = app.indexOf('\n    });', promptHandlerStart);

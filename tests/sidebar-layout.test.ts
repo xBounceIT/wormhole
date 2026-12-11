@@ -61,9 +61,17 @@ test('sidebar pin IPC validates input and requires workspace authentication', as
   const layout = app.slice(app.indexOf('<SidebarLayout'), app.indexOf('</SidebarLayout>'));
   assert.match(layout, /initialPinned=\{initialSettings.sidebarPinned !== false\}/);
   assert.match(layout, /await window.wormhole.setSidebarPinned\(pinned\)/);
-  assert.match(layout, /<AppTitlebar platform=\{window\.wormhole\?\.platform\} \/>/);
+  assert.match(layout, /<WorkspaceTitlebar/);
+  const titlebar = app.slice(
+    app.indexOf('function WorkspaceTitlebar('),
+    app.indexOf('function CloseConnectionDialog('),
+  );
+  assert.match(titlebar, /<AppTitlebar platform=\{window\.wormhole\?\.platform\} \/>/);
   assert.match(layout, /onOverlayOpenChange=\{setSidebarOverlayOpen\}/);
-  assert.match(layout, /isWebSurfaceVisible=\{[\s\S]*!sidebarOverlayOpen/);
+  assert.match(
+    layout,
+    /isWebSurfaceVisible=\{[\s\S]*?!\[\s*sidebarOverlayOpen,[\s\S]*?\]\.some\(Boolean\)/,
+  );
 });
 
 test('pinned and auto-hide sidebars preserve layout, focus, menus and saved preferences', async (context) => {

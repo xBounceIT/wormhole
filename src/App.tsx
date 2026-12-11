@@ -25,6 +25,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
+  type SetStateAction,
   type ComponentProps,
   type ComponentType,
   type CSSProperties,
@@ -48,6 +50,7 @@ import {
   BrowserActionsContext,
   collectBrowserBookmarks,
   useBrowserBookmarkIcons,
+  type BrowserBookmarkEntry,
   type BrowserBookmarksView,
 } from './browser-bookmarks';
 import { BrowserBookmarks } from './components/BrowserBookmarks';
@@ -1770,37 +1773,17 @@ function AuthPrompt({
         </CardHeader>
         <CardContent className="space-y-4 border-t border-border/60 px-5 py-4">
           {isHelloMode ? (
-            <div>
-              {helloAvailable ? (
-                <Button
-                  ref={helloButtonRef}
-                  className="w-full"
-                  disabled={helloBusy}
-                  onClick={() => {
-                    if (!window.wormhole || helloInFlight.current === challenge) return;
-                    setHelloBusy(true);
-                    setHelloStatus('');
-                    void tryWindowsHello();
-                  }}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {helloBusy ? (
-                    <LoaderCircle className="animate-spin" data-icon="inline-start" />
-                  ) : (
-                    <KeyRound data-icon="inline-start" />
-                  )}
-                  Use Windows Hello
-                </Button>
-              ) : null}
-              <p
-                className="text-xs leading-relaxed text-muted-foreground [&:not(:empty)]:mt-2"
-                role="status"
-              >
-                {helloBusy ? 'Waiting for Windows Hello…' : helloMessage}
-              </p>
-            </div>
+            <WindowsHelloChallenge
+              helloAvailable={helloAvailable}
+              helloButtonRef={helloButtonRef}
+              helloBusy={helloBusy}
+              helloInFlight={helloInFlight}
+              challenge={challenge}
+              setHelloBusy={setHelloBusy}
+              setHelloStatus={setHelloStatus}
+              tryWindowsHello={tryWindowsHello}
+              helloMessage={helloMessage}
+            />
           ) : null}
           <AuthSecretForm
             fallbackName={fallbackName}
@@ -1821,6 +1804,62 @@ function AuthPrompt({
         </CardContent>
       </Card>
     </dialog>
+  );
+}
+
+function WindowsHelloChallenge({
+  helloAvailable,
+  helloButtonRef,
+  helloBusy,
+  helloInFlight,
+  challenge,
+  setHelloBusy,
+  setHelloStatus,
+  tryWindowsHello,
+  helloMessage,
+}: {
+  helloAvailable: boolean;
+  helloButtonRef: RefObject<HTMLButtonElement | null>;
+  helloBusy: boolean;
+  helloInFlight: RefObject<{ key: string } | null>;
+  challenge: { key: string };
+  setHelloBusy: Dispatch<SetStateAction<boolean>>;
+  setHelloStatus: Dispatch<SetStateAction<string | null>>;
+  tryWindowsHello: (verify?: boolean) => Promise<void> | undefined;
+  helloMessage: string;
+}) {
+  return (
+    <div>
+      {helloAvailable ? (
+        <Button
+          ref={helloButtonRef}
+          className="w-full"
+          disabled={helloBusy}
+          onClick={() => {
+            if (!window.wormhole || helloInFlight.current === challenge) return;
+            setHelloBusy(true);
+            setHelloStatus('');
+            void tryWindowsHello();
+          }}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {helloBusy ? (
+            <LoaderCircle className="animate-spin" data-icon="inline-start" />
+          ) : (
+            <KeyRound data-icon="inline-start" />
+          )}
+          Use Windows Hello
+        </Button>
+      ) : null}
+      <p
+        className="text-xs leading-relaxed text-muted-foreground [&:not(:empty)]:mt-2"
+        role="status"
+      >
+        {helloBusy ? 'Waiting for Windows Hello…' : helloMessage}
+      </p>
+    </div>
   );
 }
 
@@ -1919,6 +1958,28 @@ function useSshTerminalRetention(sessions: Session[]) {
   useEffect(() => () => retainSshTerminals(new Set()), []);
 }
 
+function createConnectionForm() {
+  return {
+    name: '',
+    notes: '',
+    host: '',
+    port: '',
+    username: '',
+    inlinePassword: '',
+    removeInlinePassword: false,
+    protocol: 'ssh' as Protocol,
+    folder: '',
+    sshAutoSudo: 'inherit' as AutoSudoMode,
+    httpIgnoreCertErrors: false,
+    tunnel: 'inherit' as TunnelMode,
+    useSavedCredentials: true,
+    credential: 'inherit' as CredentialSelection,
+    serial: { ...defaultSerialSettings },
+    rdp: { ...defaultRdpSettings },
+  };
+}
+type ConnectionForm = ReturnType<typeof createConnectionForm>;
+
 type WormholeAppProps = {
   initialAuthState: WormholeAuthState;
   initialWorkspace: WormholeWorkspaceSnapshot;
@@ -2012,6 +2073,136 @@ function backupOperationErrorMessage(error: unknown): string {
   return ipcErrorMessage(error);
 }
 
+function sshFormAuthentication(
+  newConnectionForm: ConnectionForm,
+  connectionAuthenticationOverride: SshAuthenticationType | null,
+  selectedConnectionCredential?: CredentialRecord,
+) {
+  const connectionSupportsSshAuthentication =
+    newConnectionForm.protocol === 'ssh' || newConnectionForm.protocol === 'sftp';
+  const connectionAuthentication =
+    connectionAuthenticationOverride ??
+    sshAuthenticationTypeForCredential(
+      newConnectionForm.useSavedCredentials ? selectedConnectionCredential : undefined,
+    );
+  const connectionInheritsAuthentication =
+    connectionSupportsSshAuthentication &&
+    newConnectionForm.useSavedCredentials &&
+    newConnectionForm.credential === 'inherit';
+  const connectionRequiresSshKey =
+    connectionSupportsSshAuthentication &&
+    !connectionInheritsAuthentication &&
+    connectionAuthentication !== 'password';
+  const connectionAuthenticationSelectionComplete =
+    !connectionRequiresSshKey ||
+    (newConnectionForm.useSavedCredentials &&
+      selectedConnectionCredential?.kind === 'sshKey' &&
+      sshAuthenticationTypeForCredential(selectedConnectionCredential) ===
+        connectionAuthentication);
+  return {
+    connectionSupportsSshAuthentication,
+    connectionAuthentication,
+    connectionInheritsAuthentication,
+    connectionRequiresSshKey,
+    connectionAuthenticationSelectionComplete,
+  };
+}
+
+function useConnectionCredentials(
+  newConnectionForm: ConnectionForm,
+  connectionEditorMode: 'quick' | 'saved',
+  connectionAuthenticationOverride: SshAuthenticationType | null,
+  credentialOptions: CredentialOptionGroups,
+) {
+  const connectionCredentialProtocol =
+    newConnectionForm.protocol === 'sftp'
+      ? 'ssh'
+      : isCredentialProtocol(newConnectionForm.protocol)
+        ? newConnectionForm.protocol
+        : undefined;
+  const connectionProtocolSupportsSavedCredentials = connectionCredentialProtocol !== undefined;
+  const selectedConnectionCredential = useMemo(() => {
+    const selection = newConnectionForm.credential;
+    if (selection === 'inherit' || selection === 'none') return undefined;
+    return credentialOptions[connectionCredentialProtocol ?? 'ssh'].find(
+      (credential) => credential.id === selection,
+    );
+  }, [credentialOptions, connectionCredentialProtocol, newConnectionForm.credential]);
+  const {
+    connectionSupportsSshAuthentication,
+    connectionAuthentication,
+    connectionInheritsAuthentication,
+    connectionRequiresSshKey,
+    connectionAuthenticationSelectionComplete,
+  } = sshFormAuthentication(
+    newConnectionForm,
+    connectionAuthenticationOverride,
+    selectedConnectionCredential,
+  );
+  const connectionCredentialSelectionOptions = useMemo<SearchableComboboxOption[]>(() => {
+    const options = connectionCredentialProtocol
+      ? credentialOptions[connectionCredentialProtocol]
+      : [];
+    return buildConnectionCredentialSelectionOptions(
+      connectionSupportsSshAuthentication && !connectionInheritsAuthentication
+        ? filterCredentialsByAuthentication(options, connectionAuthentication)
+        : options,
+      connectionEditorMode === 'saved',
+    );
+  }, [
+    connectionEditorMode,
+    connectionCredentialProtocol,
+    credentialOptions,
+    connectionSupportsSshAuthentication,
+    connectionAuthentication,
+    connectionInheritsAuthentication,
+  ]);
+  const connectionEditorCredentialSelectionComplete =
+    connectionAuthenticationSelectionComplete &&
+    connectionEditorCredentialSelectionIsComplete(
+      connectionEditorMode,
+      connectionProtocolSupportsSavedCredentials,
+      newConnectionForm.useSavedCredentials,
+      newConnectionForm.credential,
+    );
+  const connectionAuthenticationSelectionError = connectionRequiresSshKey
+    ? `Select or add ${connectionAuthentication === 'certificate' ? 'a certificate' : 'an SSH key'} before continuing.`
+    : connectionCredentialSelectionError;
+  const canConfigureConnectionSshAutoSudo =
+    newConnectionForm.protocol === 'ssh' &&
+    sshAutoSudoAvailable(newConnectionForm.useSavedCredentials, selectedConnectionCredential?.kind);
+  return {
+    connectionSupportsSshAuthentication,
+    connectionAuthentication,
+    connectionInheritsAuthentication,
+    connectionRequiresSshKey,
+    connectionAuthenticationSelectionComplete,
+    connectionCredentialSelectionOptions,
+    connectionEditorCredentialSelectionComplete,
+    connectionAuthenticationSelectionError,
+    canConfigureConnectionSshAutoSudo,
+  };
+}
+
+function workspaceAuthPrompt(
+  authGate: 'locked' | 'unlocked',
+  authState: WormholeAuthState | null,
+  lockReason: string,
+  authPrompt: AuthPromptRequest | null,
+): AuthPromptRequest | null {
+  if (authGate === 'locked' && authState?.configured)
+    return { kind: 'lock', reason: lockReason, autoWindowsHello: true };
+  return authPrompt;
+}
+
+function sessionBookmarkCollection(
+  entries: BrowserBookmarkEntry[] | undefined,
+  folders: ReturnType<typeof collectBrowserBookmarks>['folders'],
+) {
+  const visible = entries ?? [];
+  return { entries: visible, folders: visible.length ? [] : folders };
+}
+
 // App owns independent, long-lived desktop domains (workspace, auth, sessions, tunnels, and
 // updates). Folding those state machines into one reducer would couple unrelated transitions, and
 // splitting the coordinator would duplicate the native lifecycle boundary across components.
@@ -2041,7 +2232,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const [authDialog, setAuthDialog] = useState<HTMLDialogElement | null>(null);
   const [mcpApprovals, setMcpApprovals] = useState<WormholeMcpApproval[]>([]);
   const [tunnelPrompts, setTunnelPrompts] = useState<WormholeTunnelPrompt[]>([]);
-  const TunnelPromptInput = tunnelPrompts[0]?.secret ? PasswordInput : Input;
   const [tunnelPromptValue, setTunnelPromptValue] = useState('');
   const [routePrompts, setRoutePrompts] = useState<
     Array<{
@@ -2170,24 +2360,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const bookmarkTrigger = useRef<HTMLButtonElement | null>(null);
   const [deleteNodeBusy, setDeleteNodeBusy] = useState(false);
   const [deleteNodeError, setDeleteNodeError] = useState('');
-  const [newConnectionForm, setNewConnectionForm] = useState({
-    name: '',
-    notes: '',
-    host: '',
-    port: '',
-    username: '',
-    inlinePassword: '',
-    removeInlinePassword: false,
-    protocol: 'ssh' as Protocol,
-    folder: '',
-    sshAutoSudo: 'inherit' as AutoSudoMode,
-    httpIgnoreCertErrors: false,
-    tunnel: 'inherit' as TunnelMode,
-    useSavedCredentials: true,
-    credential: 'inherit' as CredentialSelection,
-    serial: { ...defaultSerialSettings },
-    rdp: { ...defaultRdpSettings },
-  });
+  const [newConnectionForm, setNewConnectionForm] = useState(createConnectionForm);
   const [connectionAuthenticationOverride, setConnectionAuthenticationOverride] =
     useState<SshAuthenticationType | null>(null);
   const [rdpExternalClientRequired, setRdpExternalClientRequired] = useState(false);
@@ -2388,73 +2561,18 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     ],
     [folders],
   );
-  const connectionCredentialProtocol =
-    newConnectionForm.protocol === 'sftp'
-      ? 'ssh'
-      : isCredentialProtocol(newConnectionForm.protocol)
-        ? newConnectionForm.protocol
-        : undefined;
-  const connectionProtocolSupportsSavedCredentials = connectionCredentialProtocol !== undefined;
-  const selectedConnectionCredential = useMemo(() => {
-    const selection = newConnectionForm.credential;
-    if (selection === 'inherit' || selection === 'none') return undefined;
-    return credentialOptions[connectionCredentialProtocol ?? 'ssh'].find(
-      (credential) => credential.id === selection,
-    );
-  }, [credentialOptions, connectionCredentialProtocol, newConnectionForm.credential]);
-  const connectionSupportsSshAuthentication =
-    newConnectionForm.protocol === 'ssh' || newConnectionForm.protocol === 'sftp';
-  const connectionAuthentication =
-    connectionAuthenticationOverride ??
-    sshAuthenticationTypeForCredential(
-      newConnectionForm.useSavedCredentials ? selectedConnectionCredential : undefined,
-    );
-  const connectionInheritsAuthentication =
-    connectionSupportsSshAuthentication &&
-    newConnectionForm.useSavedCredentials &&
-    newConnectionForm.credential === 'inherit';
-  const connectionRequiresSshKey =
-    connectionSupportsSshAuthentication &&
-    !connectionInheritsAuthentication &&
-    connectionAuthentication !== 'password';
-  const connectionAuthenticationSelectionComplete =
-    !connectionRequiresSshKey ||
-    (newConnectionForm.useSavedCredentials &&
-      selectedConnectionCredential?.kind === 'sshKey' &&
-      sshAuthenticationTypeForCredential(selectedConnectionCredential) ===
-        connectionAuthentication);
-  const connectionCredentialSelectionOptions = useMemo<SearchableComboboxOption[]>(() => {
-    const options = connectionCredentialProtocol
-      ? credentialOptions[connectionCredentialProtocol]
-      : [];
-    return buildConnectionCredentialSelectionOptions(
-      connectionSupportsSshAuthentication && !connectionInheritsAuthentication
-        ? filterCredentialsByAuthentication(options, connectionAuthentication)
-        : options,
-      connectionEditorMode === 'saved',
-    );
-  }, [
+  const connectionCredentials = useConnectionCredentials(
+    newConnectionForm,
     connectionEditorMode,
-    connectionCredentialProtocol,
+    connectionAuthenticationOverride,
     credentialOptions,
-    connectionSupportsSshAuthentication,
-    connectionAuthentication,
-    connectionInheritsAuthentication,
-  ]);
-  const connectionEditorCredentialSelectionComplete =
-    connectionAuthenticationSelectionComplete &&
-    connectionEditorCredentialSelectionIsComplete(
-      connectionEditorMode,
-      connectionProtocolSupportsSavedCredentials,
-      newConnectionForm.useSavedCredentials,
-      newConnectionForm.credential,
-    );
-  const connectionAuthenticationSelectionError = connectionRequiresSshKey
-    ? `Select or add ${connectionAuthentication === 'certificate' ? 'a certificate' : 'an SSH key'} before continuing.`
-    : connectionCredentialSelectionError;
-  const canConfigureConnectionSshAutoSudo =
-    newConnectionForm.protocol === 'ssh' &&
-    sshAutoSudoAvailable(newConnectionForm.useSavedCredentials, selectedConnectionCredential?.kind);
+  );
+  const {
+    connectionAuthenticationSelectionComplete,
+    connectionEditorCredentialSelectionComplete,
+    connectionAuthenticationSelectionError,
+    canConfigureConnectionSshAutoSudo,
+  } = connectionCredentials;
   const folderCredentialOptions = useMemo(() => {
     const byID = new Map<string, CredentialRecord>();
     for (const protocol of ['ssh', 'rdp', 'vnc', 'smb'] as const) {
@@ -2546,12 +2664,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       unsubscribeProgress();
     };
   }, []);
-
-  const updateNotificationVisible = Boolean(
-    authGate === 'unlocked' &&
-    updateResult &&
-    shouldOfferUpdate(updateResult, dismissedUpdateVersion),
-  );
 
   async function handleCheckForUpdates() {
     if (!window.wormhole || updateBusy) return;
@@ -6116,11 +6228,11 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     if (ownerId) return browserBookmarks.entries.filter((entry) => entry.ownerId === ownerId);
   }
 
-  const currentBookmarkEntries = browserBookmarksFor(bookmarkSession.current) ?? [];
-  const currentBookmarkCollection = {
-    entries: currentBookmarkEntries,
-    folders: currentBookmarkEntries.length ? [] : browserBookmarks.folders,
-  };
+  const currentBookmarkCollection = sessionBookmarkCollection(
+    browserBookmarksFor(bookmarkSession.current),
+    browserBookmarks.folders,
+  );
+  const currentBookmarkEntries = currentBookmarkCollection.entries;
 
   function editBrowserBookmark(id: string) {
     const entry = currentBookmarkEntries.find((bookmark) => bookmark.id === id);
@@ -7114,12 +7226,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     [credentials],
   );
   const currentPage = navItems.find((item) => item.id === activePage)!;
-  const visibleAuthPrompt =
-    authGate === 'locked' && authState?.configured
-      ? { kind: 'lock' as const, reason: lockReason, autoWindowsHello: true }
-      : authPrompt;
-  const credentialResult =
-    credentialDialog?.kind === 'credentials' ? credentialDialog.result : null;
+  const visibleAuthPrompt = workspaceAuthPrompt(authGate, authState, lockReason, authPrompt);
   const pendingDeleteNode = pendingDeleteNodes[0];
   const deleteNodeDescendantCount = pendingDeleteNodes.reduce(
     (count, node) => count + collectTreeNodeIds(node).length - 1,
@@ -7128,271 +7235,48 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
 
   return (
     <TooltipProvider delayDuration={300}>
-      <VisualChangelog
-        currentVersion={updateCurrentVersion}
-        enabled={
-          authGate === 'unlocked' &&
-          !visibleAuthPrompt &&
-          !pendingWindowClose &&
-          !mcpApprovals.length
-        }
+      <WorkspaceAccessPrompts
+        updateCurrentVersion={updateCurrentVersion}
+        authGate={authGate}
+        visibleAuthPrompt={visibleAuthPrompt}
+        pendingWindowClose={pendingWindowClose}
+        mcpApprovals={mcpApprovals}
+        sshKeyEditor={sshKeyEditor}
+        credentials={credentials}
+        createCredential={createCredential}
+        updateCredential={updateCredential}
+        deleteSavedCredential={deleteSavedCredential}
+        setSshKeyEditor={setSshKeyEditor}
+        bitwardenUnlockPrompt={bitwardenUnlockPrompt}
+        resumeBitwardenActions={resumeBitwardenActions}
+        dismissRuntimeBitwardenUnlock={dismissRuntimeBitwardenUnlock}
+        authState={authState}
+        setAuthDialog={setAuthDialog}
+        handleAuthPromptResult={handleAuthPromptResult}
       />
-      {sshKeyEditor && authGate === 'unlocked' ? (
-        <CredentialsPage
-          editorOnly
-          initialEditor={sshKeyEditor}
-          initialCredentials={credentials}
-          isAuthorized={authGate === 'unlocked'}
-          onCreate={createCredential}
-          onUpdate={updateCredential}
-          onDelete={deleteSavedCredential}
-          onEditorClose={() =>
-            setSshKeyEditor((current) => (current === sshKeyEditor ? null : current))
-          }
-        />
-      ) : null}
-      {authGate === 'unlocked' && bitwardenUnlockPrompt ? (
-        <BitwardenAccessPrompt
-          onAuthenticated={resumeBitwardenActions}
-          onClose={dismissRuntimeBitwardenUnlock}
-        />
-      ) : null}
-      {visibleAuthPrompt && authState ? (
-        <AuthPrompt
-          onDialogElementChange={setAuthDialog}
-          onResult={handleAuthPromptResult}
-          request={visibleAuthPrompt}
-          state={authState}
-        />
-      ) : null}
-      <Dialog
-        onOpenChange={(open) => {
-          if (!open) closeCredentialDialog();
-        }}
-        open={credentialDialog !== null}
-      >
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-lg">
-          {credentialResult ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>
-                  Credentials — {credentialResult.connectionName || 'Connection'}
-                </DialogTitle>
-                <DialogDescription>
-                  {credentialResult.found
-                    ? credentialResult.credentialName
-                      ? `Stored credential: ${credentialResult.credentialName}`
-                      : 'Stored connection credentials.'
-                    : 'This connection has no stored credentials to show.'}
-                </DialogDescription>
-              </DialogHeader>
-              {credentialResult.found ? (
-                <div className="space-y-4">
-                  {credentialResult.username ? (
-                    <CredentialValueRow
-                      copied={copiedCredentialField === 'username'}
-                      id="revealed-credential-username"
-                      label="Username"
-                      onCopy={() =>
-                        void copyCredentialValue('username', credentialResult.username ?? '')
-                      }
-                      value={credentialResult.username}
-                    />
-                  ) : null}
-                  {credentialResult.domain ? (
-                    <div className="grid gap-1.5">
-                      <Label className="text-[11px] text-muted-foreground">Domain</Label>
-                      <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 font-mono text-xs">
-                        {credentialResult.domain}
-                      </p>
-                    </div>
-                  ) : null}
-                  {credentialResult.secret ? (
-                    <CredentialValueRow
-                      copied={copiedCredentialField === 'secret'}
-                      id="revealed-credential-secret"
-                      label={credentialResult.secretLabel || 'Password'}
-                      onCopy={() =>
-                        void copyCredentialValue('secret', credentialResult.secret ?? '')
-                      }
-                      value={credentialResult.secret}
-                    />
-                  ) : (
-                    <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                      No stored password or key passphrase is available for this connection.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
-                  There is no stored password or key passphrase to show.
-                </p>
-              )}
-              <DialogFooter>
-                <Button onClick={closeCredentialDialog} type="button" variant="outline">
-                  Close
-                </Button>
-              </DialogFooter>
-            </>
-          ) : credentialDialog?.kind === 'error' ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>Couldn&apos;t show credentials</DialogTitle>
-                <DialogDescription>
-                  Wormhole could not read the credentials for this connection.
-                </DialogDescription>
-              </DialogHeader>
-              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-3 text-xs text-destructive">
-                {credentialDialog?.kind === 'error' ? credentialDialog.message : null}
-              </p>
-              <DialogFooter>
-                <Button onClick={closeCredentialDialog} type="button" variant="outline">
-                  Close
-                </Button>
-              </DialogFooter>
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        onOpenChange={(open) => {
-          if (!open && !deleteNodeBusy) {
-            setPendingDeleteNodes([]);
-            setDeleteNodeError('');
-          }
-        }}
-        open={pendingDeleteNodes.length > 0}
-      >
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {pendingDeleteNodes.length > 1
-                ? `Delete ${pendingDeleteNodes.length} items`
-                : `Delete ${pendingDeleteNode?.kind === 'folder' ? 'folder' : 'connection'}`}
-            </DialogTitle>
-            <DialogDescription>
-              {pendingDeleteNodes.length > 1
-                ? deleteNodeDescendantCount > 0
-                  ? `Delete ${pendingDeleteNodes.length} selected items and their ${deleteNodeDescendantCount} nested ${deleteNodeDescendantCount === 1 ? 'item' : 'items'}? This cannot be undone.`
-                  : `Delete ${pendingDeleteNodes.length} selected items? This cannot be undone.`
-                : deleteNodeDescendantCount > 0
-                  ? `Delete “${pendingDeleteNode?.name ?? 'this item'}” and its ${deleteNodeDescendantCount} nested ${deleteNodeDescendantCount === 1 ? 'item' : 'items'}? This cannot be undone.`
-                  : `Delete “${pendingDeleteNode?.name ?? 'this item'}”? This cannot be undone.`}
-            </DialogDescription>
-          </DialogHeader>
-          {deleteNodeError ? (
-            <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-3 text-xs text-destructive">
-              {deleteNodeError}
-            </p>
-          ) : null}
-          <DialogFooter>
-            <Button
-              disabled={deleteNodeBusy}
-              onClick={() => {
-                setPendingDeleteNodes([]);
-                setDeleteNodeError('');
-              }}
-              type="button"
-              variant="ghost"
-            >
-              Cancel
-            </Button>
-            <Button
-              disabled={deleteNodeBusy}
-              onClick={() => void confirmDeleteNodes()}
-              type="button"
-              variant="destructive"
-            >
-              {deleteNodeBusy ? 'Deleting…' : 'Delete'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        onOpenChange={(open) => {
-          if (!open) void resolveTunnelPrompt(true);
-        }}
-        open={tunnelPrompts.length > 0}
-      >
-        <DialogContent className="max-h-[88vh] overflow-y-auto border-border/70 bg-card text-card-foreground sm:max-w-xl">
-          <form
-            className="space-y-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (tunnelPrompts[0]?.confirmation || tunnelPromptValue.trim()) {
-                void resolveTunnelPrompt(false);
-              }
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>{tunnelPrompts[0]?.title || 'VPN authentication'}</DialogTitle>
-              <DialogDescription
-                className={
-                  tunnelPrompts[0]?.confirmation ? 'whitespace-pre-wrap break-words' : undefined
-                }
-              >
-                {tunnelPrompts[0]?.message || 'Enter the value requested by the VPN gateway.'}
-              </DialogDescription>
-            </DialogHeader>
-            {!tunnelPrompts[0]?.confirmation ? (
-              <TunnelPromptInput
-                autoComplete="one-time-code"
-                autoFocus
-                key={tunnelPrompts[0]?.promptId}
-                onChange={(event) => setTunnelPromptValue(event.target.value)}
-                value={tunnelPromptValue}
-              />
-            ) : null}
-            <DialogFooter>
-              <Button onClick={() => void resolveTunnelPrompt(true)} type="button" variant="ghost">
-                Cancel
-              </Button>
-              <Button
-                disabled={!tunnelPrompts[0]?.confirmation && !tunnelPromptValue.trim()}
-                type="submit"
-              >
-                {tunnelPrompts[0]?.acceptLabel || 'Continue'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        onOpenChange={(open) => {
-          if (!open) void resolveTunnelRoute('cancel');
-        }}
-        open={routePrompts.length > 0}
-      >
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>VPN tunnel</DialogTitle>
-            <DialogDescription>
-              {routePrompts[0]?.tunnelName
-                ? `“${routePrompts[0].connectionName || 'the target'}” is set to connect through
-                    the VPN tunnel “${routePrompts[0].tunnelName}”. Start the tunnel and connect
-                    through it, or connect directly to the target?`
-                : `“${routePrompts[0]?.connectionName || 'the target'}” is set to connect through
-                    the VPN tunnel. Start the tunnel and connect through it, or connect directly
-                    to the target?`}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button onClick={() => void resolveTunnelRoute('cancel')} type="button" variant="ghost">
-              Cancel
-            </Button>
-            <Button
-              onClick={() => void resolveTunnelRoute('direct')}
-              type="button"
-              variant="outline"
-            >
-              Connect directly
-            </Button>
-            <Button onClick={() => void resolveTunnelRoute('tunnel')} type="button">
-              Use tunnel
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ResolvedCredentialDialog
+        closeCredentialDialog={closeCredentialDialog}
+        credentialDialog={credentialDialog}
+        copiedCredentialField={copiedCredentialField}
+        copyCredentialValue={copyCredentialValue}
+      />
+      <DeleteWorkspaceNodeDialog
+        deleteNodeBusy={deleteNodeBusy}
+        setPendingDeleteNodes={setPendingDeleteNodes}
+        setDeleteNodeError={setDeleteNodeError}
+        pendingDeleteNodes={pendingDeleteNodes}
+        pendingDeleteNode={pendingDeleteNode}
+        deleteNodeDescendantCount={deleteNodeDescendantCount}
+        deleteNodeError={deleteNodeError}
+        confirmDeleteNodes={confirmDeleteNodes}
+      />
+      <TunnelInputDialog
+        resolveTunnelPrompt={resolveTunnelPrompt}
+        tunnelPrompts={tunnelPrompts}
+        tunnelPromptValue={tunnelPromptValue}
+        setTunnelPromptValue={setTunnelPromptValue}
+      />
+      <TunnelRouteDialog resolveTunnelRoute={resolveTunnelRoute} routePrompts={routePrompts} />
       <BrowserBookmarks
         collection={currentBookmarkCollection}
         onClose={() => setBookmarksView(null)}
@@ -7430,20 +7314,17 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
       >
         <SidebarLayout
           header={
-            <>
-              <AppTitlebar platform={window.wormhole?.platform} />
-              {updateNotificationVisible && updateResult ? (
-                <UpdateNotification
-                  busy={updateBusy}
-                  downloadProgress={updateDownloadProgress}
-                  onDismiss={handleDismissUpdate}
-                  onUpdate={() => void handleInstallUpdate()}
-                  onViewChanges={handleViewUpdateChanges}
-                  status={updateStatus}
-                  version={updateResult.latestVersion}
-                />
-              ) : null}
-            </>
+            <WorkspaceTitlebar
+              unlocked={authGate === 'unlocked'}
+              dismissedVersion={dismissedUpdateVersion}
+              updateResult={updateResult}
+              updateBusy={updateBusy}
+              updateDownloadProgress={updateDownloadProgress}
+              handleDismissUpdate={handleDismissUpdate}
+              handleInstallUpdate={handleInstallUpdate}
+              handleViewUpdateChanges={handleViewUpdateChanges}
+              updateStatus={updateStatus}
+            />
           }
           navigation={
             <SidebarNavigation
@@ -7464,136 +7345,20 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           }}
           onWidthChange={(width) => sidebarWriter.schedule(width)}
           sidebar={
-            <SidebarProvider
-              className="h-full min-h-0"
-              style={{ '--sidebar-width': '100%' } as CSSProperties}
-            >
-              <Sidebar className="relative w-full border-r-0" collapsible="none">
-                <SidebarHeader className="gap-2.5 px-3 pt-1 pb-2">
-                  <div className="flex items-center justify-between gap-1">
-                    <h1 className="!text-xs font-semibold tracking-tight">Connections</h1>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          aria-keyshortcuts="Control+K Meta+K"
-                          aria-label="Quick Connect"
-                          className="size-[30px] rounded-[9px] text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
-                          onClick={openQuickConnect}
-                          size="icon-sm"
-                          variant="ghost"
-                        >
-                          <Zap aria-hidden="true" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent align="end" side="bottom">
-                        Quick Connect
-                        <Kbd className="h-4 text-[10px]">
-                          {window.wormhole?.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}
-                        </Kbd>
-                      </TooltipContent>
-                    </Tooltip>
-                  </div>
-                  <SearchField
-                    aria-label="Search connections"
-                    onChange={(event) => updateTreeSearchText(event.target.value)}
-                    onClear={() => updateTreeSearchText('')}
-                    placeholder="Search connections"
-                    value={searchText}
-                  />
-                  <div className="flex items-center gap-1 pl-[5px] text-muted-foreground">
-                    <IconButton label="Expand all folders" onClick={() => toggleAllFolders(true)}>
-                      <ChevronDown />
-                    </IconButton>
-                    <IconButton
-                      label="Collapse all folders"
-                      onClick={() => toggleAllFolders(false)}
-                    >
-                      <ChevronUp />
-                    </IconButton>
-                    <DropdownMenu onOpenChange={setSidebarImportMenuOpen}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <DropdownMenuTrigger asChild>
-                            <Button aria-label="Import connections" size="icon-sm" variant="ghost">
-                              <Upload />
-                            </Button>
-                          </DropdownMenuTrigger>
-                        </TooltipTrigger>
-                        <TooltipContent side="bottom">Import connections</TooltipContent>
-                      </Tooltip>
-                      <DropdownMenuContent align="end" className="w-52">
-                        <DropdownMenuItem onClick={() => setMremoteImportOpen(true)}>
-                          <Upload />
-                          Import from mRemoteNG
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <IconButton
-                      aria-keyshortcuts="Control+Shift+N Meta+Shift+N"
-                      label="New folder"
-                      onClick={() => openNewFolder(null)}
-                    >
-                      <FolderPlus />
-                    </IconButton>
-                    <IconButton
-                      aria-keyshortcuts="Control+N Meta+N"
-                      label="New connection"
-                      onClick={() => openNewConnection(null)}
-                    >
-                      <Plus />
-                    </IconButton>
-                  </div>
-                  {searchText ? (
-                    <p className="px-1 text-xs text-muted-foreground">
-                      {visibleTree.length === 0
-                        ? 'No matches'
-                        : `Showing matches for “${searchText}”`}
-                    </p>
-                  ) : null}
-                </SidebarHeader>
-
-                <SidebarContent className="min-h-0 overflow-hidden px-2">
-                  {treeMoveError ? (
-                    <p role="alert" className="px-2 py-1 text-xs text-destructive">
-                      {treeMoveError}
-                    </p>
-                  ) : null}
-                  <TreeContextMenu
-                    actions={{
-                      'new-folder': () => openNewFolder(null),
-                      'new-connection': () => openNewConnection(null),
-                    }}
-                    disabled={authGate !== 'unlocked'}
-                    kind="background"
-                  >
-                    <div
-                      className="flex min-h-0 flex-1 flex-col"
-                      aria-keyshortcuts={
-                        visibleTree.length === 0 ? 'Shift+F10 ContextMenu' : undefined
-                      }
-                      aria-label="Connections"
-                      data-connection-tree=""
-                      data-connection-tree-shortcut-scope=""
-                      role="group"
-                      tabIndex={visibleTree.length === 0 ? 0 : undefined}
-                    >
-                      {/* Keep Radix's intrinsic-width content from stretching rows past the viewport. */}
-                      <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:block!">
-                        <div className="pr-3 pl-1.5">
-                          {visibleTree.length > 0 ? (
-                            renderTree(visibleTree)
-                          ) : (
-                            <p className="px-3 py-8 text-center text-xs text-muted-foreground">
-                              Nothing here yet.
-                            </p>
-                          )}
-                        </div>
-                      </ScrollArea>
-                    </div>
-                  </TreeContextMenu>
-                </SidebarContent>
-              </Sidebar>
-            </SidebarProvider>
+            <WorkspaceTreeSidebar
+              openQuickConnect={openQuickConnect}
+              updateTreeSearchText={updateTreeSearchText}
+              searchText={searchText}
+              toggleAllFolders={toggleAllFolders}
+              setSidebarImportMenuOpen={setSidebarImportMenuOpen}
+              setMremoteImportOpen={setMremoteImportOpen}
+              openNewFolder={openNewFolder}
+              openNewConnection={openNewConnection}
+              visibleTree={visibleTree}
+              treeMoveError={treeMoveError}
+              authGate={authGate}
+              renderTree={renderTree}
+            />
           }
         >
           <SidebarInset className="h-full min-h-0 min-w-0 bg-transparent">
@@ -7655,17 +7420,19 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                     isWebSurfaceVisible={
                       mcpApprovals.length === 0 &&
                       !contextMenuOverlayOpen &&
-                      !sidebarOverlayOpen &&
-                      !newConnectionOpen &&
-                      !folderDetailsOpen &&
-                      !newFolderOpen &&
-                      !authPrompt &&
-                      !rdpCredentialPrompt &&
-                      !sshCredentialPrompt &&
-                      !sshKeyPassphrasePrompt &&
-                      !sshKeyEditor &&
-                      !pendingSessionClose &&
-                      !pendingWindowClose
+                      ![
+                        sidebarOverlayOpen,
+                        newConnectionOpen,
+                        folderDetailsOpen,
+                        newFolderOpen,
+                        authPrompt,
+                        rdpCredentialPrompt,
+                        sshCredentialPrompt,
+                        sshKeyPassphrasePrompt,
+                        sshKeyEditor,
+                        pendingSessionClose,
+                        pendingWindowClose,
+                      ].some(Boolean)
                     }
                     selectedSession={selectedSession}
                     sessions={sessions}
@@ -7673,48 +7440,20 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 </BrowserActionsContext>
               </SshCertificateEditorContext>
             ) : (
-              <div className="workspace-canvas-frame workspace-page-canvas min-h-0 flex-1 overflow-hidden">
-                {activePage === 'credentials' ? (
-                  <CredentialsPage
-                    initialCredentials={credentials}
-                    isAuthorized={authGate === 'unlocked'}
-                    onCreate={createCredential}
-                    onDelete={deleteSavedCredential}
-                    onUpdate={updateCredential}
-                  />
-                ) : activePage === 'tunnels' ? (
-                  <TunnelsPage
-                    tree={tree}
-                    isAuthorized={authGate === 'unlocked'}
-                    credentials={credentialOptions.ssh.filter(
-                      (credential) =>
-                        credential.provider === 'Local' &&
-                        credentialCanUseProtocol(credential.kind, 'ssh'),
-                    )}
-                    onTunnelsLoaded={setTunnels}
-                    onTunnelCreated={(tunnel) =>
-                      setTunnels((current) =>
-                        [...current.filter((item) => item.id !== tunnel.id), tunnel].sort(
-                          (left, right) => left.name.localeCompare(right.name),
-                        ),
-                      )
-                    }
-                    onTunnelDeleted={(id) =>
-                      setTunnels((current) => current.filter((tunnel) => tunnel.id !== id))
-                    }
-                    onTunnelUpdated={(tunnel) =>
-                      setTunnels((current) =>
-                        current
-                          .map((item) => (item.id === tunnel.id ? tunnel : item))
-                          .sort((left, right) => left.name.localeCompare(right.name)),
-                      )
-                    }
-                    tunnels={tunnels}
-                  />
-                ) : (
-                  <UtilityPage item={currentPage} sessions={sessions} />
-                )}
-              </div>
+              <WorkspaceUtilityPages
+                activePage={activePage}
+                credentials={credentials}
+                authGate={authGate}
+                createCredential={createCredential}
+                deleteSavedCredential={deleteSavedCredential}
+                updateCredential={updateCredential}
+                tree={tree}
+                credentialOptions={credentialOptions}
+                setTunnels={setTunnels}
+                tunnels={tunnels}
+                currentPage={currentPage}
+                sessions={sessions}
+              />
             )}
           </SidebarInset>
         </SidebarLayout>
@@ -7814,74 +7553,13 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           </DialogContent>
         </Dialog>
 
-        <Dialog
-          onOpenChange={(open) => {
-            if (!open) cancelWindowClose();
-          }}
-          open={pendingWindowClose !== null}
-        >
-          <DialogContent
-            aria-describedby="wormhole-close-description"
-            className="overflow-hidden border-border/70 bg-card p-0 text-card-foreground sm:max-w-md"
-            container={authDialog}
-            onCloseAutoFocus={(event) => {
-              if (pendingWindowClose || !authDialog?.open) return;
-              event.preventDefault();
-              authDialog.querySelector<HTMLInputElement>('#auth-secret')?.focus();
-            }}
-            onEscapeKeyDown={(event) => {
-              if (windowCloseBusy) event.preventDefault();
-            }}
-            onInteractOutside={(event) => event.preventDefault()}
-            role="alertdialog"
-            showCloseButton={false}
-          >
-            <DialogHeader className="gap-4 p-5 pb-4">
-              <div className="flex items-start gap-3">
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive ring-1 ring-destructive/15">
-                  <TriangleAlert className="size-5" />
-                </div>
-                <div className="grid min-w-0 flex-1 gap-2 pt-0.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <DialogTitle>
-                      {pendingWindowClose?.action === 'quit' ? 'Quit Wormhole?' : 'Close Wormhole?'}
-                    </DialogTitle>
-                    <Badge className="shrink-0 font-mono" variant="destructive">
-                      {pendingWindowClose?.activeSessionCount} active
-                    </Badge>
-                  </div>
-                  <DialogDescription id="wormhole-close-description">
-                    {pendingWindowClose?.activeSessionCount === 1
-                      ? '1 session is still active. Closing Wormhole will terminate it.'
-                      : `${pendingWindowClose?.activeSessionCount ?? 0} sessions are still active. Closing Wormhole will terminate them.`}
-                  </DialogDescription>
-                </div>
-              </div>
-            </DialogHeader>
-            <div className="mx-5 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
-              Terminal processes and remote connections in these sessions will be disconnected.
-            </div>
-            <DialogFooter className="m-0">
-              <Button
-                disabled={windowCloseBusy}
-                onClick={cancelWindowClose}
-                type="button"
-                variant="outline"
-              >
-                Cancel
-              </Button>
-              <Button
-                disabled={windowCloseBusy}
-                onClick={confirmWindowClose}
-                type="button"
-                variant="destructive"
-              >
-                {windowCloseBusy ? <LoaderCircle className="animate-spin" /> : <Power />}
-                {windowCloseBusy ? 'Terminating sessions…' : 'Close and terminate sessions'}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <CloseWorkspaceDialog
+          cancelWindowClose={cancelWindowClose}
+          pendingWindowClose={pendingWindowClose}
+          authDialog={authDialog}
+          windowCloseBusy={windowCloseBusy}
+          confirmWindowClose={confirmWindowClose}
+        />
 
         <Dialog
           onOpenChange={(open) => {
@@ -7928,50 +7606,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           </DialogContent>
         </Dialog>
 
-        <Dialog
-          onOpenChange={(open) => {
-            if (!open && !sessionCloseBusy) setPendingSessionClose(null);
-          }}
-          open={pendingSessionClose !== null}
-        >
-          <DialogContent
-            aria-describedby="active-connection-close-description"
-            className="border-border/70 bg-card text-card-foreground sm:max-w-md"
-            role="alertdialog"
-            showCloseButton={false}
-          >
-            <DialogHeader className="gap-3">
-              <div className="flex size-9 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-                <AlertCircle className="size-5" />
-              </div>
-              <div className="grid gap-2">
-                <DialogTitle>Disconnect active connection?</DialogTitle>
-                <DialogDescription id="active-connection-close-description">
-                  {connectedTabCloseMessage(1)}
-                </DialogDescription>
-              </div>
-            </DialogHeader>
-            <DialogFooter>
-              <Button
-                disabled={sessionCloseBusy}
-                onClick={() => setPendingSessionClose(null)}
-                type="button"
-                variant="outline"
-              >
-                Cancel
-              </Button>
-              <Button
-                disabled={sessionCloseBusy}
-                onClick={() => void confirmSessionClose()}
-                type="button"
-                variant="destructive"
-              >
-                {sessionCloseBusy ? <LoaderCircle className="animate-spin" /> : null}
-                {sessionCloseBusy ? 'Disconnecting…' : 'Close and disconnect'}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <CloseConnectionDialog
+          sessionCloseBusy={sessionCloseBusy}
+          setPendingSessionClose={setPendingSessionClose}
+          pendingSessionClose={pendingSessionClose}
+          confirmSessionClose={confirmSessionClose}
+        />
 
         <Dialog
           onOpenChange={(open) => {
@@ -7989,22 +7629,10 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
             className="flex h-[min(36rem,calc(100vh-2rem))] max-h-[calc(100vh-2rem)] flex-col overflow-hidden border-border/70 bg-card text-card-foreground sm:max-w-2xl"
             onInteractOutside={(event) => event.preventDefault()}
           >
-            <DialogHeader>
-              <DialogTitle>
-                {connectionEditorMode === 'quick'
-                  ? 'Quick Connect'
-                  : editingConnectionId
-                    ? 'Edit connection'
-                    : 'New connection'}
-              </DialogTitle>
-              <DialogDescription>
-                {connectionEditorMode === 'quick'
-                  ? 'Start a temporary session without adding it to your connection tree.'
-                  : editingConnectionId
-                    ? 'Update the connection settings used by this tree item.'
-                    : 'Save a connection to the tree for reuse later.'}
-              </DialogDescription>
-            </DialogHeader>
+            <ConnectionEditorHeader
+              connectionEditorMode={connectionEditorMode}
+              editingConnectionId={editingConnectionId}
+            />
             <form
               className="flex min-h-0 flex-1 flex-col gap-4"
               onSubmit={connectionEditorMode === 'quick' ? submitQuickConnect : submitNewConnection}
@@ -8014,1111 +7642,49 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 defaultValue="general"
                 key={connectionTypeForProtocol(newConnectionForm.protocol)}
               >
-                <TabsList className="w-full shrink-0 justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none border-b border-border bg-transparent px-px py-0.5 group-data-horizontal/tabs:h-9">
-                  <TabsTrigger className="flex-none px-3 text-xs" value="general">
-                    General
-                  </TabsTrigger>
-                  {newConnectionForm.protocol === 'serial' ? (
-                    <TabsTrigger className="flex-none px-3 text-xs" value="serial">
-                      Serial
-                    </TabsTrigger>
-                  ) : null}
-                  {newConnectionForm.protocol === 'rdp' ? (
-                    <>
-                      <TabsTrigger className="flex-none px-3 text-xs" value="display">
-                        Display
-                      </TabsTrigger>
-                      <TabsTrigger className="flex-none px-3 text-xs" value="resources">
-                        Local Resources
-                      </TabsTrigger>
-                      <TabsTrigger className="flex-none px-3 text-xs" value="experience">
-                        Experience
-                      </TabsTrigger>
-                      <TabsTrigger className="flex-none px-3 text-xs" value="advanced">
-                        Advanced
-                      </TabsTrigger>
-                    </>
-                  ) : null}
-                </TabsList>
+                <ConnectionTabNavigation newConnectionForm={newConnectionForm} />
 
-                <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="general">
-                  <div className="grid gap-4">
-                    <div className="grid gap-2">
-                      <Label htmlFor="connection-name">
-                        {connectionEditorMode === 'quick'
-                          ? 'Session name (optional)'
-                          : 'Connection name'}
-                      </Label>
-                      <Input
-                        autoFocus
-                        id="connection-name"
-                        onChange={(event) =>
-                          setNewConnectionForm((form) => ({
-                            ...form,
-                            name: event.target.value,
-                          }))
-                        }
-                        placeholder={
-                          connectionEditorMode === 'quick'
-                            ? 'Defaults to target'
-                            : 'e.g. production gateway'
-                        }
-                        required={connectionEditorMode === 'saved'}
-                        value={newConnectionForm.name}
-                      />
-                    </div>
+                <GeneralConnectionTab
+                  connectionCredentials={connectionCredentials}
+                  connectionEditorMode={connectionEditorMode}
+                  setNewConnectionForm={setNewConnectionForm}
+                  newConnectionForm={newConnectionForm}
+                  connectionNotesReady={connectionNotesReady}
+                  setConnectionAuthenticationOverride={setConnectionAuthenticationOverride}
+                  folderSelectionOptions={folderSelectionOptions}
+                  setEditorError={setEditorError}
+                  editingConnectionHasInlineCredential={editingConnectionHasInlineCredential}
+                  setSshKeyEditor={setSshKeyEditor}
+                  tunnels={tunnels}
+                />
 
-                    {connectionEditorMode === 'saved' ? (
-                      <div className="grid gap-2">
-                        <Label htmlFor="connection-notes">Notes (optional)</Label>
-                        <Textarea
-                          disabled={!connectionNotesReady}
-                          id="connection-notes"
-                          maxLength={16_384}
-                          onChange={(event) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              notes: event.target.value,
-                            }))
-                          }
-                          placeholder="Additional information about this connection"
-                          rows={3}
-                          value={newConnectionForm.notes}
-                        />
-                      </div>
-                    ) : null}
-
-                    <div
-                      className={cn(
-                        'grid gap-3',
-                        newConnectionForm.protocol === 'serial'
-                          ? 'sm:grid-cols-[120px_minmax(0,1fr)]'
-                          : 'sm:grid-cols-[120px_minmax(0,1fr)_110px]',
-                      )}
-                    >
-                      <div className="grid gap-2">
-                        <Label htmlFor="connection-protocol">Connection type</Label>
-                        <Select
-                          onValueChange={(type: ConnectionType) => {
-                            setConnectionAuthenticationOverride(null);
-                            setNewConnectionForm((form) => {
-                              const protocol = connectionProtocolForType(
-                                type,
-                                form.protocol,
-                                form.host,
-                              );
-                              return {
-                                ...form,
-                                protocol,
-                                host: connectionAddressForProtocolChange(
-                                  form.protocol,
-                                  protocol,
-                                  form.host,
-                                ),
-                                port: protocol === form.protocol ? form.port : '',
-                                credential:
-                                  protocol === form.protocol
-                                    ? form.credential
-                                    : connectionEditorMode === 'quick'
-                                      ? 'none'
-                                      : 'inherit',
-                              };
-                            });
-                          }}
-                          value={connectionTypeForProtocol(newConnectionForm.protocol)}
-                        >
-                          <SelectTrigger id="connection-protocol" className="w-full">
-                            <SelectValue placeholder="Select connection type" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="ssh">SSH</SelectItem>
-                            <SelectItem value="sftp">SFTP</SelectItem>
-                            <SelectItem value="smb">SMB</SelectItem>
-                            <SelectItem value="rdp">RDP</SelectItem>
-                            <SelectItem value="browser">Browser</SelectItem>
-                            <SelectItem value="vnc">VNC</SelectItem>
-                            <SelectItem value="serial">Serial</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="connection-host">
-                          {newConnectionForm.protocol === 'serial'
-                            ? 'Serial line'
-                            : newConnectionForm.protocol === 'smb'
-                              ? 'Share address'
-                              : connectionTypeForProtocol(newConnectionForm.protocol) === 'browser'
-                                ? connectionEditorMode === 'saved'
-                                  ? 'Home page'
-                                  : 'Website URL'
-                                : 'Host or address'}
-                        </Label>
-                        <Input
-                          id="connection-host"
-                          onChange={(event) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              host: event.target.value,
-                              protocol: connectionProtocolForAddress(
-                                form.protocol,
-                                event.target.value,
-                              ),
-                            }))
-                          }
-                          placeholder={
-                            newConnectionForm.protocol === 'serial'
-                              ? 'COM1'
-                              : newConnectionForm.protocol === 'smb'
-                                ? 'smb://server/share'
-                                : connectionTypeForProtocol(newConnectionForm.protocol) ===
-                                    'browser'
-                                  ? 'https://example.com'
-                                  : 'hostname or IP address'
-                          }
-                          required
-                          value={newConnectionForm.host}
-                        />
-                      </div>
-                      {newConnectionForm.protocol !== 'serial' ? (
-                        <div className="grid gap-2">
-                          <Label htmlFor="connection-port">Port</Label>
-                          <Input
-                            id="connection-port"
-                            inputMode="numeric"
-                            max={65535}
-                            min={1}
-                            onChange={(event) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                port: event.target.value,
-                              }))
-                            }
-                            placeholder="Default"
-                            type="number"
-                            value={newConnectionForm.port}
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-
-                    {newConnectionForm.protocol !== 'serial' ? (
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        Leave the port blank to use the protocol default.
-                      </p>
-                    ) : null}
-
-                    {connectionEditorMode === 'saved' ? (
-                      <div className="grid max-w-[280px] gap-2">
-                        <Label htmlFor="connection-folder">Folder</Label>
-                        <SearchableCombobox
-                          id="connection-folder"
-                          emptyMessage="No folders found."
-                          onValueChange={(folder) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              folder: folder === rootFolderSelectionValue ? '' : folder,
-                            }))
-                          }
-                          options={folderSelectionOptions}
-                          placeholder="Root"
-                          searchPlaceholder="Search folders…"
-                          value={newConnectionForm.folder || rootFolderSelectionValue}
-                        />
-                      </div>
-                    ) : null}
-
-                    {connectionSupportsSshAuthentication ? (
-                      <div className="grid max-w-[280px] gap-2">
-                        <Label htmlFor="connection-authentication">Authentication</Label>
-                        <Select
-                          value={connectionInheritsAuthentication ? '' : connectionAuthentication}
-                          onValueChange={(value: SshAuthenticationType) => {
-                            setConnectionAuthenticationOverride(value);
-                            setEditorError('');
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              useSavedCredentials: value !== 'password',
-                              credential: 'none',
-                              inlinePassword: '',
-                              removeInlinePassword: false,
-                            }));
-                          }}
-                        >
-                          <SelectTrigger id="connection-authentication" className="w-full">
-                            <SelectValue placeholder="Inherit from folder" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="password">Password</SelectItem>
-                            <SelectItem value="sshKey">SSH Key</SelectItem>
-                            <SelectItem value="certificate">Certificate</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    ) : null}
-
-                    {newConnectionForm.protocol === 'ssh' ||
-                    isFileBrowserProtocol(newConnectionForm.protocol) ||
-                    newConnectionForm.protocol === 'rdp' ||
-                    newConnectionForm.protocol === 'vnc' ? (
-                      <div className="grid gap-4">
-                        {!connectionRequiresSshKey ? (
-                          <label className="flex items-center gap-2 text-xs">
-                            <Checkbox
-                              checked={newConnectionForm.useSavedCredentials}
-                              onCheckedChange={(checked) => {
-                                const useSavedCredentials = checked === true;
-                                setNewConnectionForm((form) => ({
-                                  ...form,
-                                  useSavedCredentials,
-                                  credential: connectionCredentialSelectionAfterSavedToggle(
-                                    useSavedCredentials,
-                                    connectionEditorMode,
-                                    form.credential,
-                                  ),
-                                }));
-                              }}
-                            />
-                            <span>Use saved credentials</span>
-                          </label>
-                        ) : null}
-
-                        {newConnectionForm.useSavedCredentials ? (
-                          <div className="grid max-w-[280px] gap-2">
-                            <Label htmlFor="connection-credential">
-                              {connectionRequiresSshKey
-                                ? connectionAuthentication === 'certificate'
-                                  ? 'Certificate'
-                                  : 'SSH key'
-                                : 'Saved credentials'}
-                            </Label>
-                            <SearchableCombobox
-                              id="connection-credential"
-                              emptyMessage="No credentials found."
-                              onValueChange={(credential) => {
-                                setConnectionAuthenticationOverride(null);
-                                setNewConnectionForm((form) => ({
-                                  ...form,
-                                  credential,
-                                }));
-                              }}
-                              options={connectionCredentialSelectionOptions}
-                              placeholder="Select a credential"
-                              searchPlaceholder="Search credentials…"
-                              value={newConnectionForm.credential}
-                            />
-                            {!connectionEditorCredentialSelectionComplete ? (
-                              <p className="text-[11px] text-destructive" role="alert">
-                                {connectionAuthenticationSelectionError}
-                              </p>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    {!newConnectionForm.useSavedCredentials &&
-                    (newConnectionForm.protocol === 'ssh' ||
-                      isFileBrowserProtocol(newConnectionForm.protocol) ||
-                      newConnectionForm.protocol === 'rdp') ? (
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        <div className="grid gap-2">
-                          <div className="flex h-6 items-center">
-                            <Label htmlFor="connection-username">Username</Label>
-                          </div>
-                          <Input
-                            id="connection-username"
-                            onChange={(event) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                username: event.target.value,
-                              }))
-                            }
-                            placeholder="(optional)"
-                            value={newConnectionForm.username}
-                          />
-                        </div>
-                        <div className="grid gap-2">
-                          <div className="flex h-6 items-center justify-between gap-2">
-                            <Label htmlFor="connection-inline-password">Password</Label>
-                            {editingConnectionHasInlineCredential ? (
-                              <Button
-                                aria-pressed={newConnectionForm.removeInlinePassword}
-                                onClick={() =>
-                                  setNewConnectionForm((form) => ({
-                                    ...form,
-                                    inlinePassword: '',
-                                    removeInlinePassword: !form.removeInlinePassword,
-                                  }))
-                                }
-                                size="xs"
-                                type="button"
-                                variant="destructive"
-                              >
-                                Clear password
-                              </Button>
-                            ) : null}
-                          </div>
-                          <PasswordInput
-                            autoComplete="new-password"
-                            disabled={newConnectionForm.removeInlinePassword}
-                            id="connection-inline-password"
-                            onChange={(event) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                inlinePassword: event.target.value,
-                              }))
-                            }
-                            placeholder={
-                              newConnectionForm.removeInlinePassword
-                                ? 'Stored password will be removed'
-                                : connectionInlinePasswordPlaceholder(
-                                    editingConnectionHasInlineCredential,
-                                  )
-                            }
-                            value={newConnectionForm.inlinePassword}
-                          />
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {connectionRequiresSshKey ? (
-                      <Button
-                        className="justify-start px-0 text-xs"
-                        onClick={() =>
-                          setSshKeyEditor({
-                            username: newConnectionForm.username,
-                            fromConnection: true,
-                            authentication:
-                              connectionAuthentication === 'certificate' ? 'certificate' : 'sshKey',
-                          })
-                        }
-                        type="button"
-                        variant="link"
-                      >
-                        {connectionAuthentication === 'certificate'
-                          ? 'Add certificate…'
-                          : 'Add SSH key…'}
-                      </Button>
-                    ) : null}
-
-                    {canConfigureConnectionSshAutoSudo ? (
-                      <AutoSudoField
-                        id="connection-auto-sudo"
-                        mode={newConnectionForm.sshAutoSudo}
-                        onChange={(sshAutoSudo) =>
-                          setNewConnectionForm((form) => ({
-                            ...form,
-                            sshAutoSudo,
-                          }))
-                        }
-                        scope={connectionEditorMode === 'quick' ? 'quick' : 'connection'}
-                      />
-                    ) : null}
-
-                    {connectionProtocolSupportsTunnel(newConnectionForm.protocol) ? (
-                      <TunnelRouteField
-                        id="connection-tunnel-route"
-                        mode={newConnectionForm.tunnel}
-                        onChange={(tunnel) => setNewConnectionForm((form) => ({ ...form, tunnel }))}
-                        scope={connectionEditorMode === 'quick' ? 'quick' : 'connection'}
-                        tunnels={tunnels}
-                      />
-                    ) : null}
-
-                    {newConnectionForm.protocol === 'https' ? (
-                      <label className="flex items-center gap-2 text-xs">
-                        <Checkbox
-                          checked={newConnectionForm.httpIgnoreCertErrors}
-                          onCheckedChange={(checked) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              httpIgnoreCertErrors: checked === true,
-                            }))
-                          }
-                        />
-                        <span>Ignore certificate errors</span>
-                      </label>
-                    ) : null}
-                  </div>
-                </TabsContent>
-
-                {newConnectionForm.protocol === 'serial' ? (
-                  <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="serial">
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="grid gap-2">
-                        <Label htmlFor="serial-baud">Speed (baud)</Label>
-                        <Input
-                          id="serial-baud"
-                          inputMode="numeric"
-                          onChange={(event) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              serial: {
-                                ...form.serial,
-                                baudRate: Number(event.target.value) || 0,
-                              },
-                            }))
-                          }
-                          value={String(newConnectionForm.serial.baudRate)}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="serial-data-bits">Data bits</Label>
-                        <Select
-                          onValueChange={(value) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              serial: {
-                                ...form.serial,
-                                dataBits: Number(value),
-                              },
-                            }))
-                          }
-                          value={String(newConnectionForm.serial.dataBits)}
-                        >
-                          <SelectTrigger id="serial-data-bits">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="5">5</SelectItem>
-                            <SelectItem value="6">6</SelectItem>
-                            <SelectItem value="7">7</SelectItem>
-                            <SelectItem value="8">8</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="serial-stop-bits">Stop bits</Label>
-                        <Select
-                          onValueChange={(value) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              serial: {
-                                ...form.serial,
-                                stopBits: Number(value),
-                              },
-                            }))
-                          }
-                          value={String(newConnectionForm.serial.stopBits)}
-                        >
-                          <SelectTrigger id="serial-stop-bits">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="1">1</SelectItem>
-                            <SelectItem value="2">2</SelectItem>
-                            <SelectItem value="3">1.5</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="serial-parity">Parity</Label>
-                        <Select
-                          onValueChange={(value) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              serial: { ...form.serial, parity: Number(value) },
-                            }))
-                          }
-                          value={String(newConnectionForm.serial.parity)}
-                        >
-                          <SelectTrigger id="serial-parity">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="0">None</SelectItem>
-                            <SelectItem value="1">Odd</SelectItem>
-                            <SelectItem value="2">Even</SelectItem>
-                            <SelectItem value="3">Mark</SelectItem>
-                            <SelectItem value="4">Space</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="grid gap-2 sm:col-span-2">
-                        <Label htmlFor="serial-flow">Flow control</Label>
-                        <Select
-                          onValueChange={(value) =>
-                            setNewConnectionForm((form) => ({
-                              ...form,
-                              serial: {
-                                ...form.serial,
-                                flowControl: Number(value),
-                              },
-                            }))
-                          }
-                          value={String(newConnectionForm.serial.flowControl)}
-                        >
-                          <SelectTrigger id="serial-flow" className="sm:max-w-[240px]">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="0">None</SelectItem>
-                            <SelectItem value="1">Software (XON/XOFF)</SelectItem>
-                            <SelectItem value="2">Hardware (RTS/CTS)</SelectItem>
-                            <SelectItem value="3">DSR/DTR</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-                  </TabsContent>
-                ) : null}
-
-                {newConnectionForm.protocol === 'rdp' ? (
-                  <>
-                    <TabsContent
-                      className="min-h-0 flex-1 overflow-y-auto px-1 py-4"
-                      value="display"
-                    >
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        <div className="grid gap-2">
-                          <Label htmlFor="rdp-display">Display configuration</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  fullScreen: value === 'full',
-                                  screenSize:
-                                    value === 'custom'
-                                      ? /^\d+x\d+$/i.test(form.rdp.screenSize)
-                                        ? form.rdp.screenSize
-                                        : '1280x800'
-                                      : 'fitToWindow',
-                                },
-                              }))
-                            }
-                            value={
-                              newConnectionForm.rdp.fullScreen
-                                ? 'full'
-                                : /^\d+x\d+$/i.test(newConnectionForm.rdp.screenSize)
-                                  ? 'custom'
-                                  : 'fit'
-                            }
-                          >
-                            <SelectTrigger id="rdp-display">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="fit">Fit to window</SelectItem>
-                              <SelectItem value="full">Full screen</SelectItem>
-                              <SelectItem value="custom">Custom size</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="grid gap-2">
-                          <Label htmlFor="rdp-color-depth">Color depth</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: { ...form.rdp, colorDepth: Number(value) },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.colorDepth)}
-                          >
-                            <SelectTrigger id="rdp-color-depth">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="32">32-bit</SelectItem>
-                              <SelectItem value="24">24-bit</SelectItem>
-                              <SelectItem value="16">16-bit</SelectItem>
-                              <SelectItem value="15">15-bit</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        {!newConnectionForm.rdp.fullScreen &&
-                        /^\d+x\d+$/i.test(newConnectionForm.rdp.screenSize) ? (
-                          <div className="grid gap-2 sm:col-span-2 sm:max-w-[260px]">
-                            <Label htmlFor="rdp-custom-size">Custom desktop size</Label>
-                            <Input
-                              id="rdp-custom-size"
-                              onChange={(event) =>
-                                setNewConnectionForm((form) => ({
-                                  ...form,
-                                  rdp: {
-                                    ...form.rdp,
-                                    screenSize: event.target.value,
-                                  },
-                                }))
-                              }
-                              placeholder="1280x800"
-                              value={newConnectionForm.rdp.screenSize}
-                            />
-                          </div>
-                        ) : null}
-                        <label className="flex items-center gap-2 text-xs sm:col-span-2">
-                          <Checkbox
-                            checked={newConnectionForm.rdp.useAllMonitors}
-                            onCheckedChange={(checked) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  useAllMonitors: checked === true,
-                                },
-                              }))
-                            }
-                          />
-                          <span>Use all my monitors</span>
-                        </label>
-                        <div className="grid gap-2 sm:col-span-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-domain">Domain override</Label>
-                          <Input
-                            id="rdp-domain"
-                            onChange={(event) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  domain: event.target.value,
-                                },
-                              }))
-                            }
-                            value={newConnectionForm.rdp.domain}
-                          />
-                        </div>
-                      </div>
-                    </TabsContent>
-                    <TabsContent
-                      className="min-h-0 flex-1 overflow-y-auto px-1 py-4"
-                      value="resources"
-                    >
-                      <div className="grid gap-4">
-                        <div className="grid gap-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-audio-playback">Remote audio playback</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: { ...form.rdp, audioMode: Number(value) },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.audioMode)}
-                          >
-                            <SelectTrigger id="rdp-audio-playback">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="0">Play on this device</SelectItem>
-                              <SelectItem value="2">Play on remote device</SelectItem>
-                              <SelectItem value="1">Do not play</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="grid gap-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-audio-capture">Remote audio recording</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  audioCaptureMode: Number(value),
-                                },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.audioCaptureMode)}
-                          >
-                            <SelectTrigger id="rdp-audio-capture">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="0">Do not record</SelectItem>
-                              <SelectItem value="1">Record from this device</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="grid gap-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-keyboard">Apply Windows key combinations</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  keyboardHookMode: Number(value),
-                                },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.keyboardHookMode)}
-                          >
-                            <SelectTrigger id="rdp-keyboard">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="0">On this computer</SelectItem>
-                              <SelectItem value="1">On the remote computer</SelectItem>
-                              <SelectItem value="2">Remote only in full screen</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {(
-                            [
-                              ['redirectClipboard', 'Clipboard'],
-                              ['redirectPrinters', 'Printers'],
-                              ['redirectSmartCards', 'Smart cards'],
-                              ['redirectPorts', 'Serial / parallel ports'],
-                              ['redirectDevices', 'Supported Plug and Play devices'],
-                            ] as const
-                          ).map(([key, label]) => (
-                            <label className="flex items-center gap-2 text-xs" key={label}>
-                              <Checkbox
-                                checked={newConnectionForm.rdp[key]}
-                                onCheckedChange={(checked) =>
-                                  setNewConnectionForm((form) => ({
-                                    ...form,
-                                    rdp: {
-                                      ...form.rdp,
-                                      [key]: checked === true,
-                                    },
-                                  }))
-                                }
-                              />
-                              <span>{label}</span>
-                            </label>
-                          ))}
-                        </div>
-                        <div className="grid gap-2 sm:max-w-[420px]">
-                          <Label htmlFor="rdp-drives">Drive redirection</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  redirectDrives:
-                                    value === 'custom' ? 'C' : value === 'all' ? 'all' : '',
-                                },
-                              }))
-                            }
-                            value={
-                              newConnectionForm.rdp.redirectDrives === ''
-                                ? 'none'
-                                : newConnectionForm.rdp.redirectDrives.toLowerCase() === 'all'
-                                  ? 'all'
-                                  : 'custom'
-                            }
-                          >
-                            <SelectTrigger id="rdp-drives">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="none">Do not redirect drives</SelectItem>
-                              <SelectItem value="all">All drives</SelectItem>
-                              <SelectItem value="custom">Selected drive letters</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          {newConnectionForm.rdp.redirectDrives &&
-                          newConnectionForm.rdp.redirectDrives !== 'all' ? (
-                            <Input
-                              onChange={(event) =>
-                                setNewConnectionForm((form) => ({
-                                  ...form,
-                                  rdp: {
-                                    ...form.rdp,
-                                    redirectDrives: event.target.value,
-                                  },
-                                }))
-                              }
-                              placeholder="C,D"
-                              value={newConnectionForm.rdp.redirectDrives}
-                            />
-                          ) : null}
-                        </div>
-                      </div>
-                    </TabsContent>
-                    <TabsContent
-                      className="min-h-0 flex-1 overflow-y-auto px-1 py-4"
-                      value="experience"
-                    >
-                      <div className="grid gap-4">
-                        <div className="grid gap-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-connection-speed">Connection speed</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  connectionSpeed: Number(value),
-                                },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.connectionSpeed)}
-                          >
-                            <SelectTrigger id="rdp-connection-speed">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="1">Modem</SelectItem>
-                              <SelectItem value="2">Low-speed broadband</SelectItem>
-                              <SelectItem value="3">Satellite</SelectItem>
-                              <SelectItem value="4">High-speed broadband</SelectItem>
-                              <SelectItem value="5">WAN</SelectItem>
-                              <SelectItem value="6">LAN</SelectItem>
-                              <SelectItem value="7">Auto detect</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {(
-                            [
-                              ['desktopBackground', 'Desktop background'],
-                              ['fontSmoothing', 'Font smoothing'],
-                              ['desktopComposition', 'Desktop composition'],
-                              ['windowDrag', 'Show window contents while dragging'],
-                              ['menuAnimation', 'Menu and window animation'],
-                              ['visualStyles', 'Visual styles'],
-                              ['bitmapCaching', 'Persistent bitmap caching'],
-                            ] as const
-                          ).map(([key, label]) => (
-                            <label className="flex items-center gap-2 text-xs" key={label}>
-                              <Checkbox
-                                checked={newConnectionForm.rdp[key]}
-                                onCheckedChange={(checked) =>
-                                  setNewConnectionForm((form) => ({
-                                    ...form,
-                                    rdp: {
-                                      ...form.rdp,
-                                      [key]: checked === true,
-                                    },
-                                  }))
-                                }
-                              />
-                              <span>{label}</span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    </TabsContent>
-                    <TabsContent
-                      className="min-h-0 flex-1 overflow-y-auto px-1 py-4"
-                      value="advanced"
-                    >
-                      <div className="grid gap-4">
-                        <div className="grid gap-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-authentication">Server authentication</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  serverAuthentication: Number(value),
-                                },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.serverAuthentication)}
-                          >
-                            <SelectTrigger id="rdp-authentication">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="2">Warn if authentication fails</SelectItem>
-                              <SelectItem value="0">Connect and do not warn</SelectItem>
-                              <SelectItem value="1">Never connect</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="grid gap-2 sm:max-w-[320px]">
-                          <Label htmlFor="rdp-gateway-mode">Remote Desktop Gateway</Label>
-                          <Select
-                            onValueChange={(value) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  gatewayUsageMethod: Number(value),
-                                },
-                              }))
-                            }
-                            value={String(newConnectionForm.rdp.gatewayUsageMethod)}
-                          >
-                            <SelectTrigger id="rdp-gateway-mode">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="0">Do not use a gateway</SelectItem>
-                              <SelectItem value="1">Always use this gateway</SelectItem>
-                              <SelectItem value="2">Detect automatically</SelectItem>
-                              <SelectItem value="3">Use system default</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        {newConnectionForm.rdp.gatewayUsageMethod !== 0 ? (
-                          <div className="grid gap-4 sm:grid-cols-2">
-                            <div className="grid gap-2">
-                              <Label htmlFor="rdp-gateway-host">Gateway hostname</Label>
-                              <Input
-                                id="rdp-gateway-host"
-                                onChange={(event) =>
-                                  setNewConnectionForm((form) => ({
-                                    ...form,
-                                    rdp: {
-                                      ...form.rdp,
-                                      gatewayHostname: event.target.value,
-                                    },
-                                  }))
-                                }
-                                value={newConnectionForm.rdp.gatewayHostname}
-                              />
-                            </div>
-                            <div className="grid gap-2">
-                              <Label htmlFor="rdp-gateway-credential">Gateway credential</Label>
-                              <SearchableCombobox
-                                id="rdp-gateway-credential"
-                                emptyMessage="No RDP credentials found."
-                                onValueChange={(credentialId) =>
-                                  setNewConnectionForm((form) => ({
-                                    ...form,
-                                    rdp: {
-                                      ...form.rdp,
-                                      gatewayCredentialId:
-                                        credentialId === 'none' ? '' : credentialId,
-                                    },
-                                  }))
-                                }
-                                options={[
-                                  {
-                                    value: 'none',
-                                    label: 'No saved gateway credential',
-                                  },
-                                  ...credentialOptions.rdp.map((credential) => ({
-                                    value: credential.id,
-                                    label: `${credential.name} · ${credential.provider}`,
-                                  })),
-                                ]}
-                                placeholder="No saved gateway credential"
-                                searchPlaceholder="Search RDP credentials…"
-                                value={newConnectionForm.rdp.gatewayCredentialId || 'none'}
-                              />
-                            </div>
-                            {(
-                              [
-                                ['gatewayBypassLocal', 'Bypass gateway for local addresses'],
-                                [
-                                  'gatewayUseSameCreds',
-                                  'Use the connection credentials for the gateway',
-                                ],
-                              ] as const
-                            ).map(([key, label]) => (
-                              <label className="flex items-center gap-2 text-xs" key={key}>
-                                <Checkbox
-                                  checked={newConnectionForm.rdp[key]}
-                                  onCheckedChange={(checked) =>
-                                    setNewConnectionForm((form) => ({
-                                      ...form,
-                                      rdp: {
-                                        ...form.rdp,
-                                        [key]: checked === true,
-                                      },
-                                    }))
-                                  }
-                                />
-                                <span>{label}</span>
-                              </label>
-                            ))}
-                          </div>
-                        ) : null}
-                        {window.wormhole?.platform === 'win32' ? (
-                          <>
-                            <label className="flex items-center gap-2 text-xs">
-                              <Checkbox
-                                checked={
-                                  rdpExternalClientRequired ||
-                                  newConnectionForm.rdp.useExternalClient
-                                }
-                                disabled={rdpExternalClientRequired}
-                                onCheckedChange={(checked) =>
-                                  setNewConnectionForm((form) => ({
-                                    ...form,
-                                    rdp: {
-                                      ...form.rdp,
-                                      useExternalClient: checked === true,
-                                    },
-                                  }))
-                                }
-                              />
-                              <span>Open with system Remote Desktop (mstsc.exe)</span>
-                            </label>
-                            {rdpExternalClientRequired ? (
-                              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                                Azure AD credentials require the system Remote Desktop client.
-                                Wormhole enforces this route to avoid the embedded Windows host
-                                failure.
-                              </p>
-                            ) : null}
-                          </>
-                        ) : null}
-                        <label className="flex items-center gap-2 text-xs">
-                          <Checkbox
-                            checked={newConnectionForm.rdp.autoReconnect}
-                            onCheckedChange={(checked) =>
-                              setNewConnectionForm((form) => ({
-                                ...form,
-                                rdp: {
-                                  ...form.rdp,
-                                  autoReconnect: checked === true,
-                                },
-                              }))
-                            }
-                          />
-                          <span>Reconnect if the connection is dropped</span>
-                        </label>
-                      </div>
-                    </TabsContent>
-                  </>
-                ) : null}
+                <ConnectionProtocolTabs
+                  newConnectionForm={newConnectionForm}
+                  setNewConnectionForm={setNewConnectionForm}
+                  credentialOptions={credentialOptions}
+                  rdpExternalClientRequired={rdpExternalClientRequired}
+                />
               </Tabs>
               {editorError ? <p className="text-[11px] text-destructive">{editorError}</p> : null}
-              <DialogFooter>
-                <Button
-                  disabled={editorBusy}
-                  onClick={() => {
-                    setNewConnectionForm((form) => ({
-                      ...form,
-                      inlinePassword: '',
-                    }));
-                    setNewConnectionOpen(false);
-                    setEditingConnectionId(null);
-                    setConnectionEditorMode('saved');
-                  }}
-                  type="button"
-                  variant="ghost"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  disabled={
-                    editorBusy ||
-                    !connectionNotesReady ||
-                    !connectionEditorCredentialSelectionComplete
-                  }
-                  type="submit"
-                >
-                  {connectionEditorMode !== 'quick' &&
-                    (editingConnectionId ? (
-                      <Check data-icon="inline-start" />
-                    ) : (
-                      <Plus data-icon="inline-start" />
-                    ))}
-                  {connectionEditorMode === 'quick'
-                    ? 'Connect'
-                    : editorBusy
-                      ? 'Saving…'
-                      : editingConnectionId
-                        ? 'Save changes'
-                        : 'Save connection'}
-                </Button>
-              </DialogFooter>
+              <ConnectionEditorActions
+                editorBusy={editorBusy}
+                setNewConnectionForm={setNewConnectionForm}
+                setNewConnectionOpen={setNewConnectionOpen}
+                setEditingConnectionId={setEditingConnectionId}
+                setConnectionEditorMode={setConnectionEditorMode}
+                connectionNotesReady={connectionNotesReady}
+                connectionEditorCredentialSelectionComplete={
+                  connectionEditorCredentialSelectionComplete
+                }
+                connectionEditorMode={connectionEditorMode}
+                editingConnectionId={editingConnectionId}
+              />
             </form>
           </DialogContent>
         </Dialog>
 
-        <Dialog
+        <FolderDetailsDialog
+          onCancel={() => setFolderDetailsOpen(false)}
           onOpenChange={(open) => {
             setFolderDetailsOpen(open);
             if (!open) {
@@ -9127,307 +7693,48 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               setEditorError('');
             }
           }}
-          open={folderDetailsOpen}
-        >
-          <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-xl">
-            <DialogHeader>
-              <DialogTitle>Folder details</DialogTitle>
-              <DialogDescription>
-                Set defaults inherited by connections inside this folder.
-              </DialogDescription>
-            </DialogHeader>
-            <form className="grid gap-4" onSubmit={submitFolderDetails}>
-              <div className="grid gap-2">
-                <Label htmlFor="folder-details-name">Folder name</Label>
-                <Input
-                  autoFocus
-                  id="folder-details-name"
-                  onChange={(event) =>
-                    setFolderDetailsForm((form) => ({
-                      ...form,
-                      name: event.target.value,
-                    }))
-                  }
-                  required
-                  value={folderDetailsForm.name}
-                />
-              </div>
-              <div className="grid max-w-[280px] gap-2">
-                <Label htmlFor="folder-credential">Credential</Label>
-                <SearchableCombobox
-                  id="folder-credential"
-                  emptyMessage="No credentials found."
-                  onValueChange={(credential) =>
-                    setFolderDetailsForm((form) => ({ ...form, credential }))
-                  }
-                  options={folderCredentialSelectionOptions}
-                  placeholder="Select a credential"
-                  searchPlaceholder="Search credentials…"
-                  value={folderDetailsForm.credential}
-                />
-              </div>
-              <AutoSudoField
-                id="folder-auto-sudo"
-                mode={folderDetailsForm.sshAutoSudo}
-                onChange={(sshAutoSudo) =>
-                  setFolderDetailsForm((form) => ({ ...form, sshAutoSudo }))
-                }
-                scope="folder"
-              />
-              <TunnelRouteField
-                id="folder-tunnel-route"
-                mode={folderDetailsForm.tunnel}
-                onChange={(tunnel) => setFolderDetailsForm((form) => ({ ...form, tunnel }))}
-                scope="folder"
-                tunnels={tunnels}
-              />
-              {editorError ? <p className="text-[11px] text-destructive">{editorError}</p> : null}
-              <DialogFooter>
-                <Button
-                  disabled={editorBusy}
-                  onClick={() => setFolderDetailsOpen(false)}
-                  type="button"
-                  variant="ghost"
-                >
-                  Cancel
-                </Button>
-                <Button disabled={editorBusy} type="submit">
-                  <Check data-icon="inline-start" />
-                  {editorBusy ? 'Saving…' : 'Save changes'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
+          folderDetailsOpen={folderDetailsOpen}
+          submitFolderDetails={submitFolderDetails}
+          setFolderDetailsForm={setFolderDetailsForm}
+          folderDetailsForm={folderDetailsForm}
+          folderCredentialSelectionOptions={folderCredentialSelectionOptions}
+          tunnels={tunnels}
+          editorError={editorError}
+          editorBusy={editorBusy}
+        />
 
-        <Dialog
-          onOpenChange={(open) => {
-            if (!open && !sshCredentialPromptBusy) {
-              setSshCredentialPrompt(null);
-              setSshCredentialForm({ username: '', password: '' });
-              setSshCredentialSelection(manualCredentialSelectionValue);
-              setSshCredentialSave(false);
-            }
-          }}
-          open={sshCredentialPrompt !== null}
-        >
-          <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>
-                {fileCredentialProtocol === 'smb' ? 'SMB' : 'SSH'} credentials
-              </DialogTitle>
-              <DialogDescription>
-                Choose another saved credential or enter account credentials for this connection.
-              </DialogDescription>
-            </DialogHeader>
-            <form className="grid gap-4" onSubmit={submitSshCredentials}>
-              <div className="grid gap-2">
-                <Label htmlFor="ssh-runtime-credential">Credential</Label>
-                <SearchableCombobox
-                  id="ssh-runtime-credential"
-                  emptyMessage="No credentials found."
-                  onValueChange={setSshCredentialSelection}
-                  options={runtimeCredentialSelectionOptions[fileCredentialProtocol]}
-                  placeholder="Select a credential"
-                  searchPlaceholder="Search credentials…"
-                  value={sshCredentialSelection}
-                />
-              </div>
-              {sshCredentialSelection === manualCredentialSelectionValue ? (
-                <>
-                  <div className="grid gap-2">
-                    <Label htmlFor="ssh-username">Username</Label>
-                    <Input
-                      autoFocus
-                      autoComplete="username"
-                      id="ssh-username"
-                      onChange={(event) =>
-                        setSshCredentialForm((form) => ({
-                          ...form,
-                          username: event.target.value,
-                        }))
-                      }
-                      required
-                      value={sshCredentialForm.username}
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="ssh-password">Password</Label>
-                    <RuntimeCredentialPasswordInput
-                      autoComplete="current-password"
-                      id="ssh-password"
-                      key={sshCredentialPrompt?.backendSessionId ?? sshCredentialPrompt?.sessionId}
-                      onChange={(event) =>
-                        setSshCredentialForm((form) => ({
-                          ...form,
-                          password: event.target.value,
-                        }))
-                      }
-                      required={sshCredentialSave}
-                      value={sshCredentialForm.password}
-                    />
-                  </div>
-                </>
-              ) : null}
-              {sshCredentialPrompt?.kind === 'saved' ? (
-                <label className="flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={sshCredentialSave}
-                    onCheckedChange={(checked) => setSshCredentialSave(checked === true)}
-                  />
-                  Save to this connection
-                </label>
-              ) : null}
-              <DialogFooter>
-                <Button
-                  disabled={sshCredentialPromptBusy}
-                  onClick={() => {
-                    setSshCredentialPrompt(null);
-                    setSshCredentialForm({ username: '', password: '' });
-                  }}
-                  type="button"
-                  variant="ghost"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  disabled={
-                    sshCredentialPromptBusy ||
-                    (sshCredentialSelection === manualCredentialSelectionValue &&
-                      (!sshCredentialForm.username.trim() ||
-                        (sshCredentialSave && !sshCredentialForm.password)))
-                  }
-                  type="submit"
-                >
-                  {sshCredentialPromptBusy ? 'Connecting…' : 'Connect'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
+        <SshSessionCredentialsDialog
+          sshCredentialPromptBusy={sshCredentialPromptBusy}
+          setSshCredentialPrompt={setSshCredentialPrompt}
+          setSshCredentialForm={setSshCredentialForm}
+          setSshCredentialSelection={setSshCredentialSelection}
+          setSshCredentialSave={setSshCredentialSave}
+          sshCredentialPrompt={sshCredentialPrompt}
+          fileCredentialProtocol={fileCredentialProtocol}
+          submitSshCredentials={submitSshCredentials}
+          runtimeCredentialSelectionOptions={runtimeCredentialSelectionOptions}
+          sshCredentialSelection={sshCredentialSelection}
+          sshCredentialForm={sshCredentialForm}
+          sshCredentialSave={sshCredentialSave}
+        />
 
-        <Dialog
-          onOpenChange={(open) => {
-            if (!open && !rdpCredentialPromptBusy) {
-              setRdpCredentialPrompt(null);
-              setRdpCredentialForm({ username: '', domain: '', password: '' });
-              setRdpCredentialSelection(manualCredentialSelectionValue);
-              setRdpCredentialSave(false);
-            }
-          }}
-          open={rdpCredentialPrompt !== null}
-        >
-          <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>RDP credentials</DialogTitle>
-              <DialogDescription>
-                Choose a saved credential or enter account credentials for this connection.
-              </DialogDescription>
-            </DialogHeader>
-            <form className="grid gap-4" onSubmit={submitRdpCredentials}>
-              <div className="grid gap-2">
-                <Label htmlFor="rdp-runtime-credential">Credential</Label>
-                <SearchableCombobox
-                  id="rdp-runtime-credential"
-                  emptyMessage="No RDP credentials found."
-                  onValueChange={setRdpCredentialSelection}
-                  options={runtimeCredentialSelectionOptions.rdp}
-                  placeholder="Select a credential"
-                  searchPlaceholder="Search RDP credentials…"
-                  value={rdpCredentialSelection}
-                />
-              </div>
-              {rdpCredentialSelection === manualCredentialSelectionValue ? (
-                <>
-                  <div className="grid gap-2">
-                    <Label htmlFor="rdp-username">Username</Label>
-                    <Input
-                      autoFocus
-                      id="rdp-username"
-                      onChange={(event) =>
-                        setRdpCredentialForm((form) => ({
-                          ...form,
-                          username: event.target.value,
-                        }))
-                      }
-                      placeholder="user or DOMAIN\\user"
-                      required
-                      value={rdpCredentialForm.username}
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="rdp-domain">Domain</Label>
-                    <Input
-                      id="rdp-domain"
-                      onChange={(event) =>
-                        setRdpCredentialForm((form) => ({
-                          ...form,
-                          domain: event.target.value,
-                        }))
-                      }
-                      placeholder="Optional"
-                      value={rdpCredentialForm.domain}
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="rdp-password">Password</Label>
-                    <RuntimeCredentialPasswordInput
-                      id="rdp-password"
-                      key={rdpCredentialPrompt}
-                      onChange={(event) =>
-                        setRdpCredentialForm((form) => ({
-                          ...form,
-                          password: event.target.value,
-                        }))
-                      }
-                      required={rdpCredentialSave}
-                      value={rdpCredentialForm.password}
-                    />
-                  </div>
-                </>
-              ) : null}
-              {sessionsRef.current.find((session) => session.id === rdpCredentialPrompt)?.nodeId ? (
-                <label className="flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={rdpCredentialSave}
-                    onCheckedChange={(checked) => setRdpCredentialSave(checked === true)}
-                  />
-                  Save to this connection
-                </label>
-              ) : null}
-              <DialogFooter>
-                <Button
-                  disabled={rdpCredentialPromptBusy}
-                  onClick={() => {
-                    setRdpCredentialPrompt(null);
-                    setRdpCredentialForm({
-                      username: '',
-                      domain: '',
-                      password: '',
-                    });
-                  }}
-                  type="button"
-                  variant="ghost"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  disabled={
-                    rdpCredentialPromptBusy ||
-                    (rdpCredentialSelection === manualCredentialSelectionValue &&
-                      (!rdpCredentialForm.username.trim() ||
-                        (rdpCredentialSave && !rdpCredentialForm.password)))
-                  }
-                  type="submit"
-                >
-                  {rdpCredentialPromptBusy ? 'Connecting…' : 'Connect'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
+        <RdpSessionCredentialsDialog
+          rdpCredentialPromptBusy={rdpCredentialPromptBusy}
+          setRdpCredentialPrompt={setRdpCredentialPrompt}
+          setRdpCredentialForm={setRdpCredentialForm}
+          setRdpCredentialSelection={setRdpCredentialSelection}
+          setRdpCredentialSave={setRdpCredentialSave}
+          rdpCredentialPrompt={rdpCredentialPrompt}
+          submitRdpCredentials={submitRdpCredentials}
+          runtimeCredentialSelectionOptions={runtimeCredentialSelectionOptions}
+          rdpCredentialSelection={rdpCredentialSelection}
+          rdpCredentialForm={rdpCredentialForm}
+          rdpCredentialSave={rdpCredentialSave}
+          sessions={sessions}
+        />
 
-        <Dialog
+        <NewFolderDialog
+          onCancel={() => setNewFolderOpen(false)}
           onOpenChange={(open) => {
             setNewFolderOpen(open);
             if (!open) {
@@ -9435,77 +7742,2622 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               newFolderParentId.current = null;
             }
           }}
-          open={newFolderOpen}
-        >
-          <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-xl">
-            <DialogHeader>
-              <DialogTitle>New folder</DialogTitle>
-              <DialogDescription>Create a folder for organizing connections.</DialogDescription>
-            </DialogHeader>
-            <form className="grid gap-4" onSubmit={submitNewFolder}>
-              <div className="grid gap-2">
-                <Label htmlFor="folder-name">Folder name</Label>
-                <Input
-                  autoFocus
-                  id="folder-name"
-                  onChange={(event) =>
-                    setNewFolderForm((form) => ({
-                      ...form,
-                      name: event.target.value,
-                    }))
-                  }
-                  placeholder="e.g. Staging"
-                  required
-                  value={newFolderForm.name}
-                />
-              </div>
-              <div className="grid max-w-[280px] gap-2">
-                <Label htmlFor="new-folder-credential">Credential</Label>
-                <SearchableCombobox
-                  id="new-folder-credential"
-                  emptyMessage="No credentials found."
-                  onValueChange={(credential) =>
-                    setNewFolderForm((form) => ({ ...form, credential }))
-                  }
-                  options={folderCredentialSelectionOptions}
-                  placeholder="Select a credential"
-                  searchPlaceholder="Search credentials…"
-                  value={newFolderForm.credential}
-                />
-              </div>
-              <AutoSudoField
-                id="new-folder-auto-sudo"
-                mode={newFolderForm.sshAutoSudo}
-                onChange={(sshAutoSudo) => setNewFolderForm((form) => ({ ...form, sshAutoSudo }))}
-                scope="folder"
-              />
-              <TunnelRouteField
-                id="new-folder-tunnel-route"
-                mode={newFolderForm.tunnel}
-                onChange={(tunnel) => setNewFolderForm((form) => ({ ...form, tunnel }))}
-                scope="folder"
-                tunnels={tunnels}
-              />
-              {editorError ? <p className="text-[11px] text-destructive">{editorError}</p> : null}
-              <DialogFooter>
-                <Button
-                  disabled={editorBusy}
-                  onClick={() => setNewFolderOpen(false)}
-                  type="button"
-                  variant="ghost"
-                >
-                  Cancel
-                </Button>
-                <Button disabled={editorBusy} type="submit">
-                  <FolderPlus data-icon="inline-start" />
-                  {editorBusy ? 'Creating…' : 'Create folder'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
+          newFolderOpen={newFolderOpen}
+          submitNewFolder={submitNewFolder}
+          setNewFolderForm={setNewFolderForm}
+          newFolderForm={newFolderForm}
+          folderCredentialSelectionOptions={folderCredentialSelectionOptions}
+          tunnels={tunnels}
+          editorError={editorError}
+          editorBusy={editorBusy}
+        />
       </div>
     </TooltipProvider>
+  );
+}
+
+function WorkspaceTitlebar({
+  unlocked,
+  dismissedVersion,
+  updateResult,
+  updateBusy,
+  updateDownloadProgress,
+  handleDismissUpdate,
+  handleInstallUpdate,
+  handleViewUpdateChanges,
+  updateStatus,
+}: {
+  unlocked: boolean;
+  dismissedVersion: string | null;
+  updateResult: WormholeUpdateCheckResult | null;
+  updateBusy: boolean;
+  updateDownloadProgress: number | null;
+  handleDismissUpdate: () => void;
+  handleInstallUpdate: () => Promise<void>;
+  handleViewUpdateChanges: () => void;
+  updateStatus: string;
+}) {
+  return (
+    <>
+      <AppTitlebar platform={window.wormhole?.platform} />
+      {unlocked && updateResult && shouldOfferUpdate(updateResult, dismissedVersion) ? (
+        <UpdateNotification
+          busy={updateBusy}
+          downloadProgress={updateDownloadProgress}
+          onDismiss={handleDismissUpdate}
+          onUpdate={() => void handleInstallUpdate()}
+          onViewChanges={handleViewUpdateChanges}
+          status={updateStatus}
+          version={updateResult.latestVersion}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function CloseConnectionDialog({
+  sessionCloseBusy,
+  setPendingSessionClose,
+  pendingSessionClose,
+  confirmSessionClose,
+}: {
+  sessionCloseBusy: boolean;
+  setPendingSessionClose: Dispatch<
+    SetStateAction<{ id: string; preferredNextSessionId?: string } | null>
+  >;
+  pendingSessionClose: { id: string; preferredNextSessionId?: string } | null;
+  confirmSessionClose: () => Promise<void>;
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open && !sessionCloseBusy) setPendingSessionClose(null);
+      }}
+      open={pendingSessionClose !== null}
+    >
+      <DialogContent
+        aria-describedby="active-connection-close-description"
+        className="border-border/70 bg-card text-card-foreground sm:max-w-md"
+        role="alertdialog"
+        showCloseButton={false}
+      >
+        <DialogHeader className="gap-3">
+          <div className="flex size-9 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+            <AlertCircle className="size-5" />
+          </div>
+          <div className="grid gap-2">
+            <DialogTitle>Disconnect active connection?</DialogTitle>
+            <DialogDescription id="active-connection-close-description">
+              {connectedTabCloseMessage(1)}
+            </DialogDescription>
+          </div>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            disabled={sessionCloseBusy}
+            onClick={() => setPendingSessionClose(null)}
+            type="button"
+            variant="outline"
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={sessionCloseBusy}
+            onClick={() => void confirmSessionClose()}
+            type="button"
+            variant="destructive"
+          >
+            {sessionCloseBusy ? <LoaderCircle className="animate-spin" /> : null}
+            {sessionCloseBusy ? 'Disconnecting…' : 'Close and disconnect'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function NewFolderDialog({
+  onOpenChange,
+  onCancel,
+  newFolderOpen,
+  submitNewFolder,
+  setNewFolderForm,
+  newFolderForm,
+  folderCredentialSelectionOptions,
+  tunnels,
+  editorError,
+  editorBusy,
+}: {
+  onOpenChange: (open: boolean) => void;
+  onCancel: () => void;
+  newFolderOpen: boolean;
+  submitNewFolder: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+  setNewFolderForm: Dispatch<SetStateAction<FolderForm>>;
+  newFolderForm: FolderForm;
+  folderCredentialSelectionOptions: SearchableComboboxOption[];
+  tunnels: WormholeWorkspaceTunnel[];
+  editorError: string;
+  editorBusy: boolean;
+}) {
+  return (
+    <Dialog onOpenChange={onOpenChange} open={newFolderOpen}>
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>New folder</DialogTitle>
+          <DialogDescription>Create a folder for organizing connections.</DialogDescription>
+        </DialogHeader>
+        <form className="grid gap-4" onSubmit={submitNewFolder}>
+          <div className="grid gap-2">
+            <Label htmlFor="folder-name">Folder name</Label>
+            <Input
+              autoFocus
+              id="folder-name"
+              onChange={(event) =>
+                setNewFolderForm((form) => ({
+                  ...form,
+                  name: event.target.value,
+                }))
+              }
+              placeholder="e.g. Staging"
+              required
+              value={newFolderForm.name}
+            />
+          </div>
+          <div className="grid max-w-[280px] gap-2">
+            <Label htmlFor="new-folder-credential">Credential</Label>
+            <SearchableCombobox
+              id="new-folder-credential"
+              emptyMessage="No credentials found."
+              onValueChange={(credential) => setNewFolderForm((form) => ({ ...form, credential }))}
+              options={folderCredentialSelectionOptions}
+              placeholder="Select a credential"
+              searchPlaceholder="Search credentials…"
+              value={newFolderForm.credential}
+            />
+          </div>
+          <AutoSudoField
+            id="new-folder-auto-sudo"
+            mode={newFolderForm.sshAutoSudo}
+            onChange={(sshAutoSudo) => setNewFolderForm((form) => ({ ...form, sshAutoSudo }))}
+            scope="folder"
+          />
+          <TunnelRouteField
+            id="new-folder-tunnel-route"
+            mode={newFolderForm.tunnel}
+            onChange={(tunnel) => setNewFolderForm((form) => ({ ...form, tunnel }))}
+            scope="folder"
+            tunnels={tunnels}
+          />
+          {editorError ? <p className="text-[11px] text-destructive">{editorError}</p> : null}
+          <DialogFooter>
+            <Button disabled={editorBusy} onClick={onCancel} type="button" variant="ghost">
+              Cancel
+            </Button>
+            <Button disabled={editorBusy} type="submit">
+              <FolderPlus data-icon="inline-start" />
+              {editorBusy ? 'Creating…' : 'Create folder'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function FolderDetailsDialog({
+  onOpenChange,
+  onCancel,
+  folderDetailsOpen,
+  submitFolderDetails,
+  setFolderDetailsForm,
+  folderDetailsForm,
+  folderCredentialSelectionOptions,
+  tunnels,
+  editorError,
+  editorBusy,
+}: {
+  onOpenChange: (open: boolean) => void;
+  onCancel: () => void;
+  folderDetailsOpen: boolean;
+  submitFolderDetails: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+  setFolderDetailsForm: Dispatch<SetStateAction<FolderForm>>;
+  folderDetailsForm: FolderForm;
+  folderCredentialSelectionOptions: SearchableComboboxOption[];
+  tunnels: WormholeWorkspaceTunnel[];
+  editorError: string;
+  editorBusy: boolean;
+}) {
+  return (
+    <Dialog onOpenChange={onOpenChange} open={folderDetailsOpen}>
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Folder details</DialogTitle>
+          <DialogDescription>
+            Set defaults inherited by connections inside this folder.
+          </DialogDescription>
+        </DialogHeader>
+        <form className="grid gap-4" onSubmit={submitFolderDetails}>
+          <div className="grid gap-2">
+            <Label htmlFor="folder-details-name">Folder name</Label>
+            <Input
+              autoFocus
+              id="folder-details-name"
+              onChange={(event) =>
+                setFolderDetailsForm((form) => ({
+                  ...form,
+                  name: event.target.value,
+                }))
+              }
+              required
+              value={folderDetailsForm.name}
+            />
+          </div>
+          <div className="grid max-w-[280px] gap-2">
+            <Label htmlFor="folder-credential">Credential</Label>
+            <SearchableCombobox
+              id="folder-credential"
+              emptyMessage="No credentials found."
+              onValueChange={(credential) =>
+                setFolderDetailsForm((form) => ({ ...form, credential }))
+              }
+              options={folderCredentialSelectionOptions}
+              placeholder="Select a credential"
+              searchPlaceholder="Search credentials…"
+              value={folderDetailsForm.credential}
+            />
+          </div>
+          <AutoSudoField
+            id="folder-auto-sudo"
+            mode={folderDetailsForm.sshAutoSudo}
+            onChange={(sshAutoSudo) => setFolderDetailsForm((form) => ({ ...form, sshAutoSudo }))}
+            scope="folder"
+          />
+          <TunnelRouteField
+            id="folder-tunnel-route"
+            mode={folderDetailsForm.tunnel}
+            onChange={(tunnel) => setFolderDetailsForm((form) => ({ ...form, tunnel }))}
+            scope="folder"
+            tunnels={tunnels}
+          />
+          {editorError ? <p className="text-[11px] text-destructive">{editorError}</p> : null}
+          <DialogFooter>
+            <Button disabled={editorBusy} onClick={onCancel} type="button" variant="ghost">
+              Cancel
+            </Button>
+            <Button disabled={editorBusy} type="submit">
+              <Check data-icon="inline-start" />
+              {editorBusy ? 'Saving…' : 'Save changes'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ConnectionEditorHeader({
+  connectionEditorMode,
+  editingConnectionId,
+}: {
+  connectionEditorMode: 'saved' | 'quick';
+  editingConnectionId: string | null;
+}) {
+  return (
+    <DialogHeader>
+      <DialogTitle>
+        {connectionEditorMode === 'quick'
+          ? 'Quick Connect'
+          : editingConnectionId
+            ? 'Edit connection'
+            : 'New connection'}
+      </DialogTitle>
+      <DialogDescription>
+        {connectionEditorMode === 'quick'
+          ? 'Start a temporary session without adding it to your connection tree.'
+          : editingConnectionId
+            ? 'Update the connection settings used by this tree item.'
+            : 'Save a connection to the tree for reuse later.'}
+      </DialogDescription>
+    </DialogHeader>
+  );
+}
+
+function WorkspaceAccessPrompts({
+  updateCurrentVersion,
+  authGate,
+  visibleAuthPrompt,
+  pendingWindowClose,
+  mcpApprovals,
+  sshKeyEditor,
+  credentials,
+  createCredential,
+  updateCredential,
+  deleteSavedCredential,
+  setSshKeyEditor,
+  bitwardenUnlockPrompt,
+  resumeBitwardenActions,
+  dismissRuntimeBitwardenUnlock,
+  authState,
+  setAuthDialog,
+  handleAuthPromptResult,
+}: {
+  updateCurrentVersion: string;
+  authGate: 'locked' | 'unlocked';
+  visibleAuthPrompt: AuthPromptRequest | null;
+  pendingWindowClose: {
+    activeSessionCount: number;
+    action: 'window' | 'quit';
+    resolve: (confirmed: boolean) => void;
+  } | null;
+  mcpApprovals: WormholeMcpApproval[];
+  sshKeyEditor: SshKeyEditorRequest | null;
+  credentials: CredentialRecord[];
+  createCredential: (draft: CredentialWriteRequest) => Promise<void>;
+  updateCredential: (id: string, draft: CredentialWriteRequest) => Promise<void>;
+  deleteSavedCredential: (id: string) => Promise<void>;
+  setSshKeyEditor: Dispatch<SetStateAction<SshKeyEditorRequest | null>>;
+  bitwardenUnlockPrompt: { reason: string } | null;
+  resumeBitwardenActions: () => Promise<void>;
+  dismissRuntimeBitwardenUnlock: () => void;
+  authState: WormholeAuthState | null;
+  setAuthDialog: Dispatch<SetStateAction<HTMLDialogElement | null>>;
+  handleAuthPromptResult: (succeeded: boolean) => void;
+}) {
+  return (
+    <>
+      <VisualChangelog
+        currentVersion={updateCurrentVersion}
+        enabled={
+          authGate === 'unlocked' &&
+          !visibleAuthPrompt &&
+          !pendingWindowClose &&
+          !mcpApprovals.length
+        }
+      />
+      {sshKeyEditor && authGate === 'unlocked' ? (
+        <CredentialsPage
+          editorOnly
+          initialEditor={sshKeyEditor}
+          initialCredentials={credentials}
+          isAuthorized={authGate === 'unlocked'}
+          onCreate={createCredential}
+          onUpdate={updateCredential}
+          onDelete={deleteSavedCredential}
+          onEditorClose={() =>
+            setSshKeyEditor((current) => (current === sshKeyEditor ? null : current))
+          }
+        />
+      ) : null}
+      {authGate === 'unlocked' && bitwardenUnlockPrompt ? (
+        <BitwardenAccessPrompt
+          onAuthenticated={resumeBitwardenActions}
+          onClose={dismissRuntimeBitwardenUnlock}
+        />
+      ) : null}
+      {visibleAuthPrompt && authState ? (
+        <AuthPrompt
+          onDialogElementChange={setAuthDialog}
+          onResult={handleAuthPromptResult}
+          request={visibleAuthPrompt}
+          state={authState}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ConnectionTabNavigation({ newConnectionForm }: { newConnectionForm: ConnectionForm }) {
+  return (
+    <TabsList className="w-full shrink-0 justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none border-b border-border bg-transparent px-px py-0.5 group-data-horizontal/tabs:h-9">
+      <TabsTrigger className="flex-none px-3 text-xs" value="general">
+        General
+      </TabsTrigger>
+      {newConnectionForm.protocol === 'serial' ? (
+        <TabsTrigger className="flex-none px-3 text-xs" value="serial">
+          Serial
+        </TabsTrigger>
+      ) : null}
+      {newConnectionForm.protocol === 'rdp' ? (
+        <>
+          <TabsTrigger className="flex-none px-3 text-xs" value="display">
+            Display
+          </TabsTrigger>
+          <TabsTrigger className="flex-none px-3 text-xs" value="resources">
+            Local Resources
+          </TabsTrigger>
+          <TabsTrigger className="flex-none px-3 text-xs" value="experience">
+            Experience
+          </TabsTrigger>
+          <TabsTrigger className="flex-none px-3 text-xs" value="advanced">
+            Advanced
+          </TabsTrigger>
+        </>
+      ) : null}
+    </TabsList>
+  );
+}
+
+function ConnectionProtocolTabs({
+  newConnectionForm,
+  setNewConnectionForm,
+  credentialOptions,
+  rdpExternalClientRequired,
+}: {
+  newConnectionForm: ConnectionForm;
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  credentialOptions: CredentialOptionGroups;
+  rdpExternalClientRequired: boolean;
+}) {
+  return (
+    <>
+      {newConnectionForm.protocol === 'serial' ? (
+        <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="serial">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label htmlFor="serial-baud">Speed (baud)</Label>
+              <Input
+                id="serial-baud"
+                inputMode="numeric"
+                onChange={(event) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    serial: {
+                      ...form.serial,
+                      baudRate: Number(event.target.value) || 0,
+                    },
+                  }))
+                }
+                value={String(newConnectionForm.serial.baudRate)}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="serial-data-bits">Data bits</Label>
+              <Select
+                onValueChange={(value) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    serial: {
+                      ...form.serial,
+                      dataBits: Number(value),
+                    },
+                  }))
+                }
+                value={String(newConnectionForm.serial.dataBits)}
+              >
+                <SelectTrigger id="serial-data-bits">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="5">5</SelectItem>
+                  <SelectItem value="6">6</SelectItem>
+                  <SelectItem value="7">7</SelectItem>
+                  <SelectItem value="8">8</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="serial-stop-bits">Stop bits</Label>
+              <Select
+                onValueChange={(value) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    serial: {
+                      ...form.serial,
+                      stopBits: Number(value),
+                    },
+                  }))
+                }
+                value={String(newConnectionForm.serial.stopBits)}
+              >
+                <SelectTrigger id="serial-stop-bits">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1">1</SelectItem>
+                  <SelectItem value="2">2</SelectItem>
+                  <SelectItem value="3">1.5</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="serial-parity">Parity</Label>
+              <Select
+                onValueChange={(value) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    serial: { ...form.serial, parity: Number(value) },
+                  }))
+                }
+                value={String(newConnectionForm.serial.parity)}
+              >
+                <SelectTrigger id="serial-parity">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">None</SelectItem>
+                  <SelectItem value="1">Odd</SelectItem>
+                  <SelectItem value="2">Even</SelectItem>
+                  <SelectItem value="3">Mark</SelectItem>
+                  <SelectItem value="4">Space</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2 sm:col-span-2">
+              <Label htmlFor="serial-flow">Flow control</Label>
+              <Select
+                onValueChange={(value) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    serial: {
+                      ...form.serial,
+                      flowControl: Number(value),
+                    },
+                  }))
+                }
+                value={String(newConnectionForm.serial.flowControl)}
+              >
+                <SelectTrigger id="serial-flow" className="sm:max-w-[240px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">None</SelectItem>
+                  <SelectItem value="1">Software (XON/XOFF)</SelectItem>
+                  <SelectItem value="2">Hardware (RTS/CTS)</SelectItem>
+                  <SelectItem value="3">DSR/DTR</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </TabsContent>
+      ) : null}
+      {newConnectionForm.protocol === 'rdp' ? (
+        <>
+          <RdpDisplayTab
+            setNewConnectionForm={setNewConnectionForm}
+            newConnectionForm={newConnectionForm}
+          />
+          <RdpDevicesTab
+            setNewConnectionForm={setNewConnectionForm}
+            newConnectionForm={newConnectionForm}
+          />
+          <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="experience">
+            <div className="grid gap-4">
+              <div className="grid gap-2 sm:max-w-[320px]">
+                <Label htmlFor="rdp-connection-speed">Connection speed</Label>
+                <Select
+                  onValueChange={(value) =>
+                    setNewConnectionForm((form) => ({
+                      ...form,
+                      rdp: {
+                        ...form.rdp,
+                        connectionSpeed: Number(value),
+                      },
+                    }))
+                  }
+                  value={String(newConnectionForm.rdp.connectionSpeed)}
+                >
+                  <SelectTrigger id="rdp-connection-speed">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="1">Modem</SelectItem>
+                    <SelectItem value="2">Low-speed broadband</SelectItem>
+                    <SelectItem value="3">Satellite</SelectItem>
+                    <SelectItem value="4">High-speed broadband</SelectItem>
+                    <SelectItem value="5">WAN</SelectItem>
+                    <SelectItem value="6">LAN</SelectItem>
+                    <SelectItem value="7">Auto detect</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ['desktopBackground', 'Desktop background'],
+                    ['fontSmoothing', 'Font smoothing'],
+                    ['desktopComposition', 'Desktop composition'],
+                    ['windowDrag', 'Show window contents while dragging'],
+                    ['menuAnimation', 'Menu and window animation'],
+                    ['visualStyles', 'Visual styles'],
+                    ['bitmapCaching', 'Persistent bitmap caching'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label className="flex items-center gap-2 text-xs" key={label}>
+                    <Checkbox
+                      checked={newConnectionForm.rdp[key]}
+                      onCheckedChange={(checked) =>
+                        setNewConnectionForm((form) => ({
+                          ...form,
+                          rdp: {
+                            ...form.rdp,
+                            [key]: checked === true,
+                          },
+                        }))
+                      }
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </TabsContent>
+          <RdpAdvancedTab
+            setNewConnectionForm={setNewConnectionForm}
+            newConnectionForm={newConnectionForm}
+            credentialOptions={credentialOptions}
+            rdpExternalClientRequired={rdpExternalClientRequired}
+          />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function ConnectionEditorActions({
+  editorBusy,
+  setNewConnectionForm,
+  setNewConnectionOpen,
+  setEditingConnectionId,
+  setConnectionEditorMode,
+  connectionNotesReady,
+  connectionEditorCredentialSelectionComplete,
+  connectionEditorMode,
+  editingConnectionId,
+}: {
+  editorBusy: boolean;
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  setNewConnectionOpen: Dispatch<SetStateAction<boolean>>;
+  setEditingConnectionId: Dispatch<SetStateAction<string | null>>;
+  setConnectionEditorMode: Dispatch<SetStateAction<'saved' | 'quick'>>;
+  connectionNotesReady: boolean;
+  connectionEditorCredentialSelectionComplete: boolean;
+  connectionEditorMode: 'saved' | 'quick';
+  editingConnectionId: string | null;
+}) {
+  return (
+    <DialogFooter>
+      <Button
+        disabled={editorBusy}
+        onClick={() => {
+          setNewConnectionForm((form) => ({
+            ...form,
+            inlinePassword: '',
+          }));
+          setNewConnectionOpen(false);
+          setEditingConnectionId(null);
+          setConnectionEditorMode('saved');
+        }}
+        type="button"
+        variant="ghost"
+      >
+        Cancel
+      </Button>
+      <Button
+        disabled={
+          editorBusy || !connectionNotesReady || !connectionEditorCredentialSelectionComplete
+        }
+        type="submit"
+      >
+        {connectionEditorMode !== 'quick' &&
+          (editingConnectionId ? (
+            <Check data-icon="inline-start" />
+          ) : (
+            <Plus data-icon="inline-start" />
+          ))}
+        {connectionEditorMode === 'quick'
+          ? 'Connect'
+          : editorBusy
+            ? 'Saving…'
+            : editingConnectionId
+              ? 'Save changes'
+              : 'Save connection'}
+      </Button>
+    </DialogFooter>
+  );
+}
+
+function TunnelRouteDialog({
+  resolveTunnelRoute,
+  routePrompts,
+}: {
+  resolveTunnelRoute: (choice: 'tunnel' | 'direct' | 'cancel') => Promise<void>;
+  routePrompts: {
+    sessionId: string;
+    leaseId: string;
+    promptId: string;
+    connectionName?: string;
+    tunnelName?: string;
+  }[];
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) void resolveTunnelRoute('cancel');
+      }}
+      open={routePrompts.length > 0}
+    >
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>VPN tunnel</DialogTitle>
+          <DialogDescription>
+            {routePrompts[0]?.tunnelName
+              ? `“${routePrompts[0].connectionName || 'the target'}” is set to connect through
+                    the VPN tunnel “${routePrompts[0].tunnelName}”. Start the tunnel and connect
+                    through it, or connect directly to the target?`
+              : `“${routePrompts[0]?.connectionName || 'the target'}” is set to connect through
+                    the VPN tunnel. Start the tunnel and connect through it, or connect directly
+                    to the target?`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button onClick={() => void resolveTunnelRoute('cancel')} type="button" variant="ghost">
+            Cancel
+          </Button>
+          <Button onClick={() => void resolveTunnelRoute('direct')} type="button" variant="outline">
+            Connect directly
+          </Button>
+          <Button onClick={() => void resolveTunnelRoute('tunnel')} type="button">
+            Use tunnel
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TunnelInputDialog({
+  resolveTunnelPrompt,
+  tunnelPrompts,
+  tunnelPromptValue,
+  setTunnelPromptValue,
+}: {
+  resolveTunnelPrompt: (cancelled: boolean) => Promise<void>;
+  tunnelPrompts: WormholeTunnelPrompt[];
+  tunnelPromptValue: string;
+  setTunnelPromptValue: Dispatch<SetStateAction<string>>;
+}) {
+  const TunnelPromptInput = tunnelPrompts[0]?.secret ? PasswordInput : Input;
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) void resolveTunnelPrompt(true);
+      }}
+      open={tunnelPrompts.length > 0}
+    >
+      <DialogContent className="max-h-[88vh] overflow-y-auto border-border/70 bg-card text-card-foreground sm:max-w-xl">
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (tunnelPrompts[0]?.confirmation || tunnelPromptValue.trim()) {
+              void resolveTunnelPrompt(false);
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{tunnelPrompts[0]?.title || 'VPN authentication'}</DialogTitle>
+            <DialogDescription
+              className={
+                tunnelPrompts[0]?.confirmation ? 'whitespace-pre-wrap break-words' : undefined
+              }
+            >
+              {tunnelPrompts[0]?.message || 'Enter the value requested by the VPN gateway.'}
+            </DialogDescription>
+          </DialogHeader>
+          {!tunnelPrompts[0]?.confirmation ? (
+            <TunnelPromptInput
+              autoComplete="one-time-code"
+              autoFocus
+              key={tunnelPrompts[0]?.promptId}
+              onChange={(event) => setTunnelPromptValue(event.target.value)}
+              value={tunnelPromptValue}
+            />
+          ) : null}
+          <DialogFooter>
+            <Button onClick={() => void resolveTunnelPrompt(true)} type="button" variant="ghost">
+              Cancel
+            </Button>
+            <Button
+              disabled={!tunnelPrompts[0]?.confirmation && !tunnelPromptValue.trim()}
+              type="submit"
+            >
+              {tunnelPrompts[0]?.acceptLabel || 'Continue'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function WorkspaceUtilityPages({
+  activePage,
+  credentials,
+  authGate,
+  createCredential,
+  deleteSavedCredential,
+  updateCredential,
+  tree,
+  credentialOptions,
+  setTunnels,
+  tunnels,
+  currentPage,
+  sessions,
+}: {
+  activePage: 'credentials' | 'tunnels' | 'sessions';
+  credentials: CredentialRecord[];
+  authGate: 'locked' | 'unlocked';
+  createCredential: (draft: CredentialWriteRequest) => Promise<void>;
+  deleteSavedCredential: (id: string) => Promise<void>;
+  updateCredential: (id: string, draft: CredentialWriteRequest) => Promise<void>;
+  tree: TreeNode[];
+  credentialOptions: CredentialOptionGroups;
+  setTunnels: Dispatch<SetStateAction<WormholeWorkspaceTunnel[]>>;
+  tunnels: WormholeWorkspaceTunnel[];
+  currentPage: (typeof navItems)[number];
+  sessions: Session[];
+}) {
+  return (
+    <div className="workspace-canvas-frame workspace-page-canvas min-h-0 flex-1 overflow-hidden">
+      {activePage === 'credentials' ? (
+        <CredentialsPage
+          initialCredentials={credentials}
+          isAuthorized={authGate === 'unlocked'}
+          onCreate={createCredential}
+          onDelete={deleteSavedCredential}
+          onUpdate={updateCredential}
+        />
+      ) : activePage === 'tunnels' ? (
+        <TunnelsPage
+          tree={tree}
+          isAuthorized={authGate === 'unlocked'}
+          credentials={credentialOptions.ssh.filter(
+            (credential) =>
+              credential.provider === 'Local' && credentialCanUseProtocol(credential.kind, 'ssh'),
+          )}
+          onTunnelsLoaded={setTunnels}
+          onTunnelCreated={(tunnel) =>
+            setTunnels((current) =>
+              [...current.filter((item) => item.id !== tunnel.id), tunnel].sort((left, right) =>
+                left.name.localeCompare(right.name),
+              ),
+            )
+          }
+          onTunnelDeleted={(id) =>
+            setTunnels((current) => current.filter((tunnel) => tunnel.id !== id))
+          }
+          onTunnelUpdated={(tunnel) =>
+            setTunnels((current) =>
+              current
+                .map((item) => (item.id === tunnel.id ? tunnel : item))
+                .sort((left, right) => left.name.localeCompare(right.name)),
+            )
+          }
+          tunnels={tunnels}
+        />
+      ) : (
+        <UtilityPage item={currentPage} sessions={sessions} />
+      )}
+    </div>
+  );
+}
+
+function DeleteWorkspaceNodeDialog({
+  deleteNodeBusy,
+  setPendingDeleteNodes,
+  setDeleteNodeError,
+  pendingDeleteNodes,
+  pendingDeleteNode,
+  deleteNodeDescendantCount,
+  deleteNodeError,
+  confirmDeleteNodes,
+}: {
+  deleteNodeBusy: boolean;
+  setPendingDeleteNodes: Dispatch<SetStateAction<TreeNode[]>>;
+  setDeleteNodeError: Dispatch<SetStateAction<string>>;
+  pendingDeleteNodes: TreeNode[];
+  pendingDeleteNode: TreeNode;
+  deleteNodeDescendantCount: number;
+  deleteNodeError: string;
+  confirmDeleteNodes: () => Promise<void>;
+}) {
+  const multiple = pendingDeleteNodes.length > 1;
+  const nested = deleteNodeDescendantCount === 1 ? 'item' : 'items';
+  const subject = multiple
+    ? `${pendingDeleteNodes.length} selected items`
+    : `“${pendingDeleteNode?.name ?? 'this item'}”`;
+  const withDescendants =
+    deleteNodeDescendantCount > 0
+      ? ` and ${multiple ? 'their' : 'its'} ${deleteNodeDescendantCount} nested ${nested}`
+      : '';
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open && !deleteNodeBusy) {
+          setPendingDeleteNodes([]);
+          setDeleteNodeError('');
+        }
+      }}
+      open={pendingDeleteNodes.length > 0}
+    >
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            {pendingDeleteNodes.length > 1
+              ? `Delete ${pendingDeleteNodes.length} items`
+              : `Delete ${pendingDeleteNode?.kind === 'folder' ? 'folder' : 'connection'}`}
+          </DialogTitle>
+          <DialogDescription>{`Delete ${subject}${withDescendants}? This cannot be undone.`}</DialogDescription>
+        </DialogHeader>
+        {deleteNodeError ? (
+          <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-3 text-xs text-destructive">
+            {deleteNodeError}
+          </p>
+        ) : null}
+        <DialogFooter>
+          <Button
+            disabled={deleteNodeBusy}
+            onClick={() => {
+              setPendingDeleteNodes([]);
+              setDeleteNodeError('');
+            }}
+            type="button"
+            variant="ghost"
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={deleteNodeBusy}
+            onClick={() => void confirmDeleteNodes()}
+            type="button"
+            variant="destructive"
+          >
+            {deleteNodeBusy ? 'Deleting…' : 'Delete'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ConnectionCredentialPicker({
+  connectionRequiresSshKey,
+  newConnectionForm,
+  setNewConnectionForm,
+  connectionEditorMode,
+  connectionAuthentication,
+  setConnectionAuthenticationOverride,
+  connectionCredentialSelectionOptions,
+  connectionEditorCredentialSelectionComplete,
+  connectionAuthenticationSelectionError,
+}: {
+  connectionRequiresSshKey: boolean;
+  newConnectionForm: ConnectionForm;
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  connectionEditorMode: 'saved' | 'quick';
+  connectionAuthentication: SshAuthenticationType;
+  setConnectionAuthenticationOverride: Dispatch<SetStateAction<SshAuthenticationType | null>>;
+  connectionCredentialSelectionOptions: SearchableComboboxOption[];
+  connectionEditorCredentialSelectionComplete: boolean;
+  connectionAuthenticationSelectionError: string;
+}) {
+  return (
+    <div className="grid gap-4">
+      {!connectionRequiresSshKey ? (
+        <label className="flex items-center gap-2 text-xs">
+          <Checkbox
+            checked={newConnectionForm.useSavedCredentials}
+            onCheckedChange={(checked) => {
+              const useSavedCredentials = checked === true;
+              setNewConnectionForm((form) => ({
+                ...form,
+                useSavedCredentials,
+                credential: connectionCredentialSelectionAfterSavedToggle(
+                  useSavedCredentials,
+                  connectionEditorMode,
+                  form.credential,
+                ),
+              }));
+            }}
+          />
+          <span>Use saved credentials</span>
+        </label>
+      ) : null}
+
+      {newConnectionForm.useSavedCredentials ? (
+        <div className="grid max-w-[280px] gap-2">
+          <Label htmlFor="connection-credential">
+            {connectionRequiresSshKey
+              ? connectionAuthentication === 'certificate'
+                ? 'Certificate'
+                : 'SSH key'
+              : 'Saved credentials'}
+          </Label>
+          <SearchableCombobox
+            id="connection-credential"
+            emptyMessage="No credentials found."
+            onValueChange={(credential) => {
+              setConnectionAuthenticationOverride(null);
+              setNewConnectionForm((form) => ({
+                ...form,
+                credential,
+              }));
+            }}
+            options={connectionCredentialSelectionOptions}
+            placeholder="Select a credential"
+            searchPlaceholder="Search credentials…"
+            value={newConnectionForm.credential}
+          />
+          {!connectionEditorCredentialSelectionComplete ? (
+            <p className="text-[11px] text-destructive" role="alert">
+              {connectionAuthenticationSelectionError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ConnectionInlineCredentials({
+  setNewConnectionForm,
+  newConnectionForm,
+  editingConnectionHasInlineCredential,
+}: {
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  newConnectionForm: ConnectionForm;
+  editingConnectionHasInlineCredential: boolean;
+}) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-2">
+        <div className="flex h-6 items-center">
+          <Label htmlFor="connection-username">Username</Label>
+        </div>
+        <Input
+          id="connection-username"
+          onChange={(event) =>
+            setNewConnectionForm((form) => ({
+              ...form,
+              username: event.target.value,
+            }))
+          }
+          placeholder="(optional)"
+          value={newConnectionForm.username}
+        />
+      </div>
+      <div className="grid gap-2">
+        <div className="flex h-6 items-center justify-between gap-2">
+          <Label htmlFor="connection-inline-password">Password</Label>
+          {editingConnectionHasInlineCredential ? (
+            <Button
+              aria-pressed={newConnectionForm.removeInlinePassword}
+              onClick={() =>
+                setNewConnectionForm((form) => ({
+                  ...form,
+                  inlinePassword: '',
+                  removeInlinePassword: !form.removeInlinePassword,
+                }))
+              }
+              size="xs"
+              type="button"
+              variant="destructive"
+            >
+              Clear password
+            </Button>
+          ) : null}
+        </div>
+        <PasswordInput
+          autoComplete="new-password"
+          disabled={newConnectionForm.removeInlinePassword}
+          id="connection-inline-password"
+          onChange={(event) =>
+            setNewConnectionForm((form) => ({
+              ...form,
+              inlinePassword: event.target.value,
+            }))
+          }
+          placeholder={
+            newConnectionForm.removeInlinePassword
+              ? 'Stored password will be removed'
+              : connectionInlinePasswordPlaceholder(editingConnectionHasInlineCredential)
+          }
+          value={newConnectionForm.inlinePassword}
+        />
+      </div>
+    </div>
+  );
+}
+
+function CloseWorkspaceDialog({
+  cancelWindowClose,
+  pendingWindowClose,
+  authDialog,
+  windowCloseBusy,
+  confirmWindowClose,
+}: {
+  cancelWindowClose: () => void;
+  pendingWindowClose: {
+    activeSessionCount: number;
+    action: 'window' | 'quit';
+    resolve: (confirmed: boolean) => void;
+  } | null;
+  authDialog: HTMLDialogElement | null;
+  windowCloseBusy: boolean;
+  confirmWindowClose: () => void;
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) cancelWindowClose();
+      }}
+      open={pendingWindowClose !== null}
+    >
+      <DialogContent
+        aria-describedby="wormhole-close-description"
+        className="overflow-hidden border-border/70 bg-card p-0 text-card-foreground sm:max-w-md"
+        container={authDialog}
+        onCloseAutoFocus={(event) => {
+          if (pendingWindowClose || !authDialog?.open) return;
+          event.preventDefault();
+          authDialog.querySelector<HTMLInputElement>('#auth-secret')?.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (windowCloseBusy) event.preventDefault();
+        }}
+        onInteractOutside={(event) => event.preventDefault()}
+        role="alertdialog"
+        showCloseButton={false}
+      >
+        <DialogHeader className="gap-4 p-5 pb-4">
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive ring-1 ring-destructive/15">
+              <TriangleAlert className="size-5" />
+            </div>
+            <div className="grid min-w-0 flex-1 gap-2 pt-0.5">
+              <div className="flex items-center justify-between gap-3">
+                <DialogTitle>
+                  {pendingWindowClose?.action === 'quit' ? 'Quit Wormhole?' : 'Close Wormhole?'}
+                </DialogTitle>
+                <Badge className="shrink-0 font-mono" variant="destructive">
+                  {pendingWindowClose?.activeSessionCount} active
+                </Badge>
+              </div>
+              <DialogDescription id="wormhole-close-description">
+                {pendingWindowClose?.activeSessionCount === 1
+                  ? '1 session is still active. Closing Wormhole will terminate it.'
+                  : `${pendingWindowClose?.activeSessionCount ?? 0} sessions are still active. Closing Wormhole will terminate them.`}
+              </DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+        <div className="mx-5 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+          Terminal processes and remote connections in these sessions will be disconnected.
+        </div>
+        <DialogFooter className="m-0">
+          <Button
+            disabled={windowCloseBusy}
+            onClick={cancelWindowClose}
+            type="button"
+            variant="outline"
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={windowCloseBusy}
+            onClick={confirmWindowClose}
+            type="button"
+            variant="destructive"
+          >
+            {windowCloseBusy ? <LoaderCircle className="animate-spin" /> : <Power />}
+            {windowCloseBusy ? 'Terminating sessions…' : 'Close and terminate sessions'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ResolvedCredentialDialog({
+  closeCredentialDialog,
+  credentialDialog,
+  copiedCredentialField,
+  copyCredentialValue,
+}: {
+  closeCredentialDialog: () => void;
+  credentialDialog: CredentialDialogState | null;
+  copiedCredentialField: CredentialCopyField | null;
+  copyCredentialValue: (field: CredentialCopyField, value: string) => Promise<void>;
+}) {
+  const credentialResult =
+    credentialDialog?.kind === 'credentials' ? credentialDialog.result : null;
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) closeCredentialDialog();
+      }}
+      open={credentialDialog !== null}
+    >
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-lg">
+        {credentialResult ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                Credentials — {credentialResult.connectionName || 'Connection'}
+              </DialogTitle>
+              <DialogDescription>
+                {credentialResult.found
+                  ? credentialResult.credentialName
+                    ? `Stored credential: ${credentialResult.credentialName}`
+                    : 'Stored connection credentials.'
+                  : 'This connection has no stored credentials to show.'}
+              </DialogDescription>
+            </DialogHeader>
+            {credentialResult.found ? (
+              <RevealedCredentialFields
+                credentialResult={credentialResult}
+                copiedCredentialField={copiedCredentialField}
+                copyCredentialValue={copyCredentialValue}
+              />
+            ) : (
+              <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
+                There is no stored password or key passphrase to show.
+              </p>
+            )}
+            <DialogFooter>
+              <Button onClick={closeCredentialDialog} type="button" variant="outline">
+                Close
+              </Button>
+            </DialogFooter>
+          </>
+        ) : credentialDialog?.kind === 'error' ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Couldn&apos;t show credentials</DialogTitle>
+              <DialogDescription>
+                Wormhole could not read the credentials for this connection.
+              </DialogDescription>
+            </DialogHeader>
+            <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-3 text-xs text-destructive">
+              {credentialDialog?.kind === 'error' ? credentialDialog.message : null}
+            </p>
+            <DialogFooter>
+              <Button onClick={closeCredentialDialog} type="button" variant="outline">
+                Close
+              </Button>
+            </DialogFooter>
+          </>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RevealedCredentialFields({
+  credentialResult,
+  copiedCredentialField,
+  copyCredentialValue,
+}: {
+  credentialResult: WormholeWorkspaceCredentialReveal;
+  copiedCredentialField: CredentialCopyField | null;
+  copyCredentialValue: (field: CredentialCopyField, value: string) => Promise<void>;
+}) {
+  return (
+    <div className="space-y-4">
+      {credentialResult.username ? (
+        <CredentialValueRow
+          copied={copiedCredentialField === 'username'}
+          id="revealed-credential-username"
+          label="Username"
+          onCopy={() => void copyCredentialValue('username', credentialResult.username ?? '')}
+          value={credentialResult.username}
+        />
+      ) : null}
+      {credentialResult.domain ? (
+        <div className="grid gap-1.5">
+          <Label className="text-[11px] text-muted-foreground">Domain</Label>
+          <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 font-mono text-xs">
+            {credentialResult.domain}
+          </p>
+        </div>
+      ) : null}
+      {credentialResult.secret ? (
+        <CredentialValueRow
+          copied={copiedCredentialField === 'secret'}
+          id="revealed-credential-secret"
+          label={credentialResult.secretLabel || 'Password'}
+          onCopy={() => void copyCredentialValue('secret', credentialResult.secret ?? '')}
+          value={credentialResult.secret}
+        />
+      ) : (
+        <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+          No stored password or key passphrase is available for this connection.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SshSessionCredentialsDialog({
+  sshCredentialPromptBusy,
+  setSshCredentialPrompt,
+  setSshCredentialForm,
+  setSshCredentialSelection,
+  setSshCredentialSave,
+  sshCredentialPrompt,
+  fileCredentialProtocol,
+  submitSshCredentials,
+  runtimeCredentialSelectionOptions,
+  sshCredentialSelection,
+  sshCredentialForm,
+  sshCredentialSave,
+}: {
+  sshCredentialPromptBusy: boolean;
+  setSshCredentialPrompt: Dispatch<
+    SetStateAction<{
+      kind: 'saved' | 'quick';
+      backendSessionId?: string;
+      nodeId?: string;
+      sessionId?: string;
+    } | null>
+  >;
+  setSshCredentialForm: Dispatch<SetStateAction<SshCredentials>>;
+  setSshCredentialSelection: Dispatch<SetStateAction<string>>;
+  setSshCredentialSave: Dispatch<SetStateAction<boolean>>;
+  sshCredentialPrompt: {
+    kind: 'saved' | 'quick';
+    backendSessionId?: string;
+    nodeId?: string;
+    sessionId?: string;
+  } | null;
+  fileCredentialProtocol: 'ssh' | 'smb';
+  submitSshCredentials: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+  runtimeCredentialSelectionOptions: Record<'ssh' | 'smb' | 'rdp', SearchableComboboxOption[]>;
+  sshCredentialSelection: string;
+  sshCredentialForm: SshCredentials;
+  sshCredentialSave: boolean;
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open && !sshCredentialPromptBusy) {
+          setSshCredentialPrompt(null);
+          setSshCredentialForm({ username: '', password: '' });
+          setSshCredentialSelection(manualCredentialSelectionValue);
+          setSshCredentialSave(false);
+        }
+      }}
+      open={sshCredentialPrompt !== null}
+    >
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{fileCredentialProtocol === 'smb' ? 'SMB' : 'SSH'} credentials</DialogTitle>
+          <DialogDescription>
+            Choose another saved credential or enter account credentials for this connection.
+          </DialogDescription>
+        </DialogHeader>
+        <form className="grid gap-4" onSubmit={submitSshCredentials}>
+          <div className="grid gap-2">
+            <Label htmlFor="ssh-runtime-credential">Credential</Label>
+            <SearchableCombobox
+              id="ssh-runtime-credential"
+              emptyMessage="No credentials found."
+              onValueChange={setSshCredentialSelection}
+              options={runtimeCredentialSelectionOptions[fileCredentialProtocol]}
+              placeholder="Select a credential"
+              searchPlaceholder="Search credentials…"
+              value={sshCredentialSelection}
+            />
+          </div>
+          {sshCredentialSelection === manualCredentialSelectionValue ? (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="ssh-username">Username</Label>
+                <Input
+                  autoFocus
+                  autoComplete="username"
+                  id="ssh-username"
+                  onChange={(event) =>
+                    setSshCredentialForm((form) => ({
+                      ...form,
+                      username: event.target.value,
+                    }))
+                  }
+                  required
+                  value={sshCredentialForm.username}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="ssh-password">Password</Label>
+                <RuntimeCredentialPasswordInput
+                  autoComplete="current-password"
+                  id="ssh-password"
+                  key={sshCredentialPrompt?.backendSessionId ?? sshCredentialPrompt?.sessionId}
+                  onChange={(event) =>
+                    setSshCredentialForm((form) => ({
+                      ...form,
+                      password: event.target.value,
+                    }))
+                  }
+                  required={sshCredentialSave}
+                  value={sshCredentialForm.password}
+                />
+              </div>
+            </>
+          ) : null}
+          {sshCredentialPrompt?.kind === 'saved' ? (
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={sshCredentialSave}
+                onCheckedChange={(checked) => setSshCredentialSave(checked === true)}
+              />
+              Save to this connection
+            </label>
+          ) : null}
+          <DialogFooter>
+            <Button
+              disabled={sshCredentialPromptBusy}
+              onClick={() => {
+                setSshCredentialPrompt(null);
+                setSshCredentialForm({ username: '', password: '' });
+              }}
+              type="button"
+              variant="ghost"
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                sshCredentialPromptBusy ||
+                (sshCredentialSelection === manualCredentialSelectionValue &&
+                  (!sshCredentialForm.username.trim() ||
+                    (sshCredentialSave && !sshCredentialForm.password)))
+              }
+              type="submit"
+            >
+              {sshCredentialPromptBusy ? 'Connecting…' : 'Connect'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RdpSessionCredentialsDialog({
+  rdpCredentialPromptBusy,
+  setRdpCredentialPrompt,
+  setRdpCredentialForm,
+  setRdpCredentialSelection,
+  setRdpCredentialSave,
+  rdpCredentialPrompt,
+  submitRdpCredentials,
+  runtimeCredentialSelectionOptions,
+  rdpCredentialSelection,
+  rdpCredentialForm,
+  rdpCredentialSave,
+  sessions,
+}: {
+  rdpCredentialPromptBusy: boolean;
+  setRdpCredentialPrompt: Dispatch<SetStateAction<string | null>>;
+  setRdpCredentialForm: Dispatch<SetStateAction<RdpCredentials>>;
+  setRdpCredentialSelection: Dispatch<SetStateAction<string>>;
+  setRdpCredentialSave: Dispatch<SetStateAction<boolean>>;
+  rdpCredentialPrompt: string | null;
+  submitRdpCredentials: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+  runtimeCredentialSelectionOptions: Record<'ssh' | 'smb' | 'rdp', SearchableComboboxOption[]>;
+  rdpCredentialSelection: string;
+  rdpCredentialForm: RdpCredentials;
+  rdpCredentialSave: boolean;
+  sessions: Session[];
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open && !rdpCredentialPromptBusy) {
+          setRdpCredentialPrompt(null);
+          setRdpCredentialForm({ username: '', domain: '', password: '' });
+          setRdpCredentialSelection(manualCredentialSelectionValue);
+          setRdpCredentialSave(false);
+        }
+      }}
+      open={rdpCredentialPrompt !== null}
+    >
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>RDP credentials</DialogTitle>
+          <DialogDescription>
+            Choose a saved credential or enter account credentials for this connection.
+          </DialogDescription>
+        </DialogHeader>
+        <form className="grid gap-4" onSubmit={submitRdpCredentials}>
+          <div className="grid gap-2">
+            <Label htmlFor="rdp-runtime-credential">Credential</Label>
+            <SearchableCombobox
+              id="rdp-runtime-credential"
+              emptyMessage="No RDP credentials found."
+              onValueChange={setRdpCredentialSelection}
+              options={runtimeCredentialSelectionOptions.rdp}
+              placeholder="Select a credential"
+              searchPlaceholder="Search RDP credentials…"
+              value={rdpCredentialSelection}
+            />
+          </div>
+          {rdpCredentialSelection === manualCredentialSelectionValue ? (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="rdp-username">Username</Label>
+                <Input
+                  autoFocus
+                  id="rdp-username"
+                  onChange={(event) =>
+                    setRdpCredentialForm((form) => ({
+                      ...form,
+                      username: event.target.value,
+                    }))
+                  }
+                  placeholder="user or DOMAIN\\user"
+                  required
+                  value={rdpCredentialForm.username}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="rdp-domain">Domain</Label>
+                <Input
+                  id="rdp-domain"
+                  onChange={(event) =>
+                    setRdpCredentialForm((form) => ({
+                      ...form,
+                      domain: event.target.value,
+                    }))
+                  }
+                  placeholder="Optional"
+                  value={rdpCredentialForm.domain}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="rdp-password">Password</Label>
+                <RuntimeCredentialPasswordInput
+                  id="rdp-password"
+                  key={rdpCredentialPrompt}
+                  onChange={(event) =>
+                    setRdpCredentialForm((form) => ({
+                      ...form,
+                      password: event.target.value,
+                    }))
+                  }
+                  required={rdpCredentialSave}
+                  value={rdpCredentialForm.password}
+                />
+              </div>
+            </>
+          ) : null}
+          {sessions.find((session) => session.id === rdpCredentialPrompt)?.nodeId ? (
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={rdpCredentialSave}
+                onCheckedChange={(checked) => setRdpCredentialSave(checked === true)}
+              />
+              Save to this connection
+            </label>
+          ) : null}
+          <DialogFooter>
+            <Button
+              disabled={rdpCredentialPromptBusy}
+              onClick={() => {
+                setRdpCredentialPrompt(null);
+                setRdpCredentialForm({
+                  username: '',
+                  domain: '',
+                  password: '',
+                });
+              }}
+              type="button"
+              variant="ghost"
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                rdpCredentialPromptBusy ||
+                (rdpCredentialSelection === manualCredentialSelectionValue &&
+                  (!rdpCredentialForm.username.trim() ||
+                    (rdpCredentialSave && !rdpCredentialForm.password)))
+              }
+              type="submit"
+            >
+              {rdpCredentialPromptBusy ? 'Connecting…' : 'Connect'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function connectionHostField(protocol: Protocol, mode: 'quick' | 'saved') {
+  if (protocol === 'serial') return { hostLabel: 'Serial line', hostPlaceholder: 'COM1' };
+  if (protocol === 'smb')
+    return { hostLabel: 'Share address', hostPlaceholder: 'smb://server/share' };
+  if (connectionTypeForProtocol(protocol) === 'browser')
+    return {
+      hostLabel: mode === 'saved' ? 'Home page' : 'Website URL',
+      hostPlaceholder: 'https://example.com',
+    };
+  return { hostLabel: 'Host or address', hostPlaceholder: 'hostname or IP address' };
+}
+function ConnectionEndpointFields({
+  newConnectionForm,
+  setConnectionAuthenticationOverride,
+  setNewConnectionForm,
+  connectionEditorMode,
+}: {
+  newConnectionForm: ConnectionForm;
+  setConnectionAuthenticationOverride: Dispatch<SetStateAction<SshAuthenticationType | null>>;
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  connectionEditorMode: 'saved' | 'quick';
+}) {
+  const { hostLabel, hostPlaceholder } = connectionHostField(
+    newConnectionForm.protocol,
+    connectionEditorMode,
+  );
+  return (
+    <div
+      className={cn(
+        'grid gap-3',
+        newConnectionForm.protocol === 'serial'
+          ? 'sm:grid-cols-[120px_minmax(0,1fr)]'
+          : 'sm:grid-cols-[120px_minmax(0,1fr)_110px]',
+      )}
+    >
+      <div className="grid gap-2">
+        <Label htmlFor="connection-protocol">Connection type</Label>
+        <Select
+          onValueChange={(type: ConnectionType) => {
+            setConnectionAuthenticationOverride(null);
+            setNewConnectionForm((form) => {
+              const protocol = connectionProtocolForType(type, form.protocol, form.host);
+              return {
+                ...form,
+                protocol,
+                host: connectionAddressForProtocolChange(form.protocol, protocol, form.host),
+                port: protocol === form.protocol ? form.port : '',
+                credential:
+                  protocol === form.protocol
+                    ? form.credential
+                    : connectionEditorMode === 'quick'
+                      ? 'none'
+                      : 'inherit',
+              };
+            });
+          }}
+          value={connectionTypeForProtocol(newConnectionForm.protocol)}
+        >
+          <SelectTrigger id="connection-protocol" className="w-full">
+            <SelectValue placeholder="Select connection type" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ssh">SSH</SelectItem>
+            <SelectItem value="sftp">SFTP</SelectItem>
+            <SelectItem value="smb">SMB</SelectItem>
+            <SelectItem value="rdp">RDP</SelectItem>
+            <SelectItem value="browser">Browser</SelectItem>
+            <SelectItem value="vnc">VNC</SelectItem>
+            <SelectItem value="serial">Serial</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="connection-host">{hostLabel}</Label>
+        <Input
+          id="connection-host"
+          onChange={(event) =>
+            setNewConnectionForm((form) => ({
+              ...form,
+              host: event.target.value,
+              protocol: connectionProtocolForAddress(form.protocol, event.target.value),
+            }))
+          }
+          placeholder={hostPlaceholder}
+          required
+          value={newConnectionForm.host}
+        />
+      </div>
+      {newConnectionForm.protocol !== 'serial' ? (
+        <div className="grid gap-2">
+          <Label htmlFor="connection-port">Port</Label>
+          <Input
+            id="connection-port"
+            inputMode="numeric"
+            max={65535}
+            min={1}
+            onChange={(event) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                port: event.target.value,
+              }))
+            }
+            placeholder="Default"
+            type="number"
+            value={newConnectionForm.port}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RdpDisplayTab({
+  setNewConnectionForm,
+  newConnectionForm,
+}: {
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  newConnectionForm: ConnectionForm;
+}) {
+  return (
+    <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="display">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-2">
+          <Label htmlFor="rdp-display">Display configuration</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  fullScreen: value === 'full',
+                  screenSize:
+                    value === 'custom'
+                      ? /^\d+x\d+$/i.test(form.rdp.screenSize)
+                        ? form.rdp.screenSize
+                        : '1280x800'
+                      : 'fitToWindow',
+                },
+              }))
+            }
+            value={
+              newConnectionForm.rdp.fullScreen
+                ? 'full'
+                : /^\d+x\d+$/i.test(newConnectionForm.rdp.screenSize)
+                  ? 'custom'
+                  : 'fit'
+            }
+          >
+            <SelectTrigger id="rdp-display">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="fit">Fit to window</SelectItem>
+              <SelectItem value="full">Full screen</SelectItem>
+              <SelectItem value="custom">Custom size</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="rdp-color-depth">Color depth</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: { ...form.rdp, colorDepth: Number(value) },
+              }))
+            }
+            value={String(newConnectionForm.rdp.colorDepth)}
+          >
+            <SelectTrigger id="rdp-color-depth">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="32">32-bit</SelectItem>
+              <SelectItem value="24">24-bit</SelectItem>
+              <SelectItem value="16">16-bit</SelectItem>
+              <SelectItem value="15">15-bit</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {!newConnectionForm.rdp.fullScreen &&
+        /^\d+x\d+$/i.test(newConnectionForm.rdp.screenSize) ? (
+          <div className="grid gap-2 sm:col-span-2 sm:max-w-[260px]">
+            <Label htmlFor="rdp-custom-size">Custom desktop size</Label>
+            <Input
+              id="rdp-custom-size"
+              onChange={(event) =>
+                setNewConnectionForm((form) => ({
+                  ...form,
+                  rdp: {
+                    ...form.rdp,
+                    screenSize: event.target.value,
+                  },
+                }))
+              }
+              placeholder="1280x800"
+              value={newConnectionForm.rdp.screenSize}
+            />
+          </div>
+        ) : null}
+        <label className="flex items-center gap-2 text-xs sm:col-span-2">
+          <Checkbox
+            checked={newConnectionForm.rdp.useAllMonitors}
+            onCheckedChange={(checked) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  useAllMonitors: checked === true,
+                },
+              }))
+            }
+          />
+          <span>Use all my monitors</span>
+        </label>
+        <div className="grid gap-2 sm:col-span-2 sm:max-w-[320px]">
+          <Label htmlFor="rdp-domain">Domain override</Label>
+          <Input
+            id="rdp-domain"
+            onChange={(event) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  domain: event.target.value,
+                },
+              }))
+            }
+            value={newConnectionForm.rdp.domain}
+          />
+        </div>
+      </div>
+    </TabsContent>
+  );
+}
+
+function WorkspaceTreeSidebar({
+  openQuickConnect,
+  updateTreeSearchText,
+  searchText,
+  toggleAllFolders,
+  setSidebarImportMenuOpen,
+  setMremoteImportOpen,
+  openNewFolder,
+  openNewConnection,
+  visibleTree,
+  treeMoveError,
+  authGate,
+  renderTree,
+}: {
+  openQuickConnect: () => void;
+  updateTreeSearchText: (value: string) => void;
+  searchText: string;
+  toggleAllFolders: (value: boolean) => void;
+  setSidebarImportMenuOpen: Dispatch<SetStateAction<boolean>>;
+  setMremoteImportOpen: Dispatch<SetStateAction<boolean>>;
+  openNewFolder: (parentFolderId?: string | null) => void;
+  openNewConnection: (folderId?: string | null) => void;
+  visibleTree: TreeNode[];
+  treeMoveError: string;
+  authGate: 'locked' | 'unlocked';
+  renderTree: (nodes: TreeNode[], depth?: number) => ReactNode;
+}) {
+  return (
+    <SidebarProvider
+      className="h-full min-h-0"
+      style={{ '--sidebar-width': '100%' } as CSSProperties}
+    >
+      <Sidebar className="relative w-full border-r-0" collapsible="none">
+        <SidebarHeader className="gap-2.5 px-3 pt-1 pb-2">
+          <div className="flex items-center justify-between gap-1">
+            <h1 className="!text-xs font-semibold tracking-tight">Connections</h1>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-keyshortcuts="Control+K Meta+K"
+                  aria-label="Quick Connect"
+                  className="size-[30px] rounded-[9px] text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
+                  onClick={openQuickConnect}
+                  size="icon-sm"
+                  variant="ghost"
+                >
+                  <Zap aria-hidden="true" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent align="end" side="bottom">
+                Quick Connect
+                <Kbd className="h-4 text-[10px]">
+                  {window.wormhole?.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}
+                </Kbd>
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <SearchField
+            aria-label="Search connections"
+            onChange={(event) => updateTreeSearchText(event.target.value)}
+            onClear={() => updateTreeSearchText('')}
+            placeholder="Search connections"
+            value={searchText}
+          />
+          <div className="flex items-center gap-1 pl-[5px] text-muted-foreground">
+            <IconButton label="Expand all folders" onClick={() => toggleAllFolders(true)}>
+              <ChevronDown />
+            </IconButton>
+            <IconButton label="Collapse all folders" onClick={() => toggleAllFolders(false)}>
+              <ChevronUp />
+            </IconButton>
+            <DropdownMenu onOpenChange={setSidebarImportMenuOpen}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button aria-label="Import connections" size="icon-sm" variant="ghost">
+                      <Upload />
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Import connections</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onClick={() => setMremoteImportOpen(true)}>
+                  <Upload />
+                  Import from mRemoteNG
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <IconButton
+              aria-keyshortcuts="Control+Shift+N Meta+Shift+N"
+              label="New folder"
+              onClick={() => openNewFolder(null)}
+            >
+              <FolderPlus />
+            </IconButton>
+            <IconButton
+              aria-keyshortcuts="Control+N Meta+N"
+              label="New connection"
+              onClick={() => openNewConnection(null)}
+            >
+              <Plus />
+            </IconButton>
+          </div>
+          {searchText ? (
+            <p className="px-1 text-xs text-muted-foreground">
+              {visibleTree.length === 0 ? 'No matches' : `Showing matches for “${searchText}”`}
+            </p>
+          ) : null}
+        </SidebarHeader>
+
+        <SidebarContent className="min-h-0 overflow-hidden px-2">
+          {treeMoveError ? (
+            <p role="alert" className="px-2 py-1 text-xs text-destructive">
+              {treeMoveError}
+            </p>
+          ) : null}
+          <TreeContextMenu
+            actions={{
+              'new-folder': () => openNewFolder(null),
+              'new-connection': () => openNewConnection(null),
+            }}
+            disabled={authGate !== 'unlocked'}
+            kind="background"
+          >
+            <div
+              className="flex min-h-0 flex-1 flex-col"
+              aria-keyshortcuts={visibleTree.length === 0 ? 'Shift+F10 ContextMenu' : undefined}
+              aria-label="Connections"
+              data-connection-tree=""
+              data-connection-tree-shortcut-scope=""
+              role="group"
+              tabIndex={visibleTree.length === 0 ? 0 : undefined}
+            >
+              {/* Keep Radix's intrinsic-width content from stretching rows past the viewport. */}
+              <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:block!">
+                <div className="pr-3 pl-1.5">
+                  {visibleTree.length > 0 ? (
+                    renderTree(visibleTree)
+                  ) : (
+                    <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                      Nothing here yet.
+                    </p>
+                  )}
+                </div>
+              </ScrollArea>
+            </div>
+          </TreeContextMenu>
+        </SidebarContent>
+      </Sidebar>
+    </SidebarProvider>
+  );
+}
+
+function RdpDevicesTab({
+  setNewConnectionForm,
+  newConnectionForm,
+}: {
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  newConnectionForm: ConnectionForm;
+}) {
+  return (
+    <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="resources">
+      <div className="grid gap-4">
+        <div className="grid gap-2 sm:max-w-[320px]">
+          <Label htmlFor="rdp-audio-playback">Remote audio playback</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: { ...form.rdp, audioMode: Number(value) },
+              }))
+            }
+            value={String(newConnectionForm.rdp.audioMode)}
+          >
+            <SelectTrigger id="rdp-audio-playback">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">Play on this device</SelectItem>
+              <SelectItem value="2">Play on remote device</SelectItem>
+              <SelectItem value="1">Do not play</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2 sm:max-w-[320px]">
+          <Label htmlFor="rdp-audio-capture">Remote audio recording</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  audioCaptureMode: Number(value),
+                },
+              }))
+            }
+            value={String(newConnectionForm.rdp.audioCaptureMode)}
+          >
+            <SelectTrigger id="rdp-audio-capture">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">Do not record</SelectItem>
+              <SelectItem value="1">Record from this device</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2 sm:max-w-[320px]">
+          <Label htmlFor="rdp-keyboard">Apply Windows key combinations</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  keyboardHookMode: Number(value),
+                },
+              }))
+            }
+            value={String(newConnectionForm.rdp.keyboardHookMode)}
+          >
+            <SelectTrigger id="rdp-keyboard">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">On this computer</SelectItem>
+              <SelectItem value="1">On the remote computer</SelectItem>
+              <SelectItem value="2">Remote only in full screen</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(
+            [
+              ['redirectClipboard', 'Clipboard'],
+              ['redirectPrinters', 'Printers'],
+              ['redirectSmartCards', 'Smart cards'],
+              ['redirectPorts', 'Serial / parallel ports'],
+              ['redirectDevices', 'Supported Plug and Play devices'],
+            ] as const
+          ).map(([key, label]) => (
+            <label className="flex items-center gap-2 text-xs" key={label}>
+              <Checkbox
+                checked={newConnectionForm.rdp[key]}
+                onCheckedChange={(checked) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    rdp: {
+                      ...form.rdp,
+                      [key]: checked === true,
+                    },
+                  }))
+                }
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+        <div className="grid gap-2 sm:max-w-[420px]">
+          <Label htmlFor="rdp-drives">Drive redirection</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  redirectDrives: value === 'custom' ? 'C' : value === 'all' ? 'all' : '',
+                },
+              }))
+            }
+            value={
+              newConnectionForm.rdp.redirectDrives === ''
+                ? 'none'
+                : newConnectionForm.rdp.redirectDrives.toLowerCase() === 'all'
+                  ? 'all'
+                  : 'custom'
+            }
+          >
+            <SelectTrigger id="rdp-drives">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">Do not redirect drives</SelectItem>
+              <SelectItem value="all">All drives</SelectItem>
+              <SelectItem value="custom">Selected drive letters</SelectItem>
+            </SelectContent>
+          </Select>
+          {newConnectionForm.rdp.redirectDrives &&
+          newConnectionForm.rdp.redirectDrives !== 'all' ? (
+            <Input
+              onChange={(event) =>
+                setNewConnectionForm((form) => ({
+                  ...form,
+                  rdp: {
+                    ...form.rdp,
+                    redirectDrives: event.target.value,
+                  },
+                }))
+              }
+              placeholder="C,D"
+              value={newConnectionForm.rdp.redirectDrives}
+            />
+          ) : null}
+        </div>
+      </div>
+    </TabsContent>
+  );
+}
+
+function RdpAdvancedTab({
+  setNewConnectionForm,
+  newConnectionForm,
+  credentialOptions,
+  rdpExternalClientRequired,
+}: {
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  newConnectionForm: ConnectionForm;
+  credentialOptions: CredentialOptionGroups;
+  rdpExternalClientRequired: boolean;
+}) {
+  return (
+    <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="advanced">
+      <div className="grid gap-4">
+        <div className="grid gap-2 sm:max-w-[320px]">
+          <Label htmlFor="rdp-authentication">Server authentication</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  serverAuthentication: Number(value),
+                },
+              }))
+            }
+            value={String(newConnectionForm.rdp.serverAuthentication)}
+          >
+            <SelectTrigger id="rdp-authentication">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="2">Warn if authentication fails</SelectItem>
+              <SelectItem value="0">Connect and do not warn</SelectItem>
+              <SelectItem value="1">Never connect</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2 sm:max-w-[320px]">
+          <Label htmlFor="rdp-gateway-mode">Remote Desktop Gateway</Label>
+          <Select
+            onValueChange={(value) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  gatewayUsageMethod: Number(value),
+                },
+              }))
+            }
+            value={String(newConnectionForm.rdp.gatewayUsageMethod)}
+          >
+            <SelectTrigger id="rdp-gateway-mode">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">Do not use a gateway</SelectItem>
+              <SelectItem value="1">Always use this gateway</SelectItem>
+              <SelectItem value="2">Detect automatically</SelectItem>
+              <SelectItem value="3">Use system default</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {newConnectionForm.rdp.gatewayUsageMethod !== 0 ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label htmlFor="rdp-gateway-host">Gateway hostname</Label>
+              <Input
+                id="rdp-gateway-host"
+                onChange={(event) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    rdp: {
+                      ...form.rdp,
+                      gatewayHostname: event.target.value,
+                    },
+                  }))
+                }
+                value={newConnectionForm.rdp.gatewayHostname}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="rdp-gateway-credential">Gateway credential</Label>
+              <SearchableCombobox
+                id="rdp-gateway-credential"
+                emptyMessage="No RDP credentials found."
+                onValueChange={(credentialId) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    rdp: {
+                      ...form.rdp,
+                      gatewayCredentialId: credentialId === 'none' ? '' : credentialId,
+                    },
+                  }))
+                }
+                options={[
+                  {
+                    value: 'none',
+                    label: 'No saved gateway credential',
+                  },
+                  ...credentialOptions.rdp.map((credential) => ({
+                    value: credential.id,
+                    label: `${credential.name} · ${credential.provider}`,
+                  })),
+                ]}
+                placeholder="No saved gateway credential"
+                searchPlaceholder="Search RDP credentials…"
+                value={newConnectionForm.rdp.gatewayCredentialId || 'none'}
+              />
+            </div>
+            {(
+              [
+                ['gatewayBypassLocal', 'Bypass gateway for local addresses'],
+                ['gatewayUseSameCreds', 'Use the connection credentials for the gateway'],
+              ] as const
+            ).map(([key, label]) => (
+              <label className="flex items-center gap-2 text-xs" key={key}>
+                <Checkbox
+                  checked={newConnectionForm.rdp[key]}
+                  onCheckedChange={(checked) =>
+                    setNewConnectionForm((form) => ({
+                      ...form,
+                      rdp: {
+                        ...form.rdp,
+                        [key]: checked === true,
+                      },
+                    }))
+                  }
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+        ) : null}
+        {window.wormhole?.platform === 'win32' ? (
+          <>
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={rdpExternalClientRequired || newConnectionForm.rdp.useExternalClient}
+                disabled={rdpExternalClientRequired}
+                onCheckedChange={(checked) =>
+                  setNewConnectionForm((form) => ({
+                    ...form,
+                    rdp: {
+                      ...form.rdp,
+                      useExternalClient: checked === true,
+                    },
+                  }))
+                }
+              />
+              <span>Open with system Remote Desktop (mstsc.exe)</span>
+            </label>
+            {rdpExternalClientRequired ? (
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Azure AD credentials require the system Remote Desktop client. Wormhole enforces
+                this route to avoid the embedded Windows host failure.
+              </p>
+            ) : null}
+          </>
+        ) : null}
+        <label className="flex items-center gap-2 text-xs">
+          <Checkbox
+            checked={newConnectionForm.rdp.autoReconnect}
+            onCheckedChange={(checked) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                rdp: {
+                  ...form.rdp,
+                  autoReconnect: checked === true,
+                },
+              }))
+            }
+          />
+          <span>Reconnect if the connection is dropped</span>
+        </label>
+      </div>
+    </TabsContent>
+  );
+}
+
+function GeneralConnectionTab({
+  connectionCredentials,
+  connectionEditorMode,
+  setNewConnectionForm,
+  newConnectionForm,
+  connectionNotesReady,
+  setConnectionAuthenticationOverride,
+  folderSelectionOptions,
+  setEditorError,
+  editingConnectionHasInlineCredential,
+  setSshKeyEditor,
+  tunnels,
+}: {
+  connectionCredentials: ReturnType<typeof useConnectionCredentials>;
+  connectionEditorMode: 'saved' | 'quick';
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  newConnectionForm: ConnectionForm;
+  connectionNotesReady: boolean;
+  setConnectionAuthenticationOverride: Dispatch<SetStateAction<SshAuthenticationType | null>>;
+  folderSelectionOptions: SearchableComboboxOption[];
+  setEditorError: Dispatch<SetStateAction<string>>;
+  editingConnectionHasInlineCredential: boolean;
+  setSshKeyEditor: Dispatch<SetStateAction<SshKeyEditorRequest | null>>;
+  tunnels: WormholeWorkspaceTunnel[];
+}) {
+  return (
+    <TabsContent className="min-h-0 flex-1 overflow-y-auto px-1 py-4" value="general">
+      <div className="grid gap-4">
+        <div className="grid gap-2">
+          <Label htmlFor="connection-name">
+            {connectionEditorMode === 'quick' ? 'Session name (optional)' : 'Connection name'}
+          </Label>
+          <Input
+            autoFocus
+            id="connection-name"
+            onChange={(event) =>
+              setNewConnectionForm((form) => ({
+                ...form,
+                name: event.target.value,
+              }))
+            }
+            placeholder={
+              connectionEditorMode === 'quick' ? 'Defaults to target' : 'e.g. production gateway'
+            }
+            required={connectionEditorMode === 'saved'}
+            value={newConnectionForm.name}
+          />
+        </div>
+
+        {connectionEditorMode === 'saved' ? (
+          <div className="grid gap-2">
+            <Label htmlFor="connection-notes">Notes (optional)</Label>
+            <Textarea
+              disabled={!connectionNotesReady}
+              id="connection-notes"
+              maxLength={16_384}
+              onChange={(event) =>
+                setNewConnectionForm((form) => ({
+                  ...form,
+                  notes: event.target.value,
+                }))
+              }
+              placeholder="Additional information about this connection"
+              rows={3}
+              value={newConnectionForm.notes}
+            />
+          </div>
+        ) : null}
+
+        <ConnectionEndpointFields
+          newConnectionForm={newConnectionForm}
+          setConnectionAuthenticationOverride={setConnectionAuthenticationOverride}
+          setNewConnectionForm={setNewConnectionForm}
+          connectionEditorMode={connectionEditorMode}
+        />
+
+        {newConnectionForm.protocol !== 'serial' ? (
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            Leave the port blank to use the protocol default.
+          </p>
+        ) : null}
+
+        {connectionEditorMode === 'saved' ? (
+          <div className="grid max-w-[280px] gap-2">
+            <Label htmlFor="connection-folder">Folder</Label>
+            <SearchableCombobox
+              id="connection-folder"
+              emptyMessage="No folders found."
+              onValueChange={(folder) =>
+                setNewConnectionForm((form) => ({
+                  ...form,
+                  folder: folder === rootFolderSelectionValue ? '' : folder,
+                }))
+              }
+              options={folderSelectionOptions}
+              placeholder="Root"
+              searchPlaceholder="Search folders…"
+              value={newConnectionForm.folder || rootFolderSelectionValue}
+            />
+          </div>
+        ) : null}
+
+        <ConnectionAuthenticationFields
+          connectionCredentials={connectionCredentials}
+          setConnectionAuthenticationOverride={setConnectionAuthenticationOverride}
+          setEditorError={setEditorError}
+          setNewConnectionForm={setNewConnectionForm}
+          newConnectionForm={newConnectionForm}
+          connectionEditorMode={connectionEditorMode}
+          editingConnectionHasInlineCredential={editingConnectionHasInlineCredential}
+          setSshKeyEditor={setSshKeyEditor}
+        />
+
+        {connectionProtocolSupportsTunnel(newConnectionForm.protocol) ? (
+          <TunnelRouteField
+            id="connection-tunnel-route"
+            mode={newConnectionForm.tunnel}
+            onChange={(tunnel) => setNewConnectionForm((form) => ({ ...form, tunnel }))}
+            scope={connectionEditorMode === 'quick' ? 'quick' : 'connection'}
+            tunnels={tunnels}
+          />
+        ) : null}
+
+        {newConnectionForm.protocol === 'https' ? (
+          <label className="flex items-center gap-2 text-xs">
+            <Checkbox
+              checked={newConnectionForm.httpIgnoreCertErrors}
+              onCheckedChange={(checked) =>
+                setNewConnectionForm((form) => ({
+                  ...form,
+                  httpIgnoreCertErrors: checked === true,
+                }))
+              }
+            />
+            <span>Ignore certificate errors</span>
+          </label>
+        ) : null}
+      </div>
+    </TabsContent>
+  );
+}
+
+function ConnectionAuthenticationFields({
+  connectionCredentials,
+  setConnectionAuthenticationOverride,
+  setEditorError,
+  setNewConnectionForm,
+  newConnectionForm,
+  connectionEditorMode,
+  editingConnectionHasInlineCredential,
+  setSshKeyEditor,
+}: {
+  connectionCredentials: ReturnType<typeof useConnectionCredentials>;
+  setConnectionAuthenticationOverride: Dispatch<SetStateAction<SshAuthenticationType | null>>;
+  setEditorError: Dispatch<SetStateAction<string>>;
+  setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
+  newConnectionForm: ConnectionForm;
+  connectionEditorMode: 'saved' | 'quick';
+  editingConnectionHasInlineCredential: boolean;
+  setSshKeyEditor: Dispatch<SetStateAction<SshKeyEditorRequest | null>>;
+}) {
+  const {
+    connectionSupportsSshAuthentication,
+    connectionAuthentication,
+    connectionInheritsAuthentication,
+    connectionRequiresSshKey,
+    connectionCredentialSelectionOptions,
+    connectionEditorCredentialSelectionComplete,
+    connectionAuthenticationSelectionError,
+    canConfigureConnectionSshAutoSudo,
+  } = connectionCredentials;
+  return (
+    <>
+      {connectionSupportsSshAuthentication ? (
+        <div className="grid max-w-[280px] gap-2">
+          <Label htmlFor="connection-authentication">Authentication</Label>
+          <Select
+            value={connectionInheritsAuthentication ? '' : connectionAuthentication}
+            onValueChange={(value: SshAuthenticationType) => {
+              setConnectionAuthenticationOverride(value);
+              setEditorError('');
+              setNewConnectionForm((form) => ({
+                ...form,
+                useSavedCredentials: value !== 'password',
+                credential: 'none',
+                inlinePassword: '',
+                removeInlinePassword: false,
+              }));
+            }}
+          >
+            <SelectTrigger id="connection-authentication" className="w-full">
+              <SelectValue placeholder="Inherit from folder" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="password">Password</SelectItem>
+              <SelectItem value="sshKey">SSH Key</SelectItem>
+              <SelectItem value="certificate">Certificate</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
+      {newConnectionForm.protocol === 'ssh' ||
+      isFileBrowserProtocol(newConnectionForm.protocol) ||
+      newConnectionForm.protocol === 'rdp' ||
+      newConnectionForm.protocol === 'vnc' ? (
+        <ConnectionCredentialPicker
+          connectionRequiresSshKey={connectionRequiresSshKey}
+          newConnectionForm={newConnectionForm}
+          setNewConnectionForm={setNewConnectionForm}
+          connectionEditorMode={connectionEditorMode}
+          connectionAuthentication={connectionAuthentication}
+          setConnectionAuthenticationOverride={setConnectionAuthenticationOverride}
+          connectionCredentialSelectionOptions={connectionCredentialSelectionOptions}
+          connectionEditorCredentialSelectionComplete={connectionEditorCredentialSelectionComplete}
+          connectionAuthenticationSelectionError={connectionAuthenticationSelectionError}
+        />
+      ) : null}
+      {!newConnectionForm.useSavedCredentials &&
+      (newConnectionForm.protocol === 'ssh' ||
+        isFileBrowserProtocol(newConnectionForm.protocol) ||
+        newConnectionForm.protocol === 'rdp') ? (
+        <ConnectionInlineCredentials
+          setNewConnectionForm={setNewConnectionForm}
+          newConnectionForm={newConnectionForm}
+          editingConnectionHasInlineCredential={editingConnectionHasInlineCredential}
+        />
+      ) : null}
+      {connectionRequiresSshKey ? (
+        <Button
+          className="justify-start px-0 text-xs"
+          onClick={() =>
+            setSshKeyEditor({
+              username: newConnectionForm.username,
+              fromConnection: true,
+              authentication: connectionAuthentication === 'certificate' ? 'certificate' : 'sshKey',
+            })
+          }
+          type="button"
+          variant="link"
+        >
+          {connectionAuthentication === 'certificate' ? 'Add certificate…' : 'Add SSH key…'}
+        </Button>
+      ) : null}
+      {canConfigureConnectionSshAutoSudo ? (
+        <AutoSudoField
+          id="connection-auto-sudo"
+          mode={newConnectionForm.sshAutoSudo}
+          onChange={(sshAutoSudo) =>
+            setNewConnectionForm((form) => ({
+              ...form,
+              sshAutoSudo,
+            }))
+          }
+          scope={connectionEditorMode === 'quick' ? 'quick' : 'connection'}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -11413,7 +12265,7 @@ export function CredentialsPage({
   const [selectedCredentials, setSelectedCredentials] = useState<Set<string>>(() => new Set());
   const [editorOpen, setEditorOpen] = useState(editorOnly);
   const [editingCredential, setEditingCredential] = useState<CredentialRecord | null>(
-    initialEditor?.credential ?? null,
+    () => initialEditor?.credential ?? null,
   );
   const [credentialForm, setCredentialForm] = useState<CredentialDraft>(() =>
     initialEditor?.credential
@@ -11935,135 +12787,25 @@ export function CredentialsPage({
             </Button>
           </div>
 
-          {validSelectedCredentials.size > 0 ? (
-            <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2">
-              <div className="flex items-center gap-2 text-xs text-foreground/80 dark:text-foreground">
-                <Check className="size-3.5" />
-                <span>{validSelectedCredentials.size} credential(s) selected</span>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  className="!text-xs"
-                  onClick={() => setSelectedCredentials(new Set())}
-                  size="default"
-                  variant="ghost"
-                >
-                  Clear
-                </Button>
-                <Button
-                  className="!text-xs"
-                  disabled={deletableSelectedCredentials.length === 0}
-                  onClick={() => setPendingDeletion(deletableSelectedCredentials)}
-                  size="default"
-                  variant="destructive"
-                >
-                  <X data-icon="inline-start" />
-                  Delete selected
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          <CredentialSelectionActions
+            validSelectedCredentials={validSelectedCredentials}
+            setSelectedCredentials={setSelectedCredentials}
+            deletableSelectedCredentials={deletableSelectedCredentials}
+            setPendingDeletion={setPendingDeletion}
+          />
 
           {operationError ? (
             <p className="mt-3 text-xs text-destructive">{operationError}</p>
           ) : null}
 
-          <div className="min-h-0 flex-1">
-            {filteredCredentials.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-6 text-center">
-                <div className="max-w-[420px] space-y-3">
-                  <KeyRound className="mx-auto size-12 text-muted-foreground/50 dark:text-foreground" />
-                  <h3 className="text-sm font-semibold">
-                    {credentialListProjection.emptyState === 'empty'
-                      ? 'No credentials yet'
-                      : 'No credentials match your filters'}
-                  </h3>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {credentialListProjection.emptyState === 'empty'
-                      ? 'Add a password or SSH key credential to reuse across your connections.'
-                      : 'Try a different search or credential source.'}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <VirtualCardGrid
-                ariaLabel="Credentials"
-                bottomPadding={20}
-                className="mt-4 h-full"
-                endPadding={8}
-                gap={16}
-                getKey={(credential) => credential.id}
-                items={filteredCredentials}
-                minimumColumnWidth={280}
-                renderItem={(credential) => (
-                  <Card className="h-full transition-colors hover:bg-muted/50">
-                    <CardHeader>
-                      <CardTitle className="min-w-0 truncate text-sm">{credential.name}</CardTitle>
-                      <CardAction>
-                        <Badge className="shrink-0" variant="secondary">
-                          {credential.isVirtualBitwarden
-                            ? 'ANY'
-                            : protocolLabel(credential.protocol)}
-                        </Badge>
-                      </CardAction>
-                      <CardDescription className="flex min-w-0 items-center gap-1.5 text-xs">
-                        <KeyRound className="size-3 shrink-0" />
-                        <span className="truncate">{credential.username}</span>
-                      </CardDescription>
-                    </CardHeader>
-                    <CardContent className="flex-1 space-y-2">
-                      <div className="flex flex-wrap gap-2">
-                        {credential.domain ? (
-                          <Badge variant="outline">Domain · {credential.domain}</Badge>
-                        ) : null}
-                        {credential.kind === 'sshKey' ? (
-                          <Badge variant="outline">
-                            {credential.hasCertificate ? 'SSH key + certificate' : 'SSH key'}
-                          </Badge>
-                        ) : null}
-                        <CredentialProviderIcon
-                          kind={credential.kind}
-                          provider={credential.provider}
-                        />
-                      </div>
-                    </CardContent>
-                    <CardFooter className="justify-between gap-2">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Checkbox
-                            aria-label={`Select ${credential.name}`}
-                            checked={validSelectedCredentials.has(credential.id)}
-                            onCheckedChange={(checked) =>
-                              toggleCredential(credential.id, checked === true)
-                            }
-                          />
-                        </TooltipTrigger>
-                        <TooltipContent side="bottom">Select credential</TooltipContent>
-                      </Tooltip>
-                      <div className="flex items-center gap-1">
-                        <IconButton
-                          disabled={!credential.canEdit}
-                          label={`Edit ${credential.name}`}
-                          onClick={() => openEditCredential(credential)}
-                        >
-                          <Pencil />
-                        </IconButton>
-                        <IconButton
-                          disabled={!credential.canDelete}
-                          label={`Delete ${credential.name}`}
-                          onClick={() => setPendingDeletion([credential.id])}
-                        >
-                          <Trash2 />
-                        </IconButton>
-                      </div>
-                    </CardFooter>
-                  </Card>
-                )}
-                resetKey={credentialListProjection.resetKey}
-                rowHeight={176}
-              />
-            )}
-          </div>
+          <CredentialResults
+            filteredCredentials={filteredCredentials}
+            credentialListProjection={credentialListProjection}
+            validSelectedCredentials={validSelectedCredentials}
+            toggleCredential={toggleCredential}
+            openEditCredential={openEditCredential}
+            setPendingDeletion={setPendingDeletion}
+          />
         </section>
       ) : null}
 
@@ -12077,476 +12819,874 @@ export function CredentialsPage({
         open={editorOpen}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto border-border/70 bg-card text-card-foreground sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{editingCredential ? 'Edit credential' : 'Add credential'}</DialogTitle>
-            <DialogDescription>
-              {credentialForm.kind === 'sshKey'
-                ? editingCredential
-                  ? 'Update this SSH key profile or select a replacement private key. Key material never enters the renderer.'
-                  : requiresSshCertificate
-                    ? 'Import an SSH private key and its OpenSSH user certificate into protected local storage.'
-                    : 'Import an SSH private key into protected local storage.'
-                : credentialForm.provider === 'Bitwarden'
-                  ? 'Link this profile to a Bitwarden login. Wormhole stores only the item reference.'
-                  : editingCredential
-                    ? 'Leave the password blank to keep the current one. Saved passwords are never returned to the renderer.'
-                    : 'Store a reusable local password for SSH, RDP, or VNC.'}
-            </DialogDescription>
-          </DialogHeader>
+          <CredentialEditorHeader
+            editingCredential={editingCredential}
+            credentialForm={credentialForm}
+            requiresSshCertificate={requiresSshCertificate}
+          />
           <form className="grid gap-4" onSubmit={submitCredential}>
-            <div className="grid gap-2">
-              <Label htmlFor="credential-name">Name</Label>
-              <Input
-                autoFocus
-                id="credential-name"
-                maxLength={256}
-                onChange={(event) =>
-                  setCredentialForm((form) => ({
-                    ...form,
-                    name: event.target.value,
-                  }))
-                }
-                placeholder="Production SSH"
-                required
-                value={credentialForm.name}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="credential-protocol">Protocol</Label>
-              <Select
-                disabled={credentialForm.kind === 'sshKey'}
-                onValueChange={(value) => {
-                  if (value !== 'ssh') {
-                    clearSecretInput(credentialKeyPassphraseInput.current);
-                    discardPrivateKeySelection(credentialForm.privateKeySelectionId);
-                    discardCertificateSelection(credentialForm.certificateSelectionId);
-                  }
-                  setCredentialForm((form) => ({
-                    ...form,
-                    protocol: value as CredentialDraft['protocol'],
-                    kind: value === 'ssh' ? form.kind : 'password',
-                    clearPassphrase: value === 'ssh' ? form.clearPassphrase : false,
-                    privateKeySelectionId: value === 'ssh' ? form.privateKeySelectionId : '',
-                    privateKeyFileName: value === 'ssh' ? form.privateKeyFileName : '',
-                    certificateSelectionId: value === 'ssh' ? form.certificateSelectionId : '',
-                    certificateFileName: value === 'ssh' ? form.certificateFileName : '',
-                    clearCertificate: value === 'ssh' && form.clearCertificate,
-                  }));
-                }}
-                value={credentialForm.protocol}
-              >
-                <SelectTrigger id="credential-protocol">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ssh">SSH</SelectItem>
-                  <SelectItem value="rdp">RDP</SelectItem>
-                  <SelectItem value="smb">SMB</SelectItem>
-                  <SelectItem value="vnc">VNC</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {credentialForm.protocol === 'ssh' ? (
-              <div className="grid gap-2">
-                <Label htmlFor="credential-kind">Authentication</Label>
-                <Select
-                  disabled={Boolean(editingCredential) || Boolean(initialEditor?.authentication)}
-                  onValueChange={(value) => {
-                    const kind = value as CredentialDraft['kind'];
-                    if (kind === 'password') {
-                      clearSecretInput(credentialKeyPassphraseInput.current);
-                      setPrivateKeyPassphraseRetryRequired(false);
-                      discardPrivateKeySelection(credentialForm.privateKeySelectionId);
-                      discardCertificateSelection(credentialForm.certificateSelectionId);
-                    }
-                    setCredentialForm((form) => ({
-                      ...form,
-                      kind,
-                      provider: kind === 'sshKey' ? 'Local' : form.provider,
-                      clearPassphrase: kind === 'password' ? false : form.clearPassphrase,
-                      privateKeySelectionId: kind === 'password' ? '' : form.privateKeySelectionId,
-                      privateKeyFileName: kind === 'password' ? '' : form.privateKeyFileName,
-                      certificateSelectionId:
-                        kind === 'password' ? '' : form.certificateSelectionId,
-                      certificateFileName: kind === 'password' ? '' : form.certificateFileName,
-                      clearCertificate: kind === 'sshKey' && form.clearCertificate,
-                      bitwardenItemId: kind === 'sshKey' ? '' : form.bitwardenItemId,
-                      bitwardenItemName: kind === 'sshKey' ? '' : form.bitwardenItemName,
-                    }));
-                  }}
-                  value={credentialForm.kind}
-                >
-                  <SelectTrigger id="credential-kind">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="password">Password</SelectItem>
-                    <SelectItem value="sshKey">SSH private key</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : null}
-            {credentialForm.kind === 'password' ? (
-              editingCredential ? (
-                <div className="grid gap-2">
-                  <Label htmlFor="credential-provider">Credential vault</Label>
-                  <Select
-                    onValueChange={(value) =>
-                      setCredentialForm((form) => ({
-                        ...form,
-                        provider: value as CredentialDraft['provider'],
-                      }))
-                    }
-                    value={credentialForm.provider}
-                  >
-                    <SelectTrigger id="credential-provider">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Local">Local password</SelectItem>
-                      <SelectItem value="Bitwarden">Bitwarden item</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null
-            ) : (
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                The private key is copied into Wormhole's encrypted local storage. The source file
-                is not used after import.
-              </p>
-            )}
-            {credentialForm.protocol !== 'vnc' ? (
-              <div className="grid gap-2">
-                <Label htmlFor="credential-username">Username</Label>
-                <Input
-                  autoComplete="username"
-                  id="credential-username"
-                  maxLength={512}
-                  onChange={(event) =>
-                    setCredentialForm((form) => ({
-                      ...form,
-                      username: event.target.value,
-                    }))
-                  }
-                  placeholder="user"
-                  required
-                  value={credentialForm.username}
-                />
-              </div>
-            ) : null}
-            {credentialForm.protocol === 'rdp' || credentialForm.protocol === 'smb' ? (
-              <div className="grid gap-2">
-                <Label htmlFor="credential-domain">Domain</Label>
-                <Input
-                  id="credential-domain"
-                  maxLength={512}
-                  onChange={(event) =>
-                    setCredentialForm((form) => ({
-                      ...form,
-                      domain: event.target.value,
-                    }))
-                  }
-                  placeholder="CORP"
-                  required={credentialForm.protocol === 'rdp'}
-                  value={credentialForm.domain}
-                />
-              </div>
-            ) : null}
+            <CredentialIdentityFields
+              setCredentialForm={setCredentialForm}
+              credentialForm={credentialForm}
+              credentialKeyPassphraseInput={credentialKeyPassphraseInput}
+              editingCredential={editingCredential}
+              initialEditor={initialEditor}
+              setPrivateKeyPassphraseRetryRequired={setPrivateKeyPassphraseRetryRequired}
+            />
             {credentialForm.kind === 'sshKey' ? (
               <div className="grid gap-4 rounded-lg border border-border/70 bg-muted/20 p-3">
-                <div className="grid gap-2">
-                  <Label>Private key file</Label>
-                  <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-input bg-background px-3 py-2">
-                    <span className="min-w-0 truncate text-xs text-foreground/80 dark:text-foreground">
-                      {credentialForm.privateKeyFileName || 'No private key selected'}
-                    </span>
-                    <Button
-                      disabled={busy || privateKeySelecting}
-                      onClick={() => void selectPrivateKey()}
-                      size="sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      <Upload data-icon="inline-start" />
-                      {privateKeySelecting
-                        ? 'Selecting…'
-                        : editingCredential
-                          ? 'Replace…'
-                          : 'Select…'}
-                    </Button>
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    OpenSSH, PEM and PKCS#8 (including encrypted) private keys up to 1 MB.
-                    {requiresSshCertificate
-                      ? 'Attach an OpenSSH user certificate (*-cert.pub).'
-                      : 'Optionally attach an OpenSSH user certificate (*-cert.pub).'}
-                  </p>
-                  {privateKeySelectionRetryRequired ? (
-                    <p className="text-[11px] leading-relaxed text-destructive">
-                      Select the private key again before retrying.
-                    </p>
-                  ) : null}
-                </div>
-                <div className="grid gap-2" role="group" aria-label="SSH certificate">
-                  <Label>{requiresSshCertificate ? 'Certificate' : 'Certificate (optional)'}</Label>
-                  <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2">
-                    <span className="min-w-0 truncate text-xs">
-                      {credentialForm.certificateFileName || 'No certificate attached'}
-                    </span>
-                    <Button
-                      aria-label={
-                        credentialForm.certificateFileName
-                          ? 'Replace SSH certificate'
-                          : 'Select SSH certificate'
-                      }
-                      disabled={busy || privateKeySelecting}
-                      onClick={() => void selectCertificate()}
-                      size="sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      {credentialForm.certificateFileName ? 'Replace…' : 'Select…'}
-                    </Button>
-                    {credentialForm.certificateFileName ||
-                    (!credentialForm.clearCertificate && editingCredential?.hasCertificate) ? (
-                      <Button
-                        aria-label="Remove SSH certificate"
-                        disabled={busy || privateKeySelecting}
-                        onClick={() => {
-                          discardCertificateSelection(credentialForm.certificateSelectionId);
-                          setCredentialForm((form) => ({
-                            ...form,
-                            certificateSelectionId: '',
-                            certificateFileName: '',
-                            clearCertificate: Boolean(editingCredential?.hasCertificate),
-                          }));
-                        }}
-                        size="sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        Remove
-                      </Button>
-                    ) : null}
-                  </div>
-                  {!credentialForm.clearCertificate &&
-                  !credentialForm.certificateSelectionId &&
-                  editingCredential?.certificate ? (
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                      <Badge
-                        variant={
-                          sshCertificateExpiry(editingCredential.certificate.validBefore).expired
-                            ? 'destructive'
-                            : 'outline'
-                        }
-                      >
-                        {sshCertificateExpiry(editingCredential.certificate.validBefore).label}
-                      </Badge>
-                      <span className="break-all">{editingCredential.certificate.keyId}</span>
-                      <span className="break-all">
-                        {editingCredential.certificate.principals.join(', ')}
-                      </span>
-                    </div>
-                  ) : credentialForm.certificateSelectionId ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      Certificate will be validated when saving.
-                    </p>
-                  ) : null}
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="credential-key-passphrase">
-                    {editingCredential && !credentialForm.privateKeySelectionId
-                      ? 'Replacement passphrase (leave blank to keep current)'
-                      : 'Key passphrase (optional)'}
-                  </Label>
-                  <PasswordInput
-                    autoComplete="off"
-                    disabled={credentialForm.clearPassphrase}
-                    id="credential-key-passphrase"
-                    maxLength={8192}
-                    name="credential-key-passphrase"
-                    ref={bindCredentialKeyPassphrase}
-                  />
-                  {editingCredential && !credentialForm.privateKeySelectionId ? (
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Checkbox
-                        checked={credentialForm.clearPassphrase}
-                        onCheckedChange={(checked) => {
-                          if (checked === true) {
-                            clearSecretInput(credentialKeyPassphraseInput.current);
-                            setPrivateKeyPassphraseRetryRequired(false);
-                          }
-                          setCredentialForm((form) => ({
-                            ...form,
-                            clearPassphrase: checked === true,
-                          }));
-                        }}
-                      />
-                      Forget the saved passphrase and ask when connecting
-                    </label>
-                  ) : null}
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    If an encrypted key is saved without a passphrase, Wormhole asks for it when
-                    connecting.
-                  </p>
-                  {privateKeyPassphraseRetryRequired ? (
-                    <p className="text-[11px] leading-relaxed text-destructive">
-                      Enter the key passphrase again before retrying.
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            ) : credentialForm.provider === 'Local' ? (
-              <div className="grid gap-2">
-                <Label htmlFor="credential-password">
-                  {editingCredential?.provider === 'Local'
-                    ? 'Replacement password (leave blank to keep current)'
-                    : 'Password'}
-                </Label>
-                <PasswordInput
-                  autoComplete="new-password"
-                  id="credential-password"
-                  maxLength={4096}
-                  ref={bindCredentialPassword}
-                  required={!editingCredential || editingCredential.provider !== 'Local'}
+                <PrivateKeyFileField
+                  credentialForm={credentialForm}
+                  busy={busy}
+                  privateKeySelecting={privateKeySelecting}
+                  selectPrivateKey={selectPrivateKey}
+                  editingCredential={editingCredential}
+                  requiresSshCertificate={requiresSshCertificate}
+                  privateKeySelectionRetryRequired={privateKeySelectionRetryRequired}
+                />
+                <SshCertificateFileField
+                  requiresSshCertificate={requiresSshCertificate}
+                  credentialForm={credentialForm}
+                  busy={busy}
+                  privateKeySelecting={privateKeySelecting}
+                  selectCertificate={selectCertificate}
+                  editingCredential={editingCredential}
+                  setCredentialForm={setCredentialForm}
+                />
+                <SshKeyPassphraseField
+                  editingCredential={editingCredential}
+                  credentialForm={credentialForm}
+                  bindCredentialKeyPassphrase={bindCredentialKeyPassphrase}
+                  credentialKeyPassphraseInput={credentialKeyPassphraseInput}
+                  setPrivateKeyPassphraseRetryRequired={setPrivateKeyPassphraseRetryRequired}
+                  setCredentialForm={setCredentialForm}
+                  privateKeyPassphraseRetryRequired={privateKeyPassphraseRetryRequired}
                 />
               </div>
+            ) : credentialForm.provider === 'Local' ? (
+              <LocalCredentialPassword
+                editingCredential={editingCredential}
+                bindCredentialPassword={bindCredentialPassword}
+              />
             ) : (
-              <div className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-3">
-                <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
-                  <div className="grid gap-2">
-                    <Label htmlFor="credential-bitwarden-search">Search Bitwarden</Label>
-                    <SearchField
-                      id="credential-bitwarden-search"
-                      maxLength={2048}
-                      onChange={(event) => setBitwardenQuery(event.target.value)}
-                      onClear={() => setBitwardenQuery('')}
-                      placeholder="Item name, URI, or username"
-                      value={bitwardenQuery}
-                    />
-                  </div>
-                  <Button
-                    disabled={bitwardenSearching}
-                    onClick={() => void searchBitwarden()}
-                    type="button"
-                    variant="outline"
-                  >
-                    {bitwardenSearching ? 'Searching…' : 'Search'}
-                  </Button>
-                </div>
-                {bitwardenItems.length > 0 ? (
-                  <div className="grid gap-2">
-                    <Label htmlFor="credential-bitwarden-item">Login item</Label>
-                    <Select
-                      onValueChange={(value) => {
-                        const item = bitwardenItems.find((candidate) => candidate.id === value);
-                        if (item) selectBitwardenItem(item);
-                      }}
-                      value={credentialForm.bitwardenItemId || undefined}
-                    >
-                      <SelectTrigger id="credential-bitwarden-item">
-                        <SelectValue placeholder="Select a login item" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {bitwardenItems.map((item) => (
-                          <SelectItem key={item.id} value={item.id}>
-                            {item.username ? `${item.name} — ${item.username}` : item.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                ) : null}
-                <div className="grid gap-2">
-                  <Label htmlFor="credential-bitwarden-item-id">Item ID</Label>
-                  <Input
-                    id="credential-bitwarden-item-id"
-                    maxLength={512}
-                    onChange={(event) =>
-                      setCredentialForm((form) => ({
-                        ...form,
-                        bitwardenItemId: event.target.value,
-                      }))
-                    }
-                    placeholder="Bitwarden item id"
-                    required
-                    value={credentialForm.bitwardenItemId}
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="credential-bitwarden-item-name">Item name</Label>
-                  <Input
-                    id="credential-bitwarden-item-name"
-                    maxLength={1024}
-                    onChange={(event) =>
-                      setCredentialForm((form) => ({
-                        ...form,
-                        bitwardenItemName: event.target.value,
-                      }))
-                    }
-                    placeholder="Display name"
-                    value={credentialForm.bitwardenItemName}
-                  />
-                </div>
-                {bitwardenSearchStatus ? (
-                  <p className="text-[11px] text-muted-foreground">{bitwardenSearchStatus}</p>
-                ) : null}
-              </div>
+              <BitwardenItemFields
+                setBitwardenQuery={setBitwardenQuery}
+                bitwardenQuery={bitwardenQuery}
+                bitwardenSearching={bitwardenSearching}
+                searchBitwarden={searchBitwarden}
+                bitwardenItems={bitwardenItems}
+                selectBitwardenItem={selectBitwardenItem}
+                credentialForm={credentialForm}
+                setCredentialForm={setCredentialForm}
+                bitwardenSearchStatus={bitwardenSearchStatus}
+              />
             )}
             {operationError ? (
               <p className="text-[11px] text-destructive" role="alert">
                 {operationError}
               </p>
             ) : null}
-            <DialogFooter>
-              <Button disabled={busy} onClick={closeCredentialEditor} type="button" variant="ghost">
-                Cancel
-              </Button>
-              <Button disabled={busy} type="submit">
-                {busy ? 'Saving…' : editingCredential ? 'Save changes' : 'Add credential'}
-              </Button>
-            </DialogFooter>
+            <CredentialSaveActions
+              busy={busy}
+              closeCredentialEditor={closeCredentialEditor}
+              editingCredential={editingCredential}
+            />
           </form>
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        onOpenChange={(open) => {
-          if (!busy && !open) setPendingDeletion([]);
-        }}
-        open={pendingDeletion.length > 0}
-      >
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>
-              Delete credential{deletingCredentials.length === 1 ? '' : 's'}
-            </DialogTitle>
-            <DialogDescription>
-              {deletingCredentials.length === 1
-                ? `Delete “${deletingCredentials[0].name}”? This cannot be undone.`
-                : `Delete ${deletingCredentials.length} credentials? This cannot be undone.`}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              disabled={busy}
-              onClick={() => setPendingDeletion([])}
-              type="button"
-              variant="ghost"
-            >
-              Cancel
-            </Button>
-            <Button
-              disabled={busy || deletingCredentials.length === 0}
-              onClick={deletePendingCredentials}
-              variant="destructive"
-            >
-              {busy ? 'Deleting…' : 'Delete'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DeleteCredentialDialog
+        busy={busy}
+        setPendingDeletion={setPendingDeletion}
+        pendingDeletion={pendingDeletion}
+        deletingCredentials={deletingCredentials}
+        deletePendingCredentials={deletePendingCredentials}
+      />
     </>
+  );
+}
+
+function CredentialSelectionActions({
+  validSelectedCredentials,
+  setSelectedCredentials,
+  deletableSelectedCredentials,
+  setPendingDeletion,
+}: {
+  validSelectedCredentials: Set<string>;
+  setSelectedCredentials: Dispatch<SetStateAction<Set<string>>>;
+  deletableSelectedCredentials: string[];
+  setPendingDeletion: Dispatch<SetStateAction<string[]>>;
+}) {
+  return validSelectedCredentials.size > 0 ? (
+    <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2">
+      <div className="flex items-center gap-2 text-xs text-foreground/80 dark:text-foreground">
+        <Check className="size-3.5" />
+        <span>{validSelectedCredentials.size} credential(s) selected</span>
+      </div>
+      <div className="flex gap-2">
+        <Button
+          className="!text-xs"
+          onClick={() => setSelectedCredentials(new Set())}
+          size="default"
+          variant="ghost"
+        >
+          Clear
+        </Button>
+        <Button
+          className="!text-xs"
+          disabled={deletableSelectedCredentials.length === 0}
+          onClick={() => setPendingDeletion(deletableSelectedCredentials)}
+          size="default"
+          variant="destructive"
+        >
+          <X data-icon="inline-start" />
+          Delete selected
+        </Button>
+      </div>
+    </div>
+  ) : null;
+}
+
+function CredentialSaveActions({
+  busy,
+  closeCredentialEditor,
+  editingCredential,
+}: {
+  busy: boolean;
+  closeCredentialEditor: () => void;
+  editingCredential: CredentialRecord | null;
+}) {
+  return (
+    <DialogFooter>
+      <Button disabled={busy} onClick={closeCredentialEditor} type="button" variant="ghost">
+        Cancel
+      </Button>
+      <Button disabled={busy} type="submit">
+        {busy ? 'Saving…' : editingCredential ? 'Save changes' : 'Add credential'}
+      </Button>
+    </DialogFooter>
+  );
+}
+
+function LocalCredentialPassword({
+  editingCredential,
+  bindCredentialPassword,
+}: {
+  editingCredential: CredentialRecord | null;
+  bindCredentialPassword: (input: HTMLInputElement | null) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor="credential-password">
+        {editingCredential?.provider === 'Local'
+          ? 'Replacement password (leave blank to keep current)'
+          : 'Password'}
+      </Label>
+      <PasswordInput
+        autoComplete="new-password"
+        id="credential-password"
+        maxLength={4096}
+        ref={bindCredentialPassword}
+        required={!editingCredential || editingCredential.provider !== 'Local'}
+      />
+    </div>
+  );
+}
+
+function CredentialResults({
+  filteredCredentials,
+  credentialListProjection,
+  validSelectedCredentials,
+  toggleCredential,
+  openEditCredential,
+  setPendingDeletion,
+}: {
+  filteredCredentials: readonly CredentialRecord[];
+  credentialListProjection: ReturnType<typeof buildCredentialListProjection<CredentialRecord>>;
+  validSelectedCredentials: Set<string>;
+  toggleCredential: (id: string, checked: boolean) => void;
+  openEditCredential: (credential: CredentialRecord) => void;
+  setPendingDeletion: Dispatch<SetStateAction<string[]>>;
+}) {
+  return (
+    <div className="min-h-0 flex-1">
+      {filteredCredentials.length === 0 ? (
+        <div className="flex h-full items-center justify-center px-6 text-center">
+          <div className="max-w-[420px] space-y-3">
+            <KeyRound className="mx-auto size-12 text-muted-foreground/50 dark:text-foreground" />
+            <h3 className="text-sm font-semibold">
+              {credentialListProjection.emptyState === 'empty'
+                ? 'No credentials yet'
+                : 'No credentials match your filters'}
+            </h3>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {credentialListProjection.emptyState === 'empty'
+                ? 'Add a password or SSH key credential to reuse across your connections.'
+                : 'Try a different search or credential source.'}
+            </p>
+          </div>
+        </div>
+      ) : (
+        <VirtualCardGrid
+          ariaLabel="Credentials"
+          bottomPadding={20}
+          className="mt-4 h-full"
+          endPadding={8}
+          gap={16}
+          getKey={(credential) => credential.id}
+          items={filteredCredentials}
+          minimumColumnWidth={280}
+          renderItem={(credential) => (
+            <Card className="h-full transition-colors hover:bg-muted/50">
+              <CardHeader>
+                <CardTitle className="min-w-0 truncate text-sm">{credential.name}</CardTitle>
+                <CardAction>
+                  <Badge className="shrink-0" variant="secondary">
+                    {credential.isVirtualBitwarden ? 'ANY' : protocolLabel(credential.protocol)}
+                  </Badge>
+                </CardAction>
+                <CardDescription className="flex min-w-0 items-center gap-1.5 text-xs">
+                  <KeyRound className="size-3 shrink-0" />
+                  <span className="truncate">{credential.username}</span>
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex-1 space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  {credential.domain ? (
+                    <Badge variant="outline">Domain · {credential.domain}</Badge>
+                  ) : null}
+                  {credential.kind === 'sshKey' ? (
+                    <Badge variant="outline">
+                      {credential.hasCertificate ? 'SSH key + certificate' : 'SSH key'}
+                    </Badge>
+                  ) : null}
+                  <CredentialProviderIcon kind={credential.kind} provider={credential.provider} />
+                </div>
+              </CardContent>
+              <CardFooter className="justify-between gap-2">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Checkbox
+                      aria-label={`Select ${credential.name}`}
+                      checked={validSelectedCredentials.has(credential.id)}
+                      onCheckedChange={(checked) =>
+                        toggleCredential(credential.id, checked === true)
+                      }
+                    />
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">Select credential</TooltipContent>
+                </Tooltip>
+                <div className="flex items-center gap-1">
+                  <IconButton
+                    disabled={!credential.canEdit}
+                    label={`Edit ${credential.name}`}
+                    onClick={() => openEditCredential(credential)}
+                  >
+                    <Pencil />
+                  </IconButton>
+                  <IconButton
+                    disabled={!credential.canDelete}
+                    label={`Delete ${credential.name}`}
+                    onClick={() => setPendingDeletion([credential.id])}
+                  >
+                    <Trash2 />
+                  </IconButton>
+                </div>
+              </CardFooter>
+            </Card>
+          )}
+          resetKey={credentialListProjection.resetKey}
+          rowHeight={176}
+        />
+      )}
+    </div>
+  );
+}
+
+function CredentialIdentityFields({
+  setCredentialForm,
+  credentialForm,
+  credentialKeyPassphraseInput,
+  editingCredential,
+  initialEditor,
+  setPrivateKeyPassphraseRetryRequired,
+}: {
+  setCredentialForm: Dispatch<SetStateAction<CredentialDraft>>;
+  credentialForm: CredentialDraft;
+  credentialKeyPassphraseInput: RefObject<HTMLInputElement | null>;
+  editingCredential: CredentialRecord | null;
+  initialEditor: SshKeyEditorRequest | undefined;
+  setPrivateKeyPassphraseRetryRequired: Dispatch<SetStateAction<boolean>>;
+}) {
+  return (
+    <>
+      <div className="grid gap-2">
+        <Label htmlFor="credential-name">Name</Label>
+        <Input
+          autoFocus
+          id="credential-name"
+          maxLength={256}
+          onChange={(event) =>
+            setCredentialForm((form) => ({
+              ...form,
+              name: event.target.value,
+            }))
+          }
+          placeholder="Production SSH"
+          required
+          value={credentialForm.name}
+        />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="credential-protocol">Protocol</Label>
+        <Select
+          disabled={credentialForm.kind === 'sshKey'}
+          onValueChange={(value) => {
+            if (value !== 'ssh') {
+              clearSecretInput(credentialKeyPassphraseInput.current);
+              discardPrivateKeySelection(credentialForm.privateKeySelectionId);
+              discardCertificateSelection(credentialForm.certificateSelectionId);
+            }
+            setCredentialForm((form) => ({
+              ...form,
+              protocol: value as CredentialDraft['protocol'],
+              kind: value === 'ssh' ? form.kind : 'password',
+              clearPassphrase: value === 'ssh' ? form.clearPassphrase : false,
+              privateKeySelectionId: value === 'ssh' ? form.privateKeySelectionId : '',
+              privateKeyFileName: value === 'ssh' ? form.privateKeyFileName : '',
+              certificateSelectionId: value === 'ssh' ? form.certificateSelectionId : '',
+              certificateFileName: value === 'ssh' ? form.certificateFileName : '',
+              clearCertificate: value === 'ssh' && form.clearCertificate,
+            }));
+          }}
+          value={credentialForm.protocol}
+        >
+          <SelectTrigger id="credential-protocol">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ssh">SSH</SelectItem>
+            <SelectItem value="rdp">RDP</SelectItem>
+            <SelectItem value="smb">SMB</SelectItem>
+            <SelectItem value="vnc">VNC</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {credentialForm.protocol === 'ssh' ? (
+        <CredentialAuthenticationField
+          editingCredential={editingCredential}
+          initialEditor={initialEditor}
+          credentialKeyPassphraseInput={credentialKeyPassphraseInput}
+          setPrivateKeyPassphraseRetryRequired={setPrivateKeyPassphraseRetryRequired}
+          credentialForm={credentialForm}
+          setCredentialForm={setCredentialForm}
+        />
+      ) : null}
+      {credentialForm.kind === 'password' ? (
+        editingCredential ? (
+          <div className="grid gap-2">
+            <Label htmlFor="credential-provider">Credential vault</Label>
+            <Select
+              onValueChange={(value) =>
+                setCredentialForm((form) => ({
+                  ...form,
+                  provider: value as CredentialDraft['provider'],
+                }))
+              }
+              value={credentialForm.provider}
+            >
+              <SelectTrigger id="credential-provider">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Local">Local password</SelectItem>
+                <SelectItem value="Bitwarden">Bitwarden item</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null
+      ) : (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          The private key is copied into Wormhole's encrypted local storage. The source file is not
+          used after import.
+        </p>
+      )}
+      {credentialForm.protocol !== 'vnc' ? (
+        <div className="grid gap-2">
+          <Label htmlFor="credential-username">Username</Label>
+          <Input
+            autoComplete="username"
+            id="credential-username"
+            maxLength={512}
+            onChange={(event) =>
+              setCredentialForm((form) => ({
+                ...form,
+                username: event.target.value,
+              }))
+            }
+            placeholder="user"
+            required
+            value={credentialForm.username}
+          />
+        </div>
+      ) : null}
+      {credentialForm.protocol === 'rdp' || credentialForm.protocol === 'smb' ? (
+        <div className="grid gap-2">
+          <Label htmlFor="credential-domain">Domain</Label>
+          <Input
+            id="credential-domain"
+            maxLength={512}
+            onChange={(event) =>
+              setCredentialForm((form) => ({
+                ...form,
+                domain: event.target.value,
+              }))
+            }
+            placeholder="CORP"
+            required={credentialForm.protocol === 'rdp'}
+            value={credentialForm.domain}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function CredentialEditorHeader({
+  editingCredential,
+  credentialForm,
+  requiresSshCertificate,
+}: {
+  editingCredential: CredentialRecord | null;
+  credentialForm: CredentialDraft;
+  requiresSshCertificate: boolean;
+}) {
+  return (
+    <DialogHeader>
+      <DialogTitle>{editingCredential ? 'Edit credential' : 'Add credential'}</DialogTitle>
+      <DialogDescription>
+        {credentialForm.kind === 'sshKey'
+          ? editingCredential
+            ? 'Update this SSH key profile or select a replacement private key. Key material never enters the renderer.'
+            : requiresSshCertificate
+              ? 'Import an SSH private key and its OpenSSH user certificate into protected local storage.'
+              : 'Import an SSH private key into protected local storage.'
+          : credentialForm.provider === 'Bitwarden'
+            ? 'Link this profile to a Bitwarden login. Wormhole stores only the item reference.'
+            : editingCredential
+              ? 'Leave the password blank to keep the current one. Saved passwords are never returned to the renderer.'
+              : 'Store a reusable local password for SSH, RDP, or VNC.'}
+      </DialogDescription>
+    </DialogHeader>
+  );
+}
+
+function DeleteCredentialDialog({
+  busy,
+  setPendingDeletion,
+  pendingDeletion,
+  deletingCredentials,
+  deletePendingCredentials,
+}: {
+  busy: boolean;
+  setPendingDeletion: Dispatch<SetStateAction<string[]>>;
+  pendingDeletion: string[];
+  deletingCredentials: CredentialRecord[];
+  deletePendingCredentials: () => Promise<void>;
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!busy && !open) setPendingDeletion([]);
+      }}
+      open={pendingDeletion.length > 0}
+    >
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Delete credential{deletingCredentials.length === 1 ? '' : 's'}</DialogTitle>
+          <DialogDescription>
+            {deletingCredentials.length === 1
+              ? `Delete “${deletingCredentials[0].name}”? This cannot be undone.`
+              : `Delete ${deletingCredentials.length} credentials? This cannot be undone.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            disabled={busy}
+            onClick={() => setPendingDeletion([])}
+            type="button"
+            variant="ghost"
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={busy || deletingCredentials.length === 0}
+            onClick={deletePendingCredentials}
+            variant="destructive"
+          >
+            {busy ? 'Deleting…' : 'Delete'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PrivateKeyFileField({
+  credentialForm,
+  busy,
+  privateKeySelecting,
+  selectPrivateKey,
+  editingCredential,
+  requiresSshCertificate,
+  privateKeySelectionRetryRequired,
+}: {
+  credentialForm: CredentialDraft;
+  busy: boolean;
+  privateKeySelecting: boolean;
+  selectPrivateKey: () => Promise<void>;
+  editingCredential: CredentialRecord | null;
+  requiresSshCertificate: boolean;
+  privateKeySelectionRetryRequired: boolean;
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label>Private key file</Label>
+      <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-input bg-background px-3 py-2">
+        <span className="min-w-0 truncate text-xs text-foreground/80 dark:text-foreground">
+          {credentialForm.privateKeyFileName || 'No private key selected'}
+        </span>
+        <Button
+          disabled={busy || privateKeySelecting}
+          onClick={() => void selectPrivateKey()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <Upload data-icon="inline-start" />
+          {privateKeySelecting ? 'Selecting…' : editingCredential ? 'Replace…' : 'Select…'}
+        </Button>
+      </div>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        OpenSSH, PEM and PKCS#8 (including encrypted) private keys up to 1 MB.
+        {requiresSshCertificate
+          ? 'Attach an OpenSSH user certificate (*-cert.pub).'
+          : 'Optionally attach an OpenSSH user certificate (*-cert.pub).'}
+      </p>
+      {privateKeySelectionRetryRequired ? (
+        <p className="text-[11px] leading-relaxed text-destructive">
+          Select the private key again before retrying.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function SshKeyPassphraseField({
+  editingCredential,
+  credentialForm,
+  bindCredentialKeyPassphrase,
+  credentialKeyPassphraseInput,
+  setPrivateKeyPassphraseRetryRequired,
+  setCredentialForm,
+  privateKeyPassphraseRetryRequired,
+}: {
+  editingCredential: CredentialRecord | null;
+  credentialForm: CredentialDraft;
+  bindCredentialKeyPassphrase: (input: HTMLInputElement | null) => void;
+  credentialKeyPassphraseInput: RefObject<HTMLInputElement | null>;
+  setPrivateKeyPassphraseRetryRequired: Dispatch<SetStateAction<boolean>>;
+  setCredentialForm: Dispatch<SetStateAction<CredentialDraft>>;
+  privateKeyPassphraseRetryRequired: boolean;
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor="credential-key-passphrase">
+        {editingCredential && !credentialForm.privateKeySelectionId
+          ? 'Replacement passphrase (leave blank to keep current)'
+          : 'Key passphrase (optional)'}
+      </Label>
+      <PasswordInput
+        autoComplete="off"
+        disabled={credentialForm.clearPassphrase}
+        id="credential-key-passphrase"
+        maxLength={8192}
+        name="credential-key-passphrase"
+        ref={bindCredentialKeyPassphrase}
+      />
+      {editingCredential && !credentialForm.privateKeySelectionId ? (
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Checkbox
+            checked={credentialForm.clearPassphrase}
+            onCheckedChange={(checked) => {
+              if (checked === true) {
+                clearSecretInput(credentialKeyPassphraseInput.current);
+                setPrivateKeyPassphraseRetryRequired(false);
+              }
+              setCredentialForm((form) => ({
+                ...form,
+                clearPassphrase: checked === true,
+              }));
+            }}
+          />
+          Forget the saved passphrase and ask when connecting
+        </label>
+      ) : null}
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        If an encrypted key is saved without a passphrase, Wormhole asks for it when connecting.
+      </p>
+      {privateKeyPassphraseRetryRequired ? (
+        <p className="text-[11px] leading-relaxed text-destructive">
+          Enter the key passphrase again before retrying.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function CredentialAuthenticationField({
+  editingCredential,
+  initialEditor,
+  credentialKeyPassphraseInput,
+  setPrivateKeyPassphraseRetryRequired,
+  credentialForm,
+  setCredentialForm,
+}: {
+  editingCredential: CredentialRecord | null;
+  initialEditor: SshKeyEditorRequest | undefined;
+  credentialKeyPassphraseInput: RefObject<HTMLInputElement | null>;
+  setPrivateKeyPassphraseRetryRequired: Dispatch<SetStateAction<boolean>>;
+  credentialForm: CredentialDraft;
+  setCredentialForm: Dispatch<SetStateAction<CredentialDraft>>;
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor="credential-kind">Authentication</Label>
+      <Select
+        disabled={Boolean(editingCredential) || Boolean(initialEditor?.authentication)}
+        onValueChange={(value) => {
+          const kind = value as CredentialDraft['kind'];
+          if (kind === 'password') {
+            clearSecretInput(credentialKeyPassphraseInput.current);
+            setPrivateKeyPassphraseRetryRequired(false);
+            discardPrivateKeySelection(credentialForm.privateKeySelectionId);
+            discardCertificateSelection(credentialForm.certificateSelectionId);
+          }
+          setCredentialForm((form) => ({
+            ...form,
+            kind,
+            provider: kind === 'sshKey' ? 'Local' : form.provider,
+            clearPassphrase: kind === 'password' ? false : form.clearPassphrase,
+            privateKeySelectionId: kind === 'password' ? '' : form.privateKeySelectionId,
+            privateKeyFileName: kind === 'password' ? '' : form.privateKeyFileName,
+            certificateSelectionId: kind === 'password' ? '' : form.certificateSelectionId,
+            certificateFileName: kind === 'password' ? '' : form.certificateFileName,
+            clearCertificate: kind === 'sshKey' && form.clearCertificate,
+            bitwardenItemId: kind === 'sshKey' ? '' : form.bitwardenItemId,
+            bitwardenItemName: kind === 'sshKey' ? '' : form.bitwardenItemName,
+          }));
+        }}
+        value={credentialForm.kind}
+      >
+        <SelectTrigger id="credential-kind">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="password">Password</SelectItem>
+          <SelectItem value="sshKey">SSH private key</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function SshCertificateFileField({
+  requiresSshCertificate,
+  credentialForm,
+  busy,
+  privateKeySelecting,
+  selectCertificate,
+  editingCredential,
+  setCredentialForm,
+}: {
+  requiresSshCertificate: boolean;
+  credentialForm: CredentialDraft;
+  busy: boolean;
+  privateKeySelecting: boolean;
+  selectCertificate: () => Promise<void>;
+  editingCredential: CredentialRecord | null;
+  setCredentialForm: Dispatch<SetStateAction<CredentialDraft>>;
+}) {
+  return (
+    <div className="grid gap-2" role="group" aria-label="SSH certificate">
+      <Label>{requiresSshCertificate ? 'Certificate' : 'Certificate (optional)'}</Label>
+      <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2">
+        <span className="min-w-0 truncate text-xs">
+          {credentialForm.certificateFileName || 'No certificate attached'}
+        </span>
+        <Button
+          aria-label={
+            credentialForm.certificateFileName
+              ? 'Replace SSH certificate'
+              : 'Select SSH certificate'
+          }
+          disabled={busy || privateKeySelecting}
+          onClick={() => void selectCertificate()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {credentialForm.certificateFileName ? 'Replace…' : 'Select…'}
+        </Button>
+        {credentialForm.certificateFileName ||
+        (!credentialForm.clearCertificate && editingCredential?.hasCertificate) ? (
+          <Button
+            aria-label="Remove SSH certificate"
+            disabled={busy || privateKeySelecting}
+            onClick={() => {
+              discardCertificateSelection(credentialForm.certificateSelectionId);
+              setCredentialForm((form) => ({
+                ...form,
+                certificateSelectionId: '',
+                certificateFileName: '',
+                clearCertificate: Boolean(editingCredential?.hasCertificate),
+              }));
+            }}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            Remove
+          </Button>
+        ) : null}
+      </div>
+      {!credentialForm.clearCertificate &&
+      !credentialForm.certificateSelectionId &&
+      editingCredential?.certificate ? (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+          <Badge
+            variant={
+              sshCertificateExpiry(editingCredential.certificate.validBefore).expired
+                ? 'destructive'
+                : 'outline'
+            }
+          >
+            {sshCertificateExpiry(editingCredential.certificate.validBefore).label}
+          </Badge>
+          <span className="break-all">{editingCredential.certificate.keyId}</span>
+          <span className="break-all">{editingCredential.certificate.principals.join(', ')}</span>
+        </div>
+      ) : credentialForm.certificateSelectionId ? (
+        <p className="text-[11px] text-muted-foreground">
+          Certificate will be validated when saving.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function BitwardenItemFields({
+  setBitwardenQuery,
+  bitwardenQuery,
+  bitwardenSearching,
+  searchBitwarden,
+  bitwardenItems,
+  selectBitwardenItem,
+  credentialForm,
+  setCredentialForm,
+  bitwardenSearchStatus,
+}: {
+  setBitwardenQuery: Dispatch<SetStateAction<string>>;
+  bitwardenQuery: string;
+  bitwardenSearching: boolean;
+  searchBitwarden: () => Promise<void>;
+  bitwardenItems: WormholeBitwardenLoginItem[];
+  selectBitwardenItem: (item: WormholeBitwardenLoginItem) => void;
+  credentialForm: CredentialDraft;
+  setCredentialForm: Dispatch<SetStateAction<CredentialDraft>>;
+  bitwardenSearchStatus: string;
+}) {
+  return (
+    <div className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-3">
+      <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+        <div className="grid gap-2">
+          <Label htmlFor="credential-bitwarden-search">Search Bitwarden</Label>
+          <SearchField
+            id="credential-bitwarden-search"
+            maxLength={2048}
+            onChange={(event) => setBitwardenQuery(event.target.value)}
+            onClear={() => setBitwardenQuery('')}
+            placeholder="Item name, URI, or username"
+            value={bitwardenQuery}
+          />
+        </div>
+        <Button
+          disabled={bitwardenSearching}
+          onClick={() => void searchBitwarden()}
+          type="button"
+          variant="outline"
+        >
+          {bitwardenSearching ? 'Searching…' : 'Search'}
+        </Button>
+      </div>
+      {bitwardenItems.length > 0 ? (
+        <div className="grid gap-2">
+          <Label htmlFor="credential-bitwarden-item">Login item</Label>
+          <Select
+            onValueChange={(value) => {
+              const item = bitwardenItems.find((candidate) => candidate.id === value);
+              if (item) selectBitwardenItem(item);
+            }}
+            value={credentialForm.bitwardenItemId || undefined}
+          >
+            <SelectTrigger id="credential-bitwarden-item">
+              <SelectValue placeholder="Select a login item" />
+            </SelectTrigger>
+            <SelectContent>
+              {bitwardenItems.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.username ? `${item.name} — ${item.username}` : item.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
+      <div className="grid gap-2">
+        <Label htmlFor="credential-bitwarden-item-id">Item ID</Label>
+        <Input
+          id="credential-bitwarden-item-id"
+          maxLength={512}
+          onChange={(event) =>
+            setCredentialForm((form) => ({
+              ...form,
+              bitwardenItemId: event.target.value,
+            }))
+          }
+          placeholder="Bitwarden item id"
+          required
+          value={credentialForm.bitwardenItemId}
+        />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="credential-bitwarden-item-name">Item name</Label>
+        <Input
+          id="credential-bitwarden-item-name"
+          maxLength={1024}
+          onChange={(event) =>
+            setCredentialForm((form) => ({
+              ...form,
+              bitwardenItemName: event.target.value,
+            }))
+          }
+          placeholder="Display name"
+          value={credentialForm.bitwardenItemName}
+        />
+      </div>
+      {bitwardenSearchStatus ? (
+        <p className="text-[11px] text-muted-foreground">{bitwardenSearchStatus}</p>
+      ) : null}
+    </div>
   );
 }
 
@@ -13729,273 +14869,23 @@ function TunnelEditorDialog({
               To save this tunnel, fill in: {missing.join(', ')}.
             </p>
           ) : null}
-          <div className="grid gap-5 py-1">
-            {value.kind === 8 ? (
-              <SshTunnelFields
-                tree={tree}
-                credentials={credentials}
-                tunnels={tunnels}
-                tunnelId={value.id}
-                settings={value.settings}
-                onChange={setSetting}
-                pin={
-                  value.settings.Mode === 'connection'
-                    ? (value.jumpHostKeySha256 ?? '')
-                    : String(value.settings.HostKeySha256 ?? '')
-                }
-                onForgetPin={() => {
-                  if (value.settings.Mode === 'connection')
-                    setValue((current) => ({
-                      ...current,
-                      forgetJumpHostKeySha256: current.jumpHostKeySha256,
-                      jumpHostKeySha256: undefined,
-                    }));
-                  else
-                    setValue((current) => ({
-                      ...current,
-                      forgetJumpHostKeySha256: String(current.settings.HostKeySha256),
-                      settings: { ...current.settings, HostKeySha256: '' },
-                    }));
-                }}
-              />
-            ) : null}
-            {value.kind === 0 ? (
-              <>
-                <TunnelSection title="Interface">{rows('Interface')}</TunnelSection>
-                <TunnelSection title="Peer">{rows('Peer')}</TunnelSection>
-              </>
-            ) : null}
-            {value.kind === 1 ? (
-              <>
-                <div className="grid gap-3">
-                  {rows('Profile', {
-                    labelAction: () => (
-                      <Button
-                        disabled={busy}
-                        onClick={() => void importOvpnProfile()}
-                        size="sm"
-                        type="button"
-                        variant="outline"
-                      >
-                        <Upload data-icon="inline-start" />
-                        Import from file…
-                      </Button>
-                    ),
-                  })}
-                </div>
-                <TunnelSection title="Authentication (optional)">
-                  {rows('Authentication')}
-                </TunnelSection>
-              </>
-            ) : null}
-            {value.kind === 2 ? (
-              <>
-                <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <div className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
-                  {rows('Single sign-on')}
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {useFortinetSso
-                      ? String(value.settings.Realm ?? '').trim()
-                        ? 'SAML opens in a fresh browser session. This profile uses realm sign-in.'
-                        : 'SAML opens in a fresh browser session and uses the FortiGate callback.'
-                      : 'Off: sign in with a username and password.'}
-                  </p>
-                </div>
-                {!useFortinetSso ? (
-                  <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
-                ) : null}
-                <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
-                  {rows('Advanced', {
-                    hidden: (field) => useFortinetSso && field.key === 'TotpSecret',
-                  })}
-                </TunnelAdvanced>
-              </>
-            ) : null}
-            {value.kind === 3 ? (
-              <>
-                <TunnelSection
-                  contentClassName="grid-cols-[minmax(0,1fr)_7rem] sm:grid-cols-[minmax(0,1fr)_8rem]"
-                  title="Gateway"
-                >
-                  {rows('Gateway')}
-                </TunnelSection>
-                <TunnelSection title="Authentication">
-                  {rows('Authentication', {
-                    hidden: (field) =>
-                      useWatchguardSso && (field.key === 'Username' || field.key === 'Password'),
-                  })}
-                </TunnelSection>
-                <TunnelAdvanced
-                  label="Manual profile fallback & advanced"
-                  onOpenChange={setAdvancedOpen}
-                  open={advancedOpen}
-                >
-                  {rows('Advanced')}
-                </TunnelAdvanced>
-              </>
-            ) : null}
-            {value.kind === 4 ? (
-              <>
-                <TunnelSection>{rows('Connection mode')}</TunnelSection>
-                <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <TunnelSection title="Authentication">{rows('Authentication')}</TunnelSection>
-                {value.settings.Mode === 1 ? (
-                  <div className="grid gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Label htmlFor="tunnel-ProfileOvpn">Profile</Label>
-                      <Button
-                        disabled={busy}
-                        onClick={() => void importOvpnProfile()}
-                        size="sm"
-                        type="button"
-                        variant="outline"
-                      >
-                        <Upload data-icon="inline-start" />
-                        Import from file…
-                      </Button>
-                    </div>
-                    {rows('Profile')}
-                  </div>
-                ) : null}
-                <TunnelAdvanced
-                  label="Certificates & advanced"
-                  onOpenChange={setAdvancedOpen}
-                  open={advancedOpen}
-                >
-                  {rows('Advanced')}
-                </TunnelAdvanced>
-              </>
-            ) : null}
-            {value.kind === 5 ? (
-              <>
-                <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <TunnelSection title="Microsoft Entra ID">
-                  {rows('Microsoft Entra ID')}
-                </TunnelSection>
-                <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
-                  {rows('Advanced')}
-                </TunnelAdvanced>
-              </>
-            ) : null}
-            {value.kind === 6 ? (
-              <>
-                <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
-                <TunnelAdvanced
-                  label="Two-factor & advanced"
-                  onOpenChange={setAdvancedOpen}
-                  open={advancedOpen}
-                >
-                  <p className="text-[11px] leading-relaxed text-muted-foreground md:col-span-2">
-                    If the gateway prompts for a second factor, provide a TOTP secret (a code is
-                    generated automatically) or a static secondary password. SAML single sign-on and
-                    client-certificate authentication are not supported.
-                  </p>
-                  {rows('Two-factor & advanced')}
-                </TunnelAdvanced>
-              </>
-            ) : null}
-            {value.kind === 9 ? (
-              <>
-                <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
-                <TunnelSection title="Authentication">
-                  {rows('Authentication', {
-                    hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
-                  })}
-                  <FortinetIPsecCredentialFields
-                    disabled={busy}
-                    draft={credentialDraft}
-                    onEnter={(field) => void enterFortinetIPsecCredential(field)}
-                    settings={value.settings}
-                  />
-                  {value.settings.AuthMethod === 1 ? (
-                    <>
-                      <p className="text-[11px] text-muted-foreground md:col-span-2">
-                        Certificate material is entered in a secure window when you save.
-                      </p>
-                      {[
-                        ['ClientCert', 'Replace stored client certificate'],
-                        ['ClientKey', 'Replace stored private key'],
-                        ['CaCert', 'Configure CA certificate'],
-                      ].map(([secret, label]) =>
-                        value.settings[`Has${secret}`] === true || secret === 'CaCert' ? (
-                          <Label key={secret} className="flex items-center gap-2 md:col-span-2">
-                            <Checkbox
-                              checked={value.settings[`Replace${secret}`] === true}
-                              onCheckedChange={(checked) =>
-                                setSetting(`Replace${secret}`, checked === true)
-                              }
-                            />
-                            {label} when saving
-                          </Label>
-                        ) : null,
-                      )}
-                    </>
-                  ) : null}
-                </TunnelSection>
-                <TunnelSection title="VPN settings" contentClassName="items-start md:grid-cols-2">
-                  {rows('VPN settings', {
-                    hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
-                  })}
-                  <div className="grid gap-1.5 md:col-span-2">
-                    <Label htmlFor="ipsec-ssl-fallback">Fallback SSL VPN</Label>
-                    <Select
-                      value={String(value.settings.FallbackTunnelId || 'none')}
-                      onValueChange={(id) =>
-                        setSetting('FallbackTunnelId', id === 'none' ? '' : id)
-                      }
-                    >
-                      <SelectTrigger id="ipsec-ssl-fallback" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">None</SelectItem>
-                        {tunnels
-                          .filter((tunnel) => tunnel.kind === 'Fortinet')
-                          .map((tunnel) => (
-                            <SelectItem key={tunnel.id} value={tunnel.id}>
-                              {tunnel.name}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[11px] text-muted-foreground">
-                      If IPsec cannot connect, use this Fortinet SSL profile and its authentication
-                      settings.
-                    </p>
-                  </div>
-                </TunnelSection>
-                <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
-                  <TunnelSection className="col-span-full" title="Phase 1">
-                    {rows('Phase 1', {
-                      hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
-                    })}
-                  </TunnelSection>
-                  <TunnelSection className="col-span-full" title="Phase 2">
-                    {rows('Phase 2', {
-                      hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
-                    })}
-                  </TunnelSection>
-                </TunnelAdvanced>
-              </>
-            ) : null}
-            {value.kind === 7 ? (
-              <>
-                <TunnelSection contentClassName="items-start md:grid-cols-2" title="Gateway">
-                  {rows('Gateway')}
-                </TunnelSection>
-                <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
-                <TunnelAdvanced
-                  contentClassName="items-start"
-                  label="Certificates & advanced"
-                  onOpenChange={setAdvancedOpen}
-                  open={advancedOpen}
-                >
-                  {rows('Certificates & advanced')}
-                </TunnelAdvanced>
-              </>
-            ) : null}
-          </div>
+          <TunnelProviderSections
+            value={value}
+            tree={tree}
+            credentials={credentials}
+            tunnels={tunnels}
+            setSetting={setSetting}
+            setValue={setValue}
+            rows={rows}
+            busy={busy}
+            importOvpnProfile={importOvpnProfile}
+            useFortinetSso={useFortinetSso}
+            setAdvancedOpen={setAdvancedOpen}
+            advancedOpen={advancedOpen}
+            useWatchguardSso={useWatchguardSso}
+            credentialDraft={credentialDraft}
+            enterFortinetIPsecCredential={enterFortinetIPsecCredential}
+          />
         </form>
         {error ? (
           <p
@@ -14005,26 +14895,453 @@ function TunnelEditorDialog({
             {error}
           </p>
         ) : null}
-        <DialogFooter>
-          <Button disabled={busy} onClick={() => onOpenChange(false)} type="button" variant="ghost">
-            Cancel
-          </Button>
-          <Button disabled={busy || !canSave} form="tunnel-editor-form" type="submit">
-            {value.id ? <Check data-icon="inline-start" /> : <Plus data-icon="inline-start" />}
-            {busy
-              ? 'Saving…'
-              : value.id
-                ? 'Save changes'
-                : canSave
-                  ? 'Add VPN tunnel'
-                  : 'Fill in required fields'}
-          </Button>
-        </DialogFooter>
+        <TunnelEditorActions
+          busy={busy}
+          onOpenChange={onOpenChange}
+          canSave={canSave}
+          value={value}
+        />
       </DialogContent>
       {confirmationDialog}
     </Dialog>
   );
 }
+
+function TunnelEditorActions({
+  busy,
+  onOpenChange,
+  canSave,
+  value,
+}: {
+  busy: boolean;
+  onOpenChange: (open: boolean) => void;
+  canSave: boolean;
+  value: TunnelEditorValue;
+}) {
+  return (
+    <DialogFooter>
+      <Button disabled={busy} onClick={() => onOpenChange(false)} type="button" variant="ghost">
+        Cancel
+      </Button>
+      <Button disabled={busy || !canSave} form="tunnel-editor-form" type="submit">
+        {value.id ? <Check data-icon="inline-start" /> : <Plus data-icon="inline-start" />}
+        {busy
+          ? 'Saving…'
+          : value.id
+            ? 'Save changes'
+            : canSave
+              ? 'Add VPN tunnel'
+              : 'Fill in required fields'}
+      </Button>
+    </DialogFooter>
+  );
+}
+
+function SshJumpTunnelSection({
+  value,
+  tree,
+  credentials,
+  tunnels,
+  setSetting,
+  setValue,
+}: {
+  value: TunnelEditorValue;
+  tree: TreeNode[];
+  credentials: CredentialRecord[];
+  tunnels: WormholeWorkspaceTunnel[];
+  setSetting: (key: string, next: unknown) => void;
+  setValue: Dispatch<SetStateAction<TunnelEditorValue>>;
+}) {
+  return value.kind === 8 ? (
+    <SshTunnelFields
+      tree={tree}
+      credentials={credentials}
+      tunnels={tunnels}
+      tunnelId={value.id}
+      settings={value.settings}
+      onChange={setSetting}
+      pin={
+        value.settings.Mode === 'connection'
+          ? (value.jumpHostKeySha256 ?? '')
+          : String(value.settings.HostKeySha256 ?? '')
+      }
+      onForgetPin={() => {
+        if (value.settings.Mode === 'connection')
+          setValue((current) => ({
+            ...current,
+            forgetJumpHostKeySha256: current.jumpHostKeySha256,
+            jumpHostKeySha256: undefined,
+          }));
+        else
+          setValue((current) => ({
+            ...current,
+            forgetJumpHostKeySha256: String(current.settings.HostKeySha256),
+            settings: { ...current.settings, HostKeySha256: '' },
+          }));
+      }}
+    />
+  ) : null;
+}
+
+function FortinetSslSections({
+  value,
+  rows,
+  useFortinetSso,
+  setAdvancedOpen,
+  advancedOpen,
+}: {
+  value: TunnelEditorValue;
+  rows: (
+    section: string,
+    options?: {
+      disabled?: (field: TunnelField) => boolean;
+      hidden?: (field: TunnelField) => boolean;
+      labelAction?: (field: TunnelField) => ReactNode;
+    },
+  ) => React.JSX.Element[];
+  useFortinetSso: boolean;
+  setAdvancedOpen: Dispatch<SetStateAction<boolean>>;
+  advancedOpen: boolean;
+}) {
+  return value.kind === 2 ? (
+    <>
+      <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
+      <div className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
+        {rows('Single sign-on')}
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {useFortinetSso
+            ? String(value.settings.Realm ?? '').trim()
+              ? 'SAML opens in a fresh browser session. This profile uses realm sign-in.'
+              : 'SAML opens in a fresh browser session and uses the FortiGate callback.'
+            : 'Off: sign in with a username and password.'}
+        </p>
+      </div>
+      {!useFortinetSso ? (
+        <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
+      ) : null}
+      <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
+        {rows('Advanced', {
+          hidden: (field) => useFortinetSso && field.key === 'TotpSecret',
+        })}
+      </TunnelAdvanced>
+    </>
+  ) : null;
+}
+
+function FortinetIpsecSections({
+  value,
+  rows,
+  busy,
+  credentialDraft,
+  enterFortinetIPsecCredential,
+  setSetting,
+  tunnels,
+  setAdvancedOpen,
+  advancedOpen,
+}: {
+  value: TunnelEditorValue;
+  rows: (
+    section: string,
+    options?: {
+      disabled?: (field: TunnelField) => boolean;
+      hidden?: (field: TunnelField) => boolean;
+      labelAction?: (field: TunnelField) => ReactNode;
+    },
+  ) => React.JSX.Element[];
+  busy: boolean;
+  credentialDraft: FortinetIPsecCredentialDraft | null;
+  enterFortinetIPsecCredential: (field: FortinetIPsecEditorField) => Promise<void>;
+  setSetting: (key: string, next: unknown) => void;
+  tunnels: WormholeWorkspaceTunnel[];
+  setAdvancedOpen: Dispatch<SetStateAction<boolean>>;
+  advancedOpen: boolean;
+}) {
+  return value.kind === 9 ? (
+    <>
+      <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
+      <TunnelSection title="Authentication">
+        {rows('Authentication', {
+          hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
+        })}
+        <FortinetIPsecCredentialFields
+          disabled={busy}
+          draft={credentialDraft}
+          onEnter={(field) => void enterFortinetIPsecCredential(field)}
+          settings={value.settings}
+        />
+        {value.settings.AuthMethod === 1 ? (
+          <>
+            <p className="text-[11px] text-muted-foreground md:col-span-2">
+              Certificate material is entered in a secure window when you save.
+            </p>
+            {[
+              ['ClientCert', 'Replace stored client certificate'],
+              ['ClientKey', 'Replace stored private key'],
+              ['CaCert', 'Configure CA certificate'],
+            ].map(([secret, label]) =>
+              value.settings[`Has${secret}`] === true || secret === 'CaCert' ? (
+                <Label key={secret} className="flex items-center gap-2 md:col-span-2">
+                  <Checkbox
+                    checked={value.settings[`Replace${secret}`] === true}
+                    onCheckedChange={(checked) => setSetting(`Replace${secret}`, checked === true)}
+                  />
+                  {label} when saving
+                </Label>
+              ) : null,
+            )}
+          </>
+        ) : null}
+      </TunnelSection>
+      <TunnelSection title="VPN settings" contentClassName="items-start md:grid-cols-2">
+        {rows('VPN settings', {
+          hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
+        })}
+        <div className="grid gap-1.5 md:col-span-2">
+          <Label htmlFor="ipsec-ssl-fallback">Fallback SSL VPN</Label>
+          <Select
+            value={String(value.settings.FallbackTunnelId || 'none')}
+            onValueChange={(id) => setSetting('FallbackTunnelId', id === 'none' ? '' : id)}
+          >
+            <SelectTrigger id="ipsec-ssl-fallback" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">None</SelectItem>
+              {tunnels
+                .filter((tunnel) => tunnel.kind === 'Fortinet')
+                .map((tunnel) => (
+                  <SelectItem key={tunnel.id} value={tunnel.id}>
+                    {tunnel.name}
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] text-muted-foreground">
+            If IPsec cannot connect, use this Fortinet SSL profile and its authentication settings.
+          </p>
+        </div>
+      </TunnelSection>
+      <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
+        <TunnelSection className="col-span-full" title="Phase 1">
+          {rows('Phase 1', {
+            hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
+          })}
+        </TunnelSection>
+        <TunnelSection className="col-span-full" title="Phase 2">
+          {rows('Phase 2', {
+            hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
+          })}
+        </TunnelSection>
+      </TunnelAdvanced>
+    </>
+  ) : null;
+}
+
+function TunnelProviderSections({
+  value,
+  tree,
+  credentials,
+  tunnels,
+  setSetting,
+  setValue,
+  rows,
+  busy,
+  importOvpnProfile,
+  useFortinetSso,
+  setAdvancedOpen,
+  advancedOpen,
+  useWatchguardSso,
+  credentialDraft,
+  enterFortinetIPsecCredential,
+}: {
+  value: TunnelEditorValue;
+  tree: TreeNode[];
+  credentials: CredentialRecord[];
+  tunnels: WormholeWorkspaceTunnel[];
+  setSetting: (key: string, next: unknown) => void;
+  setValue: Dispatch<SetStateAction<TunnelEditorValue>>;
+  rows: (
+    section: string,
+    options?: {
+      disabled?: (field: TunnelField) => boolean;
+      hidden?: (field: TunnelField) => boolean;
+      labelAction?: (field: TunnelField) => ReactNode;
+    },
+  ) => React.JSX.Element[];
+  busy: boolean;
+  importOvpnProfile: () => Promise<void>;
+  useFortinetSso: boolean;
+  setAdvancedOpen: Dispatch<SetStateAction<boolean>>;
+  advancedOpen: boolean;
+  useWatchguardSso: boolean;
+  credentialDraft: FortinetIPsecCredentialDraft | null;
+  enterFortinetIPsecCredential: (field: FortinetIPsecEditorField) => Promise<void>;
+}) {
+  return (
+    <div className="grid gap-5 py-1">
+      <SshJumpTunnelSection
+        value={value}
+        tree={tree}
+        credentials={credentials}
+        tunnels={tunnels}
+        setSetting={setSetting}
+        setValue={setValue}
+      />
+      {value.kind === 0 ? (
+        <>
+          <TunnelSection title="Interface">{rows('Interface')}</TunnelSection>
+          <TunnelSection title="Peer">{rows('Peer')}</TunnelSection>
+        </>
+      ) : null}
+      {value.kind === 1 ? (
+        <>
+          <div className="grid gap-3">
+            {rows('Profile', {
+              labelAction: () => (
+                <Button
+                  disabled={busy}
+                  onClick={() => void importOvpnProfile()}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <Upload data-icon="inline-start" />
+                  Import from file…
+                </Button>
+              ),
+            })}
+          </div>
+          <TunnelSection title="Authentication (optional)">{rows('Authentication')}</TunnelSection>
+        </>
+      ) : null}
+      <FortinetSslSections
+        value={value}
+        rows={rows}
+        useFortinetSso={useFortinetSso}
+        setAdvancedOpen={setAdvancedOpen}
+        advancedOpen={advancedOpen}
+      />
+      {value.kind === 3 ? (
+        <>
+          <TunnelSection
+            contentClassName="grid-cols-[minmax(0,1fr)_7rem] sm:grid-cols-[minmax(0,1fr)_8rem]"
+            title="Gateway"
+          >
+            {rows('Gateway')}
+          </TunnelSection>
+          <TunnelSection title="Authentication">
+            {rows('Authentication', {
+              hidden: (field) =>
+                useWatchguardSso && (field.key === 'Username' || field.key === 'Password'),
+            })}
+          </TunnelSection>
+          <TunnelAdvanced
+            label="Manual profile fallback & advanced"
+            onOpenChange={setAdvancedOpen}
+            open={advancedOpen}
+          >
+            {rows('Advanced')}
+          </TunnelAdvanced>
+        </>
+      ) : null}
+      {value.kind === 4 ? (
+        <>
+          <TunnelSection>{rows('Connection mode')}</TunnelSection>
+          <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
+          <TunnelSection title="Authentication">{rows('Authentication')}</TunnelSection>
+          {value.settings.Mode === 1 ? (
+            <div className="grid gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="tunnel-ProfileOvpn">Profile</Label>
+                <Button
+                  disabled={busy}
+                  onClick={() => void importOvpnProfile()}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <Upload data-icon="inline-start" />
+                  Import from file…
+                </Button>
+              </div>
+              {rows('Profile')}
+            </div>
+          ) : null}
+          <TunnelAdvanced
+            label="Certificates & advanced"
+            onOpenChange={setAdvancedOpen}
+            open={advancedOpen}
+          >
+            {rows('Advanced')}
+          </TunnelAdvanced>
+        </>
+      ) : null}
+      {value.kind === 5 ? (
+        <>
+          <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
+          <TunnelSection title="Microsoft Entra ID">{rows('Microsoft Entra ID')}</TunnelSection>
+          <TunnelAdvanced label="Advanced" onOpenChange={setAdvancedOpen} open={advancedOpen}>
+            {rows('Advanced')}
+          </TunnelAdvanced>
+        </>
+      ) : null}
+      {value.kind === 6 ? (
+        <>
+          <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
+          <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
+          <TunnelAdvanced
+            label="Two-factor & advanced"
+            onOpenChange={setAdvancedOpen}
+            open={advancedOpen}
+          >
+            <p className="text-[11px] leading-relaxed text-muted-foreground md:col-span-2">
+              If the gateway prompts for a second factor, provide a TOTP secret (a code is generated
+              automatically) or a static secondary password. SAML single sign-on and
+              client-certificate authentication are not supported.
+            </p>
+            {rows('Two-factor & advanced')}
+          </TunnelAdvanced>
+        </>
+      ) : null}
+      <FortinetIpsecSections
+        value={value}
+        rows={rows}
+        busy={busy}
+        credentialDraft={credentialDraft}
+        enterFortinetIPsecCredential={enterFortinetIPsecCredential}
+        setSetting={setSetting}
+        tunnels={tunnels}
+        setAdvancedOpen={setAdvancedOpen}
+        advancedOpen={advancedOpen}
+      />
+      {value.kind === 7 ? (
+        <>
+          <TunnelSection contentClassName="items-start md:grid-cols-2" title="Gateway">
+            {rows('Gateway')}
+          </TunnelSection>
+          <TunnelSection title="Credentials">{rows('Credentials')}</TunnelSection>
+          <TunnelAdvanced
+            contentClassName="items-start"
+            label="Certificates & advanced"
+            onOpenChange={setAdvancedOpen}
+            open={advancedOpen}
+          >
+            {rows('Certificates & advanced')}
+          </TunnelAdvanced>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+type TunnelTestState = {
+  tunnel: WormholeWorkspaceTunnel;
+  status: 'idle' | 'connecting' | 'cancelling' | 'connected' | 'notice' | 'cancelled' | 'failed';
+  targetProbed?: boolean;
+  error?: string;
+  progress?: string;
+  log: string[];
+};
 
 // Tunnel CRUD, test progress, and editor lifecycle form one backend-owned workflow. Their local
 // states transition independently, so combining them in a reducer would obscure those boundaries.
@@ -14057,14 +15374,7 @@ export function TunnelsPage({
   const [actionError, setActionError] = useState(
     window.wormhole ? '' : 'The VPN service is unavailable.',
   );
-  const [testState, setTestState] = useState<{
-    tunnel: WormholeWorkspaceTunnel;
-    status: 'idle' | 'connecting' | 'cancelling' | 'connected' | 'notice' | 'cancelled' | 'failed';
-    targetProbed?: boolean;
-    error?: string;
-    progress?: string;
-    log: string[];
-  } | null>(null);
+  const [testState, setTestState] = useState<TunnelTestState | null>(null);
   const [testTargetHost, setTestTargetHost] = useState('');
   const [testTargetPort, setTestTargetPort] = useState('');
   const [testInputError, setTestInputError] = useState('');
@@ -14517,150 +15827,211 @@ export function TunnelsPage({
           open
         />
       ) : null}
-      <Dialog
-        onOpenChange={(open) => {
-          if (!open) closeTunnelTest();
-        }}
-        open={testState !== null}
-      >
-        <DialogContent className="sm:max-w-lg" onCloseAutoFocus={restoreTunnelFocus}>
-          <DialogHeader>
-            <DialogTitle>Test VPN tunnel</DialogTitle>
-            <DialogDescription>{testState?.tunnel.name}</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
-            <div className="grid gap-2">
-              <Label htmlFor="tunnel-test-target-host">Target host (optional)</Label>
-              <Input
-                disabled={testState?.status === 'connecting' || testState?.status === 'cancelling'}
-                id="tunnel-test-target-host"
-                onChange={(event) => {
-                  setTestTargetHost(event.target.value);
-                  setTestInputError('');
-                }}
-                placeholder="server.internal"
-                value={testTargetHost}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="tunnel-test-target-port">Port</Label>
-              <Input
-                disabled={testState?.status === 'connecting' || testState?.status === 'cancelling'}
-                id="tunnel-test-target-port"
-                inputMode="numeric"
-                onChange={(event) => {
-                  setTestTargetPort(event.target.value);
-                  setTestInputError('');
-                }}
-                placeholder="22"
-                value={testTargetPort}
-              />
-            </div>
-          </div>
-          {testInputError ? <p className="text-xs text-destructive">{testInputError}</p> : null}
-          <div className="flex min-h-24 items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-4 py-3">
-            {testState?.status === 'idle' ? (
-              <>
-                <Info className="size-5 shrink-0 text-muted-foreground" />
-                <p className="text-sm">Ready to start a temporary VPN tunnel.</p>
-              </>
-            ) : testState?.status === 'connecting' ? (
-              <>
-                <LoaderCircle className="size-5 shrink-0 animate-spin text-muted-foreground" />
-                <p className="text-sm">{testState.progress ?? 'Connecting to the VPN gateway…'}</p>
-              </>
-            ) : testState?.status === 'cancelling' ? (
-              <>
-                <LoaderCircle className="size-5 shrink-0 animate-spin text-muted-foreground" />
-                <p className="text-sm">Stopping the VPN tunnel test…</p>
-              </>
-            ) : testState?.status === 'connected' ? (
-              <>
-                <CheckCircle2 className="size-5 shrink-0 text-emerald-500" />
-                <p className="text-sm">
-                  {testState.targetProbed
-                    ? 'VPN tunnel connected and the target is reachable.'
-                    : 'VPN tunnel connected successfully.'}
-                </p>
-              </>
-            ) : testState?.status === 'cancelled' ? (
-              <>
-                <Info className="size-5 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 space-y-1">
-                  <p className="text-sm font-medium">Test cancelled.</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    The temporary tunnel was stopped and released.
-                  </p>
-                </div>
-              </>
-            ) : testState?.status === 'notice' ? (
-              <>
-                <Info className="size-5 shrink-0 text-emerald-500" />
-                <div className="min-w-0 space-y-1">
-                  <p className="text-sm font-medium">VPN preparation completed.</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">{testState.error}</p>
-                </div>
-              </>
-            ) : (
-              <>
-                <XCircle className="size-5 shrink-0 text-destructive" />
-                <div className="min-w-0 space-y-1">
-                  <p className="text-sm font-medium">The test didn't go through.</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {testState?.error}
-                  </p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    Check the gateway settings and credentials, then try again.
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
-          {testState && testState.log.length > 0 ? (
-            <div className="grid gap-2">
-              <Label>Diagnostic log</Label>
-              <ScrollArea className="h-32 rounded-md border border-border/70 bg-background/50">
-                <ol
-                  aria-live="polite"
-                  className="grid gap-1 p-3 font-mono text-[10px] text-muted-foreground"
-                >
-                  {testState.log.map((entry, index) => (
-                    <li key={`${index}:${entry}`}>{entry}</li>
-                  ))}
-                </ol>
-              </ScrollArea>
-            </div>
-          ) : null}
-          <DialogFooter>
-            {testState?.status === 'connecting' ? (
-              <Button
-                onClick={() => void cancelTunnelTestRun()}
-                type="button"
-                variant="destructive"
-              >
-                Cancel test
-              </Button>
-            ) : testState?.status === 'cancelling' ? (
-              <Button disabled type="button" variant="outline">
-                <LoaderCircle className="animate-spin" />
-                Cancelling…
-              </Button>
-            ) : (
-              <>
-                <Button onClick={closeTunnelTest} type="button" variant="ghost">
-                  Close
-                </Button>
-                <Button onClick={() => void runTunnelTest()} type="button">
-                  Start test
-                </Button>
-              </>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <TunnelTestDialog
+        closeTunnelTest={closeTunnelTest}
+        testState={testState}
+        restoreTunnelFocus={restoreTunnelFocus}
+        setTestTargetHost={setTestTargetHost}
+        setTestInputError={setTestInputError}
+        testTargetHost={testTargetHost}
+        setTestTargetPort={setTestTargetPort}
+        testTargetPort={testTargetPort}
+        testInputError={testInputError}
+        cancelTunnelTestRun={cancelTunnelTestRun}
+        runTunnelTest={runTunnelTest}
+      />
       {confirmationDialog}
     </section>
   );
+}
+
+function TunnelTestDialog({
+  closeTunnelTest,
+  testState,
+  restoreTunnelFocus,
+  setTestTargetHost,
+  setTestInputError,
+  testTargetHost,
+  setTestTargetPort,
+  testTargetPort,
+  testInputError,
+  cancelTunnelTestRun,
+  runTunnelTest,
+}: {
+  closeTunnelTest: () => void;
+  testState: TunnelTestState | null;
+  restoreTunnelFocus: (event: Event) => void;
+  setTestTargetHost: Dispatch<SetStateAction<string>>;
+  setTestInputError: Dispatch<SetStateAction<string>>;
+  testTargetHost: string;
+  setTestTargetPort: Dispatch<SetStateAction<string>>;
+  testTargetPort: string;
+  testInputError: string;
+  cancelTunnelTestRun: () => Promise<void>;
+  runTunnelTest: () => Promise<void>;
+}) {
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) closeTunnelTest();
+      }}
+      open={testState !== null}
+    >
+      <DialogContent className="sm:max-w-lg" onCloseAutoFocus={restoreTunnelFocus}>
+        <DialogHeader>
+          <DialogTitle>Test VPN tunnel</DialogTitle>
+          <DialogDescription>{testState?.tunnel.name}</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+          <div className="grid gap-2">
+            <Label htmlFor="tunnel-test-target-host">Target host (optional)</Label>
+            <Input
+              disabled={testState?.status === 'connecting' || testState?.status === 'cancelling'}
+              id="tunnel-test-target-host"
+              onChange={(event) => {
+                setTestTargetHost(event.target.value);
+                setTestInputError('');
+              }}
+              placeholder="server.internal"
+              value={testTargetHost}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="tunnel-test-target-port">Port</Label>
+            <Input
+              disabled={testState?.status === 'connecting' || testState?.status === 'cancelling'}
+              id="tunnel-test-target-port"
+              inputMode="numeric"
+              onChange={(event) => {
+                setTestTargetPort(event.target.value);
+                setTestInputError('');
+              }}
+              placeholder="22"
+              value={testTargetPort}
+            />
+          </div>
+        </div>
+        {testInputError ? <p className="text-xs text-destructive">{testInputError}</p> : null}
+        <TunnelTestResult testState={testState} />
+        {testState && testState.log.length > 0 ? (
+          <div className="grid gap-2">
+            <Label>Diagnostic log</Label>
+            <ScrollArea className="h-32 rounded-md border border-border/70 bg-background/50">
+              <ol
+                aria-live="polite"
+                className="grid gap-1 p-3 font-mono text-[10px] text-muted-foreground"
+              >
+                {testState.log.map((entry, index) => (
+                  <li key={`${index}:${entry}`}>{entry}</li>
+                ))}
+              </ol>
+            </ScrollArea>
+          </div>
+        ) : null}
+        <DialogFooter>
+          {testState?.status === 'connecting' ? (
+            <Button onClick={() => void cancelTunnelTestRun()} type="button" variant="destructive">
+              Cancel test
+            </Button>
+          ) : testState?.status === 'cancelling' ? (
+            <Button disabled type="button" variant="outline">
+              <LoaderCircle className="animate-spin" />
+              Cancelling…
+            </Button>
+          ) : (
+            <>
+              <Button onClick={closeTunnelTest} type="button" variant="ghost">
+                Close
+              </Button>
+              <Button onClick={() => void runTunnelTest()} type="button">
+                Start test
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TunnelTestResult({ testState }: { testState: TunnelTestState | null }) {
+  return (
+    <div className="flex min-h-24 items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-4 py-3">
+      <TunnelTestMessage testState={testState} />
+    </div>
+  );
+}
+
+function TunnelTestMessage({ testState }: { testState: TunnelTestState | null }) {
+  switch (testState?.status) {
+    case 'idle':
+      return (
+        <>
+          <Info className="size-5 shrink-0 text-muted-foreground" />
+          <p className="text-sm">Ready to start a temporary VPN tunnel.</p>
+        </>
+      );
+    case 'connecting':
+      return (
+        <>
+          <LoaderCircle className="size-5 shrink-0 animate-spin text-muted-foreground" />
+          <p className="text-sm">{testState.progress ?? 'Connecting to the VPN gateway…'}</p>
+        </>
+      );
+    case 'cancelling':
+      return (
+        <>
+          <LoaderCircle className="size-5 shrink-0 animate-spin text-muted-foreground" />
+          <p className="text-sm">Stopping the VPN tunnel test…</p>
+        </>
+      );
+    case 'connected':
+      return (
+        <>
+          <CheckCircle2 className="size-5 shrink-0 text-emerald-500" />
+          <p className="text-sm">
+            {testState.targetProbed
+              ? 'VPN tunnel connected and the target is reachable.'
+              : 'VPN tunnel connected successfully.'}
+          </p>
+        </>
+      );
+    case 'cancelled':
+      return (
+        <>
+          <Info className="size-5 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 space-y-1">
+            <p className="text-sm font-medium">Test cancelled.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              The temporary tunnel was stopped and released.
+            </p>
+          </div>
+        </>
+      );
+    case 'notice':
+      return (
+        <>
+          <Info className="size-5 shrink-0 text-emerald-500" />
+          <div className="min-w-0 space-y-1">
+            <p className="text-sm font-medium">VPN preparation completed.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{testState.error}</p>
+          </div>
+        </>
+      );
+    default:
+      return (
+        <>
+          <XCircle className="size-5 shrink-0 text-destructive" />
+          <div className="min-w-0 space-y-1">
+            <p className="text-sm font-medium">The test didn't go through.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{testState?.error}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Check the gateway settings and credentials, then try again.
+            </p>
+          </div>
+        </>
+      );
+  }
 }
 
 function SettingsSection({
@@ -15719,6 +17090,68 @@ function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
   }, [markdown]);
 }
 
+function mcpSettingsView(
+  mcpState: WormholeMcpStatus | null,
+  mcpPort: string,
+  mcpTokenRevealed: boolean,
+  mcpToken: string,
+  mcpClient: McpClient,
+) {
+  const mcpEnabled = mcpState?.enabled ?? false;
+  const mcpRunning = mcpState?.running ?? false;
+  const mcpEndpoint = mcpState?.endpoint ?? `http://127.0.0.1:${mcpPort || 8765}/mcp`;
+  const mcpConfig = buildMcpConfig(
+    mcpClient,
+    mcpEndpoint,
+    mcpTokenRevealed && mcpToken ? mcpToken : mcpTokenPlaceholder,
+    window.wormhole?.platform ?? '',
+  );
+  const mcpConfigDetails = mcpClientCopyDetails(mcpClient);
+  return { mcpEnabled, mcpRunning, mcpEndpoint, mcpConfig, mcpConfigDetails };
+}
+
+type WorkspaceUpdateState = {
+  currentVersion: string;
+  result: WormholeUpdateCheckResult | null;
+  autoCheckForUpdates: boolean;
+  lastUpdateCheck: string | null;
+  dismissedUpdateVersion: string | null;
+  busy: boolean;
+  status: string;
+  downloadProgress: number | null;
+};
+
+function updateSettingsView(update: WorkspaceUpdateState) {
+  const updateAvailable = Boolean(update.result && isUpdateInstallable(update.result));
+  const updateDismissible = Boolean(
+    update.result && shouldOfferUpdate(update.result, update.dismissedUpdateVersion),
+  );
+  const showReleaseNotes = Boolean(update.result && shouldShowReleaseNotes(update.result));
+  const updateMessage = updateStatusMessage(update.status, update.result);
+  return { updateAvailable, updateDismissible, showReleaseNotes, updateMessage };
+}
+
+function selectedAuthSecret(
+  authMethod: WormholeAuthMode,
+  helloFallback: WormholeAuthFallback,
+  authState: WormholeAuthState | null,
+) {
+  const selectedSecretMethod: WormholeAuthFallback | null =
+    authMethod === 'disabled' ? null : authMethod === 'windowsHello' ? helloFallback : authMethod;
+  const selectedSecretExists = selectedSecretMethod
+    ? authStateHasSecret(authState, selectedSecretMethod)
+    : false;
+  return { selectedSecretMethod, selectedSecretExists };
+}
+
+function readUnlockedSettings(api: NonNullable<Window['wormhole']>) {
+  return Promise.allSettled([
+    api.readAppSettings(),
+    api.readBitwardenExtension(),
+    api.readBitwardenCli(),
+  ]);
+}
+
 // Settings hosts independent native services whose state must not share reducer transitions; the
 // long component is an explicit composition root for those isolated settings sections.
 // react-doctor-disable-next-line react-doctor/no-giant-component, react-doctor/prefer-useReducer
@@ -15768,16 +17201,7 @@ function SettingsPage({
   onInstallUpdate: () => void;
   onSetAutoCheckForUpdates: (enabled: boolean) => void;
   settingsUpdatesRequest: number;
-  update: {
-    currentVersion: string;
-    result: WormholeUpdateCheckResult | null;
-    autoCheckForUpdates: boolean;
-    lastUpdateCheck: string | null;
-    dismissedUpdateVersion: string | null;
-    busy: boolean;
-    status: string;
-    downloadProgress: number | null;
-  };
+  update: WorkspaceUpdateState;
   onWorkspaceCredentialsChanged: () => Promise<void>;
   // react-doctor-disable-next-line react-doctor/prefer-useReducer
 }) {
@@ -15966,16 +17390,14 @@ function SettingsPage({
     };
   }, [authGate, isCurrentUnlock]);
 
-  useEffect(() => {
-    if (authGate !== 'unlocked' || !window.wormhole) return;
-    let active = true;
-    const api = window.wormhole;
-    const isActive = () => active && isCurrentUnlock();
-    void Promise.allSettled([
-      api.readAppSettings(),
-      api.readBitwardenExtension(),
-      api.readBitwardenCli(),
-    ]).then(([settingsResult, extensionResult, cliResult]) => {
+  const applyUnlockedSettings = useEffectEvent(
+    async (
+      api: NonNullable<Window['wormhole']>,
+      isActive: () => boolean,
+      [settingsResult, extensionResult, cliResult]: Awaited<
+        ReturnType<typeof readUnlockedSettings>
+      >,
+    ) => {
       if (!isActive()) return;
 
       if (settingsResult.status === 'fulfilled') {
@@ -15999,18 +17421,21 @@ function SettingsPage({
         setBitwardenCliStatus(null);
         return;
       }
-      return api.refreshBitwardenCliStatus().then(
-        (status) => {
-          if (isActive()) setBitwardenCliStatus(status);
-        },
-        (error: unknown) => {
-          if (isActive()) setBitwardenError(backendErrorMessage(error));
-        },
-      );
-    });
-    return () => {
-      active = false;
-    };
+      try {
+        const status = await api.refreshBitwardenCliStatus();
+        if (isActive()) setBitwardenCliStatus(status);
+      } catch (error) {
+        if (isActive()) setBitwardenError(backendErrorMessage(error));
+      }
+    },
+  );
+  useEffect(() => {
+    if (authGate !== 'unlocked' || !window.wormhole) return;
+    const controller = new AbortController();
+    const api = window.wormhole;
+    const isActive = () => !controller.signal.aborted && isCurrentUnlock();
+    void readUnlockedSettings(api).then((results) => applyUnlockedSettings(api, isActive, results));
+    return () => controller.abort();
   }, [authGate, isCurrentUnlock]);
 
   useEffect(() => {
@@ -16991,27 +18416,20 @@ function SettingsPage({
     }
   }
 
-  const selectedSecretMethod: WormholeAuthFallback | null =
-    authMethod === 'disabled' ? null : authMethod === 'windowsHello' ? helloFallback : authMethod;
-  const selectedSecretExists = selectedSecretMethod
-    ? authStateHasSecret(authState, selectedSecretMethod)
-    : false;
-  const mcpEnabled = mcpState?.enabled ?? false;
-  const mcpRunning = mcpState?.running ?? false;
-  const mcpEndpoint = mcpState?.endpoint ?? `http://127.0.0.1:${mcpPort || 8765}/mcp`;
-  const mcpConfig = buildMcpConfig(
+  const { selectedSecretMethod, selectedSecretExists } = selectedAuthSecret(
+    authMethod,
+    helloFallback,
+    authState,
+  );
+  const { mcpEnabled, mcpRunning, mcpEndpoint, mcpConfig, mcpConfigDetails } = mcpSettingsView(
+    mcpState,
+    mcpPort,
+    mcpTokenRevealed,
+    mcpToken,
     mcpClient,
-    mcpEndpoint,
-    mcpTokenRevealed && mcpToken ? mcpToken : mcpTokenPlaceholder,
-    window.wormhole?.platform ?? '',
   );
-  const mcpConfigDetails = mcpClientCopyDetails(mcpClient);
-  const updateAvailable = Boolean(update.result && isUpdateInstallable(update.result));
-  const updateDismissible = Boolean(
-    update.result && shouldOfferUpdate(update.result, update.dismissedUpdateVersion),
-  );
-  const showReleaseNotes = Boolean(update.result && shouldShowReleaseNotes(update.result));
-  const updateMessage = updateStatusMessage(update.status, update.result);
+  const { updateAvailable, updateDismissible, showReleaseNotes, updateMessage } =
+    updateSettingsView(update);
   const backupExportPasswordValid = backupExportPasswordIsValid(
     backupExportPassword,
     backupExportConfirmation,
@@ -17201,760 +18619,130 @@ function SettingsPage({
             </SettingsSection>
           </SettingsTabPanel>
 
-          <SettingsTabPanel value="security">
-            <SettingsSection
-              description="Ask for a PIN, password, or Windows Hello when Wormhole opens or is left idle."
-              title="App lock"
-            >
-              <div className="space-y-2 rounded-lg border border-border/70 bg-card/40 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-xs font-medium">App lock</p>
-                  <Badge variant={authState?.configured ? 'default' : 'secondary'}>
-                    {authState?.configured ? 'Enabled' : 'Disabled'}
-                  </Badge>
-                </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {authState?.isCorrupted
-                    ? "Wormhole can't read the saved lock. Set a new PIN or password."
-                    : authState?.configured
-                      ? `Unlock with ${authModeLabel(authState.mode)}.`
-                      : 'Wormhole opens without asking you to unlock it.'}
-                </p>
-              </div>
-              <div className="grid max-w-64 gap-2">
-                <Label htmlFor="settings-auth-method">How to unlock</Label>
-                <Select
-                  disabled={!authState || securityBusy}
-                  onValueChange={(value) => void handleAuthMethodChange(value)}
-                  value={authMethod}
-                >
-                  <SelectTrigger id="settings-auth-method" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="disabled">Disabled</SelectItem>
-                    <SelectItem value="pin">PIN</SelectItem>
-                    <SelectItem value="password">Password</SelectItem>
-                    {window.wormhole?.platform === 'win32' ? (
-                      <SelectItem value="windowsHello">Windows Hello</SelectItem>
-                    ) : authMethod === 'windowsHello' ? (
-                      <SelectItem disabled value="windowsHello">
-                        Windows Hello (Windows only)
-                      </SelectItem>
-                    ) : null}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {authMethod === 'windowsHello' && authState ? (
-                <div className="space-y-3 rounded-lg border border-border/70 bg-card/40 p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-xs font-medium">Windows Hello</p>
-                    <Badge variant={authState.windowsHello.available ? 'default' : 'secondary'}>
-                      {authState.windowsHello.available ? 'Available' : 'Unavailable'}
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {authState.windowsHello.message}
-                  </p>
-                  <div className="grid max-w-64 gap-2">
-                    <Label htmlFor="settings-hello-fallback">If Windows Hello doesn't work</Label>
-                    <Select
-                      disabled={securityBusy}
-                      onValueChange={(value) => void handleFallbackChange(value)}
-                      value={helloFallback}
-                    >
-                      <SelectTrigger id="settings-hello-fallback" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="pin">PIN</SelectItem>
-                        <SelectItem value="password">Password</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <Button
-                    disabled={securityBusy}
-                    onClick={() => void handleRefreshWindowsHello()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    <RefreshCcw data-icon="inline-start" />
-                    Check again
-                  </Button>
-                </div>
-              ) : null}
-
-              <div className="grid max-w-64 gap-2">
-                <Label htmlFor="settings-idle-timeout">Auto-lock after</Label>
-                <Select
-                  disabled={!authState || securityBusy}
-                  onValueChange={(value) => void handleIdleTimeoutChange(value)}
-                  value={idleTimeout === null ? 'none' : String(idleTimeout)}
-                >
-                  <SelectTrigger id="settings-idle-timeout" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">None</SelectItem>
-                    <SelectItem value="1">1 minute</SelectItem>
-                    <SelectItem value="5">5 minutes</SelectItem>
-                    <SelectItem value="15">15 minutes</SelectItem>
-                    <SelectItem value="30">30 minutes</SelectItem>
-                    <SelectItem value="60">60 minutes</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={!authState || authMethod === 'disabled' || securityBusy}
-                  onClick={() => void handleSetSecret()}
-                  size="sm"
-                  type="button"
-                >
-                  {selectedSecretExists
-                    ? `Change ${authSecretLabel(selectedSecretMethod!)}`
-                    : `Set ${authSecretLabel(selectedSecretMethod ?? 'pin')}`}
-                </Button>
-                <Button
-                  disabled={!authState || securityBusy}
-                  onClick={() => void handleTestUnlock()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  Test app lock
-                </Button>
-              </div>
-              {securityError ? (
-                <p className="text-[11px] text-destructive">{securityError}</p>
-              ) : null}
-              {securityMessage ? (
-                <p className="text-[11px] text-emerald-400">{securityMessage}</p>
-              ) : null}
-            </SettingsSection>
-          </SettingsTabPanel>
+          <SecuritySettingsTab
+            authState={authState}
+            securityBusy={securityBusy}
+            handleAuthMethodChange={handleAuthMethodChange}
+            authMethod={authMethod}
+            handleFallbackChange={handleFallbackChange}
+            helloFallback={helloFallback}
+            handleRefreshWindowsHello={handleRefreshWindowsHello}
+            handleIdleTimeoutChange={handleIdleTimeoutChange}
+            idleTimeout={idleTimeout}
+            handleSetSecret={handleSetSecret}
+            selectedSecretExists={selectedSecretExists}
+            selectedSecretMethod={selectedSecretMethod}
+            handleTestUnlock={handleTestUnlock}
+            securityError={securityError}
+            securityMessage={securityMessage}
+          />
 
           <SettingsTabPanel value="extensions">
-            <SettingsSection title="Bitwarden — Credential vault">
-              <SettingsSwitch
-                checked={bitwardenEnabled}
-                description="Manage the Bitwarden vault used by SSH, RDP, VNC, and SMB credentials."
-                disabled={bitwardenBusy}
-                label="Enable Bitwarden Password Manager"
-                onCheckedChange={(enabled) => void handleBitwardenCliEnabledChange(enabled)}
-              />
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Turning this on installs the official Bitwarden CLI automatically.
-              </p>
-              <div className="grid gap-2">
-                <Label htmlFor="settings-bitwarden-path">Bitwarden CLI path</Label>
-                <Input
-                  disabled={bitwardenBusy}
-                  id="settings-bitwarden-path"
-                  onBlur={(event) => {
-                    if (
-                      event.relatedTarget instanceof Element &&
-                      event.relatedTarget.closest('[data-slot="select-trigger"]')
-                    ) {
-                      return;
-                    }
-                    cancelScheduledBitwardenCliConfigSave();
-                    void handleBitwardenCliConfigSave(
-                      event.currentTarget.value,
-                      bitwardenServerRegion,
-                    );
-                  }}
-                  onChange={(event) => {
-                    const path = event.target.value;
-                    setBitwardenPath(path);
-                    scheduleBitwardenCliConfigSave(path, bitwardenServerRegion);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') event.currentTarget.blur();
-                  }}
-                  placeholder="bw"
-                  spellCheck={false}
-                  value={bitwardenPath}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label>Server region</Label>
-                <Select
-                  disabled={bitwardenBusy}
-                  onValueChange={(value) => {
-                    const serverRegion = value as 'UnitedStates' | 'Europe' | 'Current';
-                    cancelScheduledBitwardenCliConfigSave();
-                    setBitwardenServerRegion(serverRegion);
-                    void handleBitwardenCliConfigSave(bitwardenPath, serverRegion);
-                  }}
-                  value={bitwardenServerRegion}
-                >
-                  <SelectTrigger className="w-full sm:max-w-[280px]">
-                    <SelectValue>
-                      {bitwardenServerRegion === 'Current'
-                        ? formatBitwardenCurrentServerLabel(currentBitwardenServerRegion)
-                        : undefined}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="UnitedStates">bitwarden.com (US)</SelectItem>
-                    <SelectItem value="Europe">bitwarden.eu (EU)</SelectItem>
-                    <SelectItem value="Current">
-                      {formatBitwardenCurrentServerLabel(currentBitwardenServerRegion)}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              {bitwardenCliStatus ? (
-                <div className="grid gap-1 text-[11px] leading-relaxed text-muted-foreground">
-                  <p>
-                    Status:{' '}
-                    <span className="text-foreground">
-                      {formatBitwardenLoginStatus(bitwardenCliStatus.status)}
-                    </span>
-                  </p>
-                  <p>
-                    Vault:{' '}
-                    <span className="text-foreground">
-                      {formatBitwardenVaultStatus(bitwardenCliStatus.status)}
-                    </span>
-                  </p>
-                  {bitwardenCliStatus.userEmail ? (
-                    <p>
-                      Account:{' '}
-                      <span className="text-foreground">{bitwardenCliStatus.userEmail}</span>
-                    </p>
-                  ) : null}
-                  {bitwardenCliStatus.serverUrl ? (
-                    <p>
-                      Server:{' '}
-                      <span className="text-foreground">{bitwardenCliStatus.serverUrl}</span>
-                    </p>
-                  ) : null}
-                </div>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">
-                  No status available. Connect to Bitwarden to see your vault.
-                </p>
-              )}
-              {bitwardenInstalledVersion ? (
-                <p className="text-[11px] text-muted-foreground">
-                  Installed bw CLI {bitwardenInstalledVersion}
-                </p>
-              ) : null}
-              {bitwardenLastSyncStatus ? (
-                <p className="text-[11px] text-muted-foreground">
-                  {bitwardenLastSyncStatus}
-                  {bitwardenAvailableCount !== null ? ` · ${bitwardenAvailableCount} logins` : ''}
-                </p>
-              ) : null}
-              {bitwardenInstallError ? (
-                <p className="text-[11px] text-destructive">{bitwardenInstallError}</p>
-              ) : null}
-              {bitwardenError && !bitwardenCliDialog ? (
-                <p className="text-[11px] text-destructive">{bitwardenError}</p>
-              ) : null}
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={bitwardenBusy}
-                  onClick={() => void refreshBitwardenCliStatus()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  Refresh status
-                </Button>
-                <Button
-                  disabled={bitwardenBusy}
-                  onClick={() => void runBitwardenCliInstall()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {bitwardenInstallBusy ? 'Working…' : 'Update CLI'}
-                </Button>
-                {bitwardenCliStatus?.status === 'Unauthenticated' ? (
-                  <Button
-                    disabled={bitwardenBusy || !bitwardenEnabled}
-                    onClick={() => {
-                      setBitwardenError('');
-                      setBitwardenCliDialog('login');
-                    }}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    Log in
-                  </Button>
-                ) : null}
-                {bitwardenCliStatus?.status === 'Locked' ? (
-                  <Button
-                    disabled={bitwardenBusy || !bitwardenEnabled}
-                    onClick={() => {
-                      setBitwardenError('');
-                      setBitwardenCliDialog('unlock');
-                    }}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    Unlock
-                  </Button>
-                ) : null}
-                {bitwardenLoggedIn ? (
-                  <>
-                    <Button
-                      disabled={bitwardenBusy || !bitwardenEnabled}
-                      onClick={() => void handleBitwardenCliSync()}
-                      size="sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      Sync
-                    </Button>
-                    <Button
-                      disabled={bitwardenBusy || !bitwardenEnabled}
-                      onClick={() => void handleBitwardenCliLogout()}
-                      size="sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      Log out
-                    </Button>
-                  </>
-                ) : null}
-              </div>
-            </SettingsSection>
-
-            <SettingsSection title="Bitwarden — Browser extension">
-              <SettingsSwitch
-                checked={browserExtensionEnabled}
-                description="Use the official Bitwarden extension in Browser sessions opened with an HTTPS address."
-                disabled={browserExtensionBusy}
-                label="Enable Bitwarden in Browser windows"
-                onCheckedChange={(enabled) => void handleBrowserExtensionEnabledChange(enabled)}
-              />
-              <p
-                className={
-                  browserExtensionError
-                    ? 'text-[11px] leading-relaxed text-destructive'
-                    : 'text-[11px] leading-relaxed text-muted-foreground'
-                }
-              >
-                {browserExtensionStatus}
-              </p>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Turning this on installs the official extension automatically.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={browserExtensionBusy}
-                  onClick={() => void runBitwardenExtensionUpdate()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {browserExtensionUpdateBusy ? 'Working…' : 'Update Extension'}
-                </Button>
-                <Button
-                  disabled={browserExtensionBusy}
-                  onClick={() => void importBitwardenExtensionZip()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  Import ZIP
-                </Button>
-                <Button
-                  disabled={browserExtensionBusy}
-                  onClick={() => void importBitwardenExtensionFolder()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  Use folder
-                </Button>
-              </div>
-            </SettingsSection>
-          </SettingsTabPanel>
-
-          <SettingsTabPanel value="updates">
-            <SettingsSection title="Wormhole updates">
-              <p className="text-xs font-medium">Wormhole {update.currentVersion || '…'}</p>
-              <p className="text-[11px] text-muted-foreground">
-                {formatLastUpdateCheck(update.lastUpdateCheck)}
-              </p>
-              <SettingsSwitch
-                checked={update.autoCheckForUpdates}
-                description="Check for a newer Wormhole build when the app starts."
-                label="Automatically check for updates on startup"
-                onCheckedChange={onSetAutoCheckForUpdates}
-              />
-              {updateMessage ? (
-                <p className="text-[11px] text-muted-foreground">{updateMessage}</p>
-              ) : null}
-              {updateAvailable && window.wormhole?.platform === 'darwin' ? (
-                <p className="text-[11px] text-muted-foreground">{macUpdateInstructions}</p>
-              ) : null}
-              {update.downloadProgress !== null ? (
-                <div className="max-w-sm">
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-primary transition-[width]"
-                      style={{
-                        width: `${Math.round(update.downloadProgress * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-              <div className="flex flex-wrap gap-2">
-                <Button disabled={update.busy} onClick={onCheckForUpdates} size="sm">
-                  Check now
-                </Button>
-                <Button
-                  disabled={update.busy || !updateAvailable}
-                  onClick={onInstallUpdate}
-                  size="sm"
-                >
-                  {window.wormhole?.platform === 'linux' ? 'Download AppImage' : 'Install update'}
-                </Button>
-                {updateDismissible ? (
-                  <Button
-                    disabled={update.busy}
-                    onClick={onDismissUpdate}
-                    size="sm"
-                    variant="ghost"
-                  >
-                    Not now
-                  </Button>
-                ) : null}
-              </div>
-            </SettingsSection>
-
-            <SettingsSection title="Release notes">
-              {showReleaseNotes ? (
-                <p className="text-xs font-medium">
-                  Update available: {update.result?.latestVersion}
-                </p>
-              ) : null}
-              <Card className="border-border/70 bg-card/40 p-4 shadow-none">
-                {showReleaseNotes ? (
-                  <div className="text-[11px] leading-relaxed text-muted-foreground">
-                    <ReleaseNotesMarkdown markdown={update.result?.releaseNotes ?? ''} />
-                  </div>
-                ) : (
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {update.result?.checkFailed
-                      ? "Couldn't reach the update server. Try again later."
-                      : update.result?.latestVersion
-                        ? "You're on the latest version."
-                        : 'Update information will appear here when a new release is available.'}
-                  </p>
-                )}
-              </Card>
-            </SettingsSection>
-          </SettingsTabPanel>
-
-          <SettingsTabPanel forceMount value="logs">
-            <SettingsSection title="Current log">
-              <div className="grid gap-2">
-                <Label htmlFor="settings-log-file">Today&apos;s log file</Label>
-                <Input
-                  id="settings-log-file"
-                  readOnly
-                  spellCheck={false}
-                  value={logsInfo?.currentLogFilePath ?? 'Loading the current log path…'}
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={logsOpenBusy || retentionBusy}
-                  onClick={() => void openCurrentLogFile()}
-                  size="sm"
-                  type="button"
-                >
-                  Open today&apos;s log
-                </Button>
-                <Button
-                  disabled={logsOpenBusy || retentionBusy}
-                  onClick={() => void openLogsFolder()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  Open log folder
-                </Button>
-              </div>
-              {logsActionError ? (
-                <p className="text-[11px] text-destructive">{logsActionError}</p>
-              ) : null}
-            </SettingsSection>
-
-            <LogLevelSetting
-              initialValue={savedLogLevel}
-              loaded={logsInfo !== null}
-              onSaved={setSavedLogLevel}
+            <BitwardenVaultSettings
+              bitwardenEnabled={bitwardenEnabled}
+              bitwardenBusy={bitwardenBusy}
+              handleBitwardenCliEnabledChange={handleBitwardenCliEnabledChange}
+              cancelScheduledBitwardenCliConfigSave={cancelScheduledBitwardenCliConfigSave}
+              handleBitwardenCliConfigSave={handleBitwardenCliConfigSave}
+              bitwardenServerRegion={bitwardenServerRegion}
+              setBitwardenPath={setBitwardenPath}
+              scheduleBitwardenCliConfigSave={scheduleBitwardenCliConfigSave}
+              bitwardenPath={bitwardenPath}
+              setBitwardenServerRegion={setBitwardenServerRegion}
+              currentBitwardenServerRegion={currentBitwardenServerRegion}
+              bitwardenCliStatus={bitwardenCliStatus}
+              bitwardenInstalledVersion={bitwardenInstalledVersion}
+              bitwardenLastSyncStatus={bitwardenLastSyncStatus}
+              bitwardenAvailableCount={bitwardenAvailableCount}
+              bitwardenInstallError={bitwardenInstallError}
+              bitwardenError={bitwardenError}
+              bitwardenCliDialog={bitwardenCliDialog}
+              refreshBitwardenCliStatus={refreshBitwardenCliStatus}
+              runBitwardenCliInstall={runBitwardenCliInstall}
+              bitwardenInstallBusy={bitwardenInstallBusy}
+              setBitwardenError={setBitwardenError}
+              setBitwardenCliDialog={setBitwardenCliDialog}
+              bitwardenLoggedIn={bitwardenLoggedIn}
+              handleBitwardenCliSync={handleBitwardenCliSync}
+              handleBitwardenCliLogout={handleBitwardenCliLogout}
             />
 
-            <SettingsSection title="Rotation">
-              <div className="grid max-w-52 gap-2">
-                <Label htmlFor="settings-retention">Retain daily log files</Label>
-                <Input
-                  disabled={retentionBusy}
-                  id="settings-retention"
-                  max="365"
-                  min="1"
-                  onBlur={() => void commitLogRetention()}
-                  onChange={(event) => setRetentionDays(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void commitLogRetention();
-                    }
-                  }}
-                  type="number"
-                  value={retentionDays}
-                />
-              </div>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Logs rotate daily. Retention changes are saved now and apply after restarting
-                Wormhole.
-              </p>
-              {retentionError ? (
-                <p className="text-[11px] text-destructive">{retentionError}</p>
-              ) : null}
-            </SettingsSection>
+            <BrowserExtensionSettings
+              browserExtensionEnabled={browserExtensionEnabled}
+              browserExtensionBusy={browserExtensionBusy}
+              handleBrowserExtensionEnabledChange={handleBrowserExtensionEnabledChange}
+              browserExtensionError={browserExtensionError}
+              browserExtensionStatus={browserExtensionStatus}
+              runBitwardenExtensionUpdate={runBitwardenExtensionUpdate}
+              browserExtensionUpdateBusy={browserExtensionUpdateBusy}
+              importBitwardenExtensionZip={importBitwardenExtensionZip}
+              importBitwardenExtensionFolder={importBitwardenExtensionFolder}
+            />
           </SettingsTabPanel>
 
-          <SettingsTabPanel value="backup">
-            <SettingsSection title="Workspace backup">
-              <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                Export your connections, credentials, SSH keys, and VPN tunnels to a JSON file, or
-                restore a backup from another installation. Existing metadata and readable secrets
-                are kept; missing or unreadable secrets can be repaired from the backup.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={backupImportPickerBusy}
-                  onClick={() => {
-                    setBackupSectionError('');
-                    setBackupExportError('');
-                    setBackupExportResult(null);
-                    setBackupExportOpen(true);
-                  }}
-                  size="sm"
-                  type="button"
-                >
-                  <Download data-icon="inline-start" />
-                  Export backup…
-                </Button>
-                <Button
-                  disabled={backupImportPickerBusy}
-                  onClick={() => void chooseBackupForImport()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {backupImportPickerBusy ? (
-                    <LoaderCircle className="animate-spin" data-icon="inline-start" />
-                  ) : (
-                    <Upload data-icon="inline-start" />
-                  )}
-                  Import backup…
-                </Button>
-              </div>
-              <p className="max-w-2xl text-[11px] leading-relaxed text-muted-foreground">
-                {backupEncryptionRequired
-                  ? 'This workspace contains SSH private keys, so exports require a password.'
-                  : 'Add a password to encrypt every connection name and secret; plaintext exports contain readable credentials.'}
-              </p>
-              {backupSectionError ? (
-                <p className="text-[11px] text-destructive">{backupSectionError}</p>
-              ) : null}
-            </SettingsSection>
-          </SettingsTabPanel>
+          <UpdatesSettingsTab
+            update={update}
+            onSetAutoCheckForUpdates={onSetAutoCheckForUpdates}
+            updateMessage={updateMessage}
+            updateAvailable={updateAvailable}
+            onCheckForUpdates={onCheckForUpdates}
+            onInstallUpdate={onInstallUpdate}
+            updateDismissible={updateDismissible}
+            onDismissUpdate={onDismissUpdate}
+            showReleaseNotes={showReleaseNotes}
+          />
 
-          <SettingsTabPanel value="mcp">
-            <SettingsSection title="Local MCP server">
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                The local MCP server listens on localhost only and requires a bearer token. Choose
-                when Wormhole asks you to approve AI agent actions.
-              </p>
-              <SettingsSwitch
-                checked={mcpEnabled}
-                description="Start the localhost MCP server for this app session."
-                label="Enable MCP server"
-                onCheckedChange={(checked) => void handleMcpToggle(checked)}
-              />
-              <div className="grid max-w-md gap-2">
-                <Label htmlFor="settings-mcp-approval-mode">Approval mode</Label>
-                <Select
-                  disabled={mcpBusy || !mcpState}
-                  onValueChange={(value) =>
-                    void handleMcpApprovalMode(value as WormholeMcpApprovalMode)
-                  }
-                  value={mcpState?.approvalMode ?? 'first-access'}
-                >
-                  <SelectTrigger
-                    aria-describedby="settings-mcp-approval-description"
-                    className="w-full"
-                    id="settings-mcp-approval-mode"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="full-access">Full access</SelectItem>
-                    <SelectItem value="always-ask">Always ask</SelectItem>
-                    <SelectItem value="first-access">Ask on first access</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p
-                  className="text-[11px] leading-relaxed text-muted-foreground"
-                  id="settings-mcp-approval-description"
-                >
-                  {mcpState?.approvalMode === 'full-access'
-                    ? 'AI agents can use all MCP tools without approval popups.'
-                    : mcpState?.approvalMode === 'always-ask'
-                      ? 'Every MCP action requires approval in a popup, including listing connections and reading terminal output.'
-                      : 'Approve access once per SSH session. Opening a saved connection also requires approval.'}
-                </p>
-              </div>
-              <div className="grid max-w-52 gap-2">
-                <Label htmlFor="settings-mcp-port">Port</Label>
-                <Input
-                  disabled={mcpBusy || mcpRunning}
-                  id="settings-mcp-port"
-                  onBlur={() => void commitMcpPort()}
-                  onChange={(event) => setMcpPort(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void commitMcpPort();
-                    }
-                  }}
-                  max="65535"
-                  min="1"
-                  type="number"
-                  value={mcpPort}
-                />
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                {mcpRunning
-                  ? `Running — connect an MCP client to ${mcpEndpoint}`
-                  : mcpEnabled
-                    ? 'MCP server is enabled and will start when Wormhole is ready.'
-                    : 'Stopped'}
-              </p>
-              <div className="grid gap-2">
-                <Label htmlFor="settings-mcp-endpoint">Endpoint</Label>
-                <div className="flex gap-2">
-                  <Input
-                    className="min-w-0"
-                    id="settings-mcp-endpoint"
-                    readOnly
-                    value={mcpEndpoint}
-                  />
-                  <Button
-                    className="shrink-0"
-                    disabled={mcpBusy}
-                    onClick={() => void copyMcpEndpoint()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    Copy
-                  </Button>
-                </div>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="settings-mcp-token">Bearer token</Label>
-                <div className="flex flex-wrap gap-2">
-                  <Input
-                    className="min-w-64 flex-1"
-                    id="settings-mcp-token"
-                    placeholder="•••••••• (hidden — click Reveal)"
-                    readOnly
-                    type={mcpTokenRevealed ? 'text' : 'password'}
-                    value={mcpTokenRevealed ? mcpToken : ''}
-                  />
-                  <Button
-                    disabled={mcpBusy}
-                    onClick={() => void revealMcpToken()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    {mcpTokenRevealed ? 'Hide' : 'Reveal'}
-                  </Button>
-                  <Button
-                    disabled={mcpBusy}
-                    onClick={() => void copyMcpToken()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    Copy
-                  </Button>
-                  <Button
-                    disabled={mcpBusy}
-                    onClick={() => void regenerateMcpToken()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    Regenerate
-                  </Button>
-                </div>
-              </div>
-              <div className="grid max-w-60 gap-2">
-                <Label htmlFor="settings-mcp-client">Client</Label>
-                <Select
-                  onValueChange={(value) => setMcpClient(value as McpClient)}
-                  value={mcpClient}
-                >
-                  <SelectTrigger id="settings-mcp-client" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="claude-code">Claude Code CLI</SelectItem>
-                    <SelectItem value="claude-desktop">Claude Desktop</SelectItem>
-                    <SelectItem value="codex">Codex</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {mcpConfigDetails.caption}
-              </p>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Reveal the token first to view it here, or use Copy config to copy a ready-to-paste
-                configuration with the current token.
-              </p>
-              <div className="grid gap-2">
-                <Label htmlFor="settings-mcp-config">{mcpConfigDetails.label}</Label>
-                <Textarea
-                  className="min-h-48 resize-none font-mono text-[11px]"
-                  id="settings-mcp-config"
-                  readOnly
-                  value={mcpConfig}
-                />
-                <Button
-                  className="w-fit"
-                  disabled={mcpBusy}
-                  onClick={() => void copyMcpConfig()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  Copy config
-                </Button>
-              </div>
-              {mcpError ? <p className="text-[11px] text-destructive">{mcpError}</p> : null}
-              {mcpMessage ? <p className="text-[11px] text-emerald-400">{mcpMessage}</p> : null}
-            </SettingsSection>
-          </SettingsTabPanel>
+          <LogsSettingsTab
+            logsInfo={logsInfo}
+            logsOpenBusy={logsOpenBusy}
+            retentionBusy={retentionBusy}
+            openCurrentLogFile={openCurrentLogFile}
+            openLogsFolder={openLogsFolder}
+            logsActionError={logsActionError}
+            savedLogLevel={savedLogLevel}
+            setSavedLogLevel={setSavedLogLevel}
+            commitLogRetention={commitLogRetention}
+            setRetentionDays={setRetentionDays}
+            retentionDays={retentionDays}
+            retentionError={retentionError}
+          />
+
+          <BackupSettingsTab
+            backupImportPickerBusy={backupImportPickerBusy}
+            setBackupSectionError={setBackupSectionError}
+            setBackupExportError={setBackupExportError}
+            setBackupExportResult={setBackupExportResult}
+            setBackupExportOpen={setBackupExportOpen}
+            chooseBackupForImport={chooseBackupForImport}
+            backupEncryptionRequired={backupEncryptionRequired}
+            backupSectionError={backupSectionError}
+          />
+
+          <McpSettingsTab
+            mcpEnabled={mcpEnabled}
+            handleMcpToggle={handleMcpToggle}
+            mcpBusy={mcpBusy}
+            mcpState={mcpState}
+            handleMcpApprovalMode={handleMcpApprovalMode}
+            mcpRunning={mcpRunning}
+            commitMcpPort={commitMcpPort}
+            setMcpPort={setMcpPort}
+            mcpPort={mcpPort}
+            mcpEndpoint={mcpEndpoint}
+            copyMcpEndpoint={copyMcpEndpoint}
+            mcpTokenRevealed={mcpTokenRevealed}
+            mcpToken={mcpToken}
+            revealMcpToken={revealMcpToken}
+            copyMcpToken={copyMcpToken}
+            regenerateMcpToken={regenerateMcpToken}
+            setMcpClient={setMcpClient}
+            mcpClient={mcpClient}
+            mcpConfigDetails={mcpConfigDetails}
+            mcpConfig={mcpConfig}
+            copyMcpConfig={copyMcpConfig}
+            mcpError={mcpError}
+            mcpMessage={mcpMessage}
+          />
         </div>
       </Tabs>
       {bitwardenCliDialog ? (
@@ -17993,315 +18781,35 @@ function SettingsPage({
         state={bitwardenExtensionUpdateDialog}
         title="Update Bitwarden extension"
       />
-      <Dialog onOpenChange={closeBackupExport} open={backupExportOpen}>
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Export backup</DialogTitle>
-            <DialogDescription>
-              Save all connection metadata and locally stored secrets in the Wormhole backup format.
-            </DialogDescription>
-          </DialogHeader>
-          {backupExportResult ? (
-            <div className="grid gap-4">
-              <div className="flex gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
-                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" />
-                <div className="grid gap-1">
-                  <p className="text-xs font-medium">Backup exported</p>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {backupExportResult.fileName} contains {backupExportResult.nodeCount} nodes,{' '}
-                    {backupExportResult.credentialCount} credentials,{' '}
-                    {backupExportResult.tunnelCount} tunnels, {backupExportResult.passwordCount}{' '}
-                    password
-                    {backupExportResult.passwordCount === 1 ? '' : 's'},{' '}
-                    {backupExportResult.privateKeyCount} private key
-                    {backupExportResult.privateKeyCount === 1 ? '' : 's'}, and{' '}
-                    {backupExportResult.tunnelPayloadCount} tunnel payload
-                    {backupExportResult.tunnelPayloadCount === 1 ? '' : 's'}. The file is{' '}
-                    {backupExportResult.encrypted ? 'encrypted' : 'plaintext'}.
-                  </p>
-                </div>
-              </div>
-              <DialogFooter>
-                <Button onClick={() => closeBackupExport(false)} size="sm" type="button">
-                  Close
-                </Button>
-              </DialogFooter>
-            </div>
-          ) : (
-            <form
-              className="grid gap-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void exportWormholeBackup();
-              }}
-            >
-              <div className="grid gap-2">
-                <Label htmlFor="backup-export-password">
-                  {backupEncryptionRequired
-                    ? 'Encryption password'
-                    : 'Encryption password (optional)'}
-                </Label>
-                <PasswordInput
-                  autoComplete="new-password"
-                  autoFocus
-                  disabled={backupExportBusy}
-                  id="backup-export-password"
-                  onChange={(event) => {
-                    const password = event.target.value;
-                    setBackupExportPassword(password);
-                    if (password.length === 0) setBackupExportConfirmation('');
-                  }}
-                  placeholder={
-                    backupEncryptionRequired
-                      ? 'Required to export SSH private keys'
-                      : 'Leave blank for a plaintext backup'
-                  }
-                  required={backupEncryptionRequired}
-                  value={backupExportPassword}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="backup-export-confirmation">Confirm password</Label>
-                <PasswordInput
-                  autoComplete="new-password"
-                  disabled={backupExportBusy || backupExportPassword.length === 0}
-                  id="backup-export-confirmation"
-                  onChange={(event) => setBackupExportConfirmation(event.target.value)}
-                  value={backupExportConfirmation}
-                />
-              </div>
-              {backupExportPassword.length === 0 ? (
-                backupEncryptionRequired ? (
-                  <div className="flex gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
-                    <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
-                    <p className="text-[11px] leading-relaxed text-destructive">
-                      A password is required because this workspace contains SSH private keys.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-                    <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-400" />
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      Without a password, connection names, passwords, and VPN payloads are readable
-                      in the JSON file.
-                    </p>
-                  </div>
-                )
-              ) : !backupExportPasswordValid ? (
-                <p className="text-[11px] text-destructive">The passwords do not match.</p>
-              ) : null}
-              {backupExportBusy ? (
-                <div aria-live="polite" className="grid gap-1.5">
-                  <div className="flex justify-between text-[11px] text-muted-foreground">
-                    <span>
-                      {backupExportCancelling
-                        ? 'Cancelling backup export…'
-                        : (backupExportProgress?.detail ?? 'Preparing backup export…')}
-                    </span>
-                    <span>{backupExportProgress?.percent ?? 0}%</span>
-                  </div>
-                  <progress
-                    aria-label="Backup export progress"
-                    className="h-2 w-full"
-                    max={100}
-                    value={backupExportProgress?.percent ?? 0}
-                  />
-                </div>
-              ) : null}
-              {backupExportError ? (
-                <p className="text-[11px] text-destructive">{backupExportError}</p>
-              ) : null}
-              <DialogFooter>
-                <Button
-                  disabled={backupExportCancelling}
-                  onClick={() => closeBackupExport(false)}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                >
-                  {backupExportBusy
-                    ? backupExportCancelling
-                      ? 'Cancelling…'
-                      : 'Cancel export'
-                    : 'Cancel'}
-                </Button>
-                <Button
-                  disabled={backupExportBusy || !backupExportPasswordValid}
-                  size="sm"
-                  type="submit"
-                >
-                  {backupExportBusy ? (
-                    <LoaderCircle className="animate-spin" data-icon="inline-start" />
-                  ) : (
-                    <Download data-icon="inline-start" />
-                  )}
-                  {backupExportBusy ? 'Exporting…' : 'Choose destination…'}
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
-      <Dialog onOpenChange={closeBackupImport} open={backupImportOpen}>
-        <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Import backup</DialogTitle>
-            <DialogDescription>
-              Merge a Wormhole backup into this workspace. Existing metadata and readable secrets
-              are preserved; missing or unreadable secrets can be repaired.
-            </DialogDescription>
-          </DialogHeader>
-          {backupImportSelection ? (
-            <div className="grid gap-4">
-              <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
-                <p className="truncate text-xs font-medium">{backupImportSelection.fileName}</p>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  Schema v{backupImportSelection.schemaVersion}
-                  {backupImportSelection.exportedAt
-                    ? ` · Exported ${new Date(backupImportSelection.exportedAt).toLocaleString()}`
-                    : ''}
-                  {' · '}
-                  {backupImportSelection.encrypted ? 'Encrypted' : 'Plaintext'}
-                </p>
-              </div>
-              {backupImportResult ? (
-                <div className="grid gap-3">
-                  <div className="flex gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
-                    <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" />
-                    <div className="grid gap-1">
-                      <p className="text-xs font-medium">Import complete</p>
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        {backupImportResult.nodesImported} nodes imported (
-                        {backupImportResult.nodesSkipped} skipped),{' '}
-                        {backupImportResult.credentialsImported} credentials imported (
-                        {backupImportResult.credentialsSkipped} skipped), and{' '}
-                        {backupImportResult.tunnelsImported} tunnels imported (
-                        {backupImportResult.tunnelsSkipped} skipped). Restored{' '}
-                        {backupImportResult.passwordsImported} password
-                        {backupImportResult.passwordsImported === 1 ? '' : 's'},{' '}
-                        {backupImportResult.privateKeysImported} private key
-                        {backupImportResult.privateKeysImported === 1 ? '' : 's'}, and{' '}
-                        {backupImportResult.tunnelPayloadsImported} tunnel payload
-                        {backupImportResult.tunnelPayloadsImported === 1 ? '' : 's'}.
-                      </p>
-                    </div>
-                  </div>
-                  {backupImportResult.warnings.length > 0 ? (
-                    <div className="grid gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-                      <p className="text-[11px] font-medium text-amber-300">
-                        {backupImportResult.warnings.length} import warning
-                        {backupImportResult.warnings.length === 1 ? '' : 's'}
-                      </p>
-                      <ul className="grid list-disc gap-1 pl-4 text-[10px] leading-relaxed text-muted-foreground">
-                        {backupImportResult.warnings.slice(0, 5).map((warning, index) => (
-                          <li key={`${index}:${warning}`}>{warning}</li>
-                        ))}
-                      </ul>
-                      {backupImportResult.warnings.length > 5 ? (
-                        <p className="text-[10px] text-muted-foreground">
-                          +{backupImportResult.warnings.length - 5} more. See the Wormhole log for
-                          the full list.
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <form
-                  className="grid gap-4"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void importWormholeBackup();
-                  }}
-                >
-                  {backupImportSelection.encrypted ? (
-                    <div className="grid gap-2">
-                      <Label htmlFor="backup-import-password">Backup password</Label>
-                      <PasswordInput
-                        autoComplete="current-password"
-                        autoFocus
-                        disabled={backupImportBusy}
-                        id="backup-import-password"
-                        onChange={(event) => setBackupImportPassword(event.target.value)}
-                        value={backupImportPassword}
-                      />
-                      <p className="text-[10px] leading-relaxed text-muted-foreground">
-                        Enter the password used when this backup was exported.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="flex gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-                      <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-400" />
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        This backup is plaintext. Its contents will still be restored into the
-                        platform-protected Wormhole stores.
-                      </p>
-                    </div>
-                  )}
-                  {backupImportBusy ? (
-                    <div aria-live="polite" className="grid gap-1.5">
-                      <div className="flex justify-between text-[11px] text-muted-foreground">
-                        <span>
-                          {backupImportCancelling
-                            ? 'Cancelling backup import…'
-                            : (backupImportProgress?.detail ?? 'Preparing backup import…')}
-                        </span>
-                        <span>{backupImportProgress?.percent ?? 0}%</span>
-                      </div>
-                      <progress
-                        aria-label="Backup import progress"
-                        className="h-2 w-full"
-                        max={100}
-                        value={backupImportProgress?.percent ?? 0}
-                      />
-                    </div>
-                  ) : null}
-                  <DialogFooter>
-                    <Button
-                      disabled={backupImportCancelling}
-                      onClick={() => closeBackupImport(false)}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {backupImportBusy
-                        ? backupImportCancelling
-                          ? 'Cancelling…'
-                          : 'Cancel import'
-                        : 'Cancel'}
-                    </Button>
-                    <Button
-                      disabled={
-                        backupImportBusy ||
-                        (backupImportSelection.encrypted && backupImportPassword.length === 0)
-                      }
-                      size="sm"
-                      type="submit"
-                    >
-                      {backupImportBusy ? (
-                        <LoaderCircle className="animate-spin" data-icon="inline-start" />
-                      ) : (
-                        <Upload data-icon="inline-start" />
-                      )}
-                      {backupImportBusy ? 'Importing…' : 'Import backup'}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              )}
-              {backupImportError ? (
-                <p className="text-[11px] text-destructive">{backupImportError}</p>
-              ) : null}
-              {backupImportResult ? (
-                <DialogFooter>
-                  <Button onClick={() => closeBackupImport(false)} size="sm" type="button">
-                    Close
-                  </Button>
-                </DialogFooter>
-              ) : null}
-            </div>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <BackupExportDialog
+        closeBackupExport={closeBackupExport}
+        backupExportOpen={backupExportOpen}
+        backupExportResult={backupExportResult}
+        exportWormholeBackup={exportWormholeBackup}
+        backupEncryptionRequired={backupEncryptionRequired}
+        backupExportBusy={backupExportBusy}
+        setBackupExportPassword={setBackupExportPassword}
+        setBackupExportConfirmation={setBackupExportConfirmation}
+        backupExportPassword={backupExportPassword}
+        backupExportConfirmation={backupExportConfirmation}
+        backupExportPasswordValid={backupExportPasswordValid}
+        backupExportCancelling={backupExportCancelling}
+        backupExportProgress={backupExportProgress}
+        backupExportError={backupExportError}
+      />
+      <BackupImportDialog
+        closeBackupImport={closeBackupImport}
+        backupImportOpen={backupImportOpen}
+        backupImportSelection={backupImportSelection}
+        backupImportResult={backupImportResult}
+        importWormholeBackup={importWormholeBackup}
+        backupImportBusy={backupImportBusy}
+        setBackupImportPassword={setBackupImportPassword}
+        backupImportPassword={backupImportPassword}
+        backupImportCancelling={backupImportCancelling}
+        backupImportProgress={backupImportProgress}
+        backupImportError={backupImportError}
+      />
       {secretDialog ? (
         <AuthSecretDialog
           busy={securityBusy}
@@ -18314,6 +18822,1521 @@ function SettingsPage({
         />
       ) : null}
     </section>
+  );
+}
+
+function BackupExportActions({
+  backupExportCancelling,
+  closeBackupExport,
+  backupExportBusy,
+  backupExportPasswordValid,
+}: {
+  backupExportCancelling: boolean;
+  closeBackupExport: (open: boolean) => void;
+  backupExportBusy: boolean;
+  backupExportPasswordValid: boolean;
+}) {
+  return (
+    <DialogFooter>
+      <Button
+        disabled={backupExportCancelling}
+        onClick={() => closeBackupExport(false)}
+        size="sm"
+        type="button"
+        variant="ghost"
+      >
+        {backupExportBusy ? (backupExportCancelling ? 'Cancelling…' : 'Cancel export') : 'Cancel'}
+      </Button>
+      <Button disabled={backupExportBusy || !backupExportPasswordValid} size="sm" type="submit">
+        {backupExportBusy ? (
+          <LoaderCircle className="animate-spin" data-icon="inline-start" />
+        ) : (
+          <Download data-icon="inline-start" />
+        )}
+        {backupExportBusy ? 'Exporting…' : 'Choose destination…'}
+      </Button>
+    </DialogFooter>
+  );
+}
+
+function BackupImportActions({
+  backupImportCancelling,
+  closeBackupImport,
+  backupImportBusy,
+  backupImportSelection,
+  backupImportPassword,
+}: {
+  backupImportCancelling: boolean;
+  closeBackupImport: (open: boolean) => void;
+  backupImportBusy: boolean;
+  backupImportSelection: WormholeBackupImportSelection;
+  backupImportPassword: string;
+}) {
+  return (
+    <DialogFooter>
+      <Button
+        disabled={backupImportCancelling}
+        onClick={() => closeBackupImport(false)}
+        size="sm"
+        type="button"
+        variant="ghost"
+      >
+        {backupImportBusy ? (backupImportCancelling ? 'Cancelling…' : 'Cancel import') : 'Cancel'}
+      </Button>
+      <Button
+        disabled={
+          backupImportBusy || (backupImportSelection.encrypted && backupImportPassword.length === 0)
+        }
+        size="sm"
+        type="submit"
+      >
+        {backupImportBusy ? (
+          <LoaderCircle className="animate-spin" data-icon="inline-start" />
+        ) : (
+          <Upload data-icon="inline-start" />
+        )}
+        {backupImportBusy ? 'Importing…' : 'Import backup'}
+      </Button>
+    </DialogFooter>
+  );
+}
+
+function BackupExportReceipt({
+  backupExportResult,
+  closeBackupExport,
+}: {
+  backupExportResult: WormholeBackupExportResult;
+  closeBackupExport: (open: boolean) => void;
+}) {
+  return (
+    <div className="grid gap-4">
+      <div className="flex gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" />
+        <div className="grid gap-1">
+          <p className="text-xs font-medium">Backup exported</p>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {backupExportResult.fileName} contains {backupExportResult.nodeCount} nodes,{' '}
+            {backupExportResult.credentialCount} credentials, {backupExportResult.tunnelCount}{' '}
+            tunnels, {backupExportResult.passwordCount} password
+            {backupExportResult.passwordCount === 1 ? '' : 's'},{' '}
+            {backupExportResult.privateKeyCount} private key
+            {backupExportResult.privateKeyCount === 1 ? '' : 's'}, and{' '}
+            {backupExportResult.tunnelPayloadCount} tunnel payload
+            {backupExportResult.tunnelPayloadCount === 1 ? '' : 's'}. The file is{' '}
+            {backupExportResult.encrypted ? 'encrypted' : 'plaintext'}.
+          </p>
+        </div>
+      </div>
+      <DialogFooter>
+        <Button onClick={() => closeBackupExport(false)} size="sm" type="button">
+          Close
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+function WindowsHelloSettings({
+  authState,
+  securityBusy,
+  handleFallbackChange,
+  helloFallback,
+  handleRefreshWindowsHello,
+}: {
+  authState: WormholeAuthState;
+  securityBusy: boolean;
+  handleFallbackChange: (value: string) => Promise<void>;
+  helloFallback: WormholeAuthFallback;
+  handleRefreshWindowsHello: () => Promise<void>;
+}) {
+  return (
+    <div className="space-y-3 rounded-lg border border-border/70 bg-card/40 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs font-medium">Windows Hello</p>
+        <Badge variant={authState.windowsHello.available ? 'default' : 'secondary'}>
+          {authState.windowsHello.available ? 'Available' : 'Unavailable'}
+        </Badge>
+      </div>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        {authState.windowsHello.message}
+      </p>
+      <div className="grid max-w-64 gap-2">
+        <Label htmlFor="settings-hello-fallback">If Windows Hello doesn't work</Label>
+        <Select
+          disabled={securityBusy}
+          onValueChange={(value) => void handleFallbackChange(value)}
+          value={helloFallback}
+        >
+          <SelectTrigger id="settings-hello-fallback" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="pin">PIN</SelectItem>
+            <SelectItem value="password">Password</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <Button
+        disabled={securityBusy}
+        onClick={() => void handleRefreshWindowsHello()}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        <RefreshCcw data-icon="inline-start" />
+        Check again
+      </Button>
+    </div>
+  );
+}
+
+function BrowserExtensionSettings({
+  browserExtensionEnabled,
+  browserExtensionBusy,
+  handleBrowserExtensionEnabledChange,
+  browserExtensionError,
+  browserExtensionStatus,
+  runBitwardenExtensionUpdate,
+  browserExtensionUpdateBusy,
+  importBitwardenExtensionZip,
+  importBitwardenExtensionFolder,
+}: {
+  browserExtensionEnabled: boolean;
+  browserExtensionBusy: boolean;
+  handleBrowserExtensionEnabledChange: (enabled: boolean) => Promise<void>;
+  browserExtensionError: string;
+  browserExtensionStatus: string;
+  runBitwardenExtensionUpdate: () => Promise<void>;
+  browserExtensionUpdateBusy: boolean;
+  importBitwardenExtensionZip: () => Promise<void>;
+  importBitwardenExtensionFolder: () => Promise<void>;
+}) {
+  return (
+    <SettingsSection title="Bitwarden — Browser extension">
+      <SettingsSwitch
+        checked={browserExtensionEnabled}
+        description="Use the official Bitwarden extension in Browser sessions opened with an HTTPS address."
+        disabled={browserExtensionBusy}
+        label="Enable Bitwarden in Browser windows"
+        onCheckedChange={(enabled) => void handleBrowserExtensionEnabledChange(enabled)}
+      />
+      <p
+        className={
+          browserExtensionError
+            ? 'text-[11px] leading-relaxed text-destructive'
+            : 'text-[11px] leading-relaxed text-muted-foreground'
+        }
+      >
+        {browserExtensionStatus}
+      </p>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        Turning this on installs the official extension automatically.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={browserExtensionBusy}
+          onClick={() => void runBitwardenExtensionUpdate()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {browserExtensionUpdateBusy ? 'Working…' : 'Update Extension'}
+        </Button>
+        <Button
+          disabled={browserExtensionBusy}
+          onClick={() => void importBitwardenExtensionZip()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Import ZIP
+        </Button>
+        <Button
+          disabled={browserExtensionBusy}
+          onClick={() => void importBitwardenExtensionFolder()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Use folder
+        </Button>
+      </div>
+    </SettingsSection>
+  );
+}
+
+function BackupSettingsTab({
+  backupImportPickerBusy,
+  setBackupSectionError,
+  setBackupExportError,
+  setBackupExportResult,
+  setBackupExportOpen,
+  chooseBackupForImport,
+  backupEncryptionRequired,
+  backupSectionError,
+}: {
+  backupImportPickerBusy: boolean;
+  setBackupSectionError: Dispatch<SetStateAction<string>>;
+  setBackupExportError: Dispatch<SetStateAction<string>>;
+  setBackupExportResult: Dispatch<SetStateAction<WormholeBackupExportResult | null>>;
+  setBackupExportOpen: Dispatch<SetStateAction<boolean>>;
+  chooseBackupForImport: () => Promise<void>;
+  backupEncryptionRequired: boolean;
+  backupSectionError: string;
+}) {
+  return (
+    <SettingsTabPanel value="backup">
+      <SettingsSection title="Workspace backup">
+        <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+          Export your connections, credentials, SSH keys, and VPN tunnels to a JSON file, or restore
+          a backup from another installation. Existing metadata and readable secrets are kept;
+          missing or unreadable secrets can be repaired from the backup.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={backupImportPickerBusy}
+            onClick={() => {
+              setBackupSectionError('');
+              setBackupExportError('');
+              setBackupExportResult(null);
+              setBackupExportOpen(true);
+            }}
+            size="sm"
+            type="button"
+          >
+            <Download data-icon="inline-start" />
+            Export backup…
+          </Button>
+          <Button
+            disabled={backupImportPickerBusy}
+            onClick={() => void chooseBackupForImport()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {backupImportPickerBusy ? (
+              <LoaderCircle className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <Upload data-icon="inline-start" />
+            )}
+            Import backup…
+          </Button>
+        </div>
+        <p className="max-w-2xl text-[11px] leading-relaxed text-muted-foreground">
+          {backupEncryptionRequired
+            ? 'This workspace contains SSH private keys, so exports require a password.'
+            : 'Add a password to encrypt every connection name and secret; plaintext exports contain readable credentials.'}
+        </p>
+        {backupSectionError ? (
+          <p className="text-[11px] text-destructive">{backupSectionError}</p>
+        ) : null}
+      </SettingsSection>
+    </SettingsTabPanel>
+  );
+}
+
+function BitwardenVaultActions({
+  bitwardenBusy,
+  refreshBitwardenCliStatus,
+  runBitwardenCliInstall,
+  bitwardenInstallBusy,
+  bitwardenCliStatus,
+  bitwardenEnabled,
+  setBitwardenError,
+  setBitwardenCliDialog,
+  bitwardenLoggedIn,
+  handleBitwardenCliSync,
+  handleBitwardenCliLogout,
+}: {
+  bitwardenBusy: boolean;
+  refreshBitwardenCliStatus: () => Promise<void>;
+  runBitwardenCliInstall: () => Promise<void>;
+  bitwardenInstallBusy: boolean;
+  bitwardenCliStatus: WormholeBitwardenCliStatus | null;
+  bitwardenEnabled: boolean;
+  setBitwardenError: Dispatch<SetStateAction<string>>;
+  setBitwardenCliDialog: Dispatch<SetStateAction<'login' | 'unlock' | null>>;
+  bitwardenLoggedIn: boolean;
+  handleBitwardenCliSync: () => Promise<void>;
+  handleBitwardenCliLogout: () => Promise<void>;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button
+        disabled={bitwardenBusy}
+        onClick={() => void refreshBitwardenCliStatus()}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        Refresh status
+      </Button>
+      <Button
+        disabled={bitwardenBusy}
+        onClick={() => void runBitwardenCliInstall()}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        {bitwardenInstallBusy ? 'Working…' : 'Update CLI'}
+      </Button>
+      {bitwardenCliStatus?.status === 'Unauthenticated' ? (
+        <Button
+          disabled={bitwardenBusy || !bitwardenEnabled}
+          onClick={() => {
+            setBitwardenError('');
+            setBitwardenCliDialog('login');
+          }}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Log in
+        </Button>
+      ) : null}
+      {bitwardenCliStatus?.status === 'Locked' ? (
+        <Button
+          disabled={bitwardenBusy || !bitwardenEnabled}
+          onClick={() => {
+            setBitwardenError('');
+            setBitwardenCliDialog('unlock');
+          }}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Unlock
+        </Button>
+      ) : null}
+      {bitwardenLoggedIn ? (
+        <>
+          <Button
+            disabled={bitwardenBusy || !bitwardenEnabled}
+            onClick={() => void handleBitwardenCliSync()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Sync
+          </Button>
+          <Button
+            disabled={bitwardenBusy || !bitwardenEnabled}
+            onClick={() => void handleBitwardenCliLogout()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Log out
+          </Button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function BackupImportDetails({
+  backupImportResult,
+}: {
+  backupImportResult: WormholeBackupImportResult;
+}) {
+  return (
+    <div className="grid gap-3">
+      <div className="flex gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" />
+        <div className="grid gap-1">
+          <p className="text-xs font-medium">Import complete</p>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {backupImportResult.nodesImported} nodes imported ({backupImportResult.nodesSkipped}{' '}
+            skipped), {backupImportResult.credentialsImported} credentials imported (
+            {backupImportResult.credentialsSkipped} skipped), and{' '}
+            {backupImportResult.tunnelsImported} tunnels imported (
+            {backupImportResult.tunnelsSkipped} skipped). Restored{' '}
+            {backupImportResult.passwordsImported} password
+            {backupImportResult.passwordsImported === 1 ? '' : 's'},{' '}
+            {backupImportResult.privateKeysImported} private key
+            {backupImportResult.privateKeysImported === 1 ? '' : 's'}, and{' '}
+            {backupImportResult.tunnelPayloadsImported} tunnel payload
+            {backupImportResult.tunnelPayloadsImported === 1 ? '' : 's'}.
+          </p>
+        </div>
+      </div>
+      {backupImportResult.warnings.length > 0 ? (
+        <div className="grid gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+          <p className="text-[11px] font-medium text-amber-300">
+            {backupImportResult.warnings.length} import warning
+            {backupImportResult.warnings.length === 1 ? '' : 's'}
+          </p>
+          <ul className="grid list-disc gap-1 pl-4 text-[10px] leading-relaxed text-muted-foreground">
+            {backupImportResult.warnings.slice(0, 5).map((warning, index) => (
+              <li key={`${index}:${warning}`}>{warning}</li>
+            ))}
+          </ul>
+          {backupImportResult.warnings.length > 5 ? (
+            <p className="text-[10px] text-muted-foreground">
+              +{backupImportResult.warnings.length - 5} more. See the Wormhole log for the full
+              list.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function LogsSettingsTab({
+  logsInfo,
+  logsOpenBusy,
+  retentionBusy,
+  openCurrentLogFile,
+  openLogsFolder,
+  logsActionError,
+  savedLogLevel,
+  setSavedLogLevel,
+  commitLogRetention,
+  setRetentionDays,
+  retentionDays,
+  retentionError,
+}: {
+  logsInfo: WormholeLogsInfo | null;
+  logsOpenBusy: boolean;
+  retentionBusy: boolean;
+  openCurrentLogFile: () => Promise<void>;
+  openLogsFolder: () => Promise<void>;
+  logsActionError: string;
+  savedLogLevel: LogLevel;
+  setSavedLogLevel: Dispatch<SetStateAction<LogLevel>>;
+  commitLogRetention: () => Promise<void>;
+  setRetentionDays: Dispatch<SetStateAction<string>>;
+  retentionDays: string;
+  retentionError: string;
+}) {
+  return (
+    <SettingsTabPanel forceMount value="logs">
+      <SettingsSection title="Current log">
+        <div className="grid gap-2">
+          <Label htmlFor="settings-log-file">Today&apos;s log file</Label>
+          <Input
+            id="settings-log-file"
+            readOnly
+            spellCheck={false}
+            value={logsInfo?.currentLogFilePath ?? 'Loading the current log path…'}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={logsOpenBusy || retentionBusy}
+            onClick={() => void openCurrentLogFile()}
+            size="sm"
+            type="button"
+          >
+            Open today&apos;s log
+          </Button>
+          <Button
+            disabled={logsOpenBusy || retentionBusy}
+            onClick={() => void openLogsFolder()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Open log folder
+          </Button>
+        </div>
+        {logsActionError ? <p className="text-[11px] text-destructive">{logsActionError}</p> : null}
+      </SettingsSection>
+
+      <LogLevelSetting
+        initialValue={savedLogLevel}
+        loaded={logsInfo !== null}
+        onSaved={setSavedLogLevel}
+      />
+
+      <SettingsSection title="Rotation">
+        <div className="grid max-w-52 gap-2">
+          <Label htmlFor="settings-retention">Retain daily log files</Label>
+          <Input
+            disabled={retentionBusy}
+            id="settings-retention"
+            max="365"
+            min="1"
+            onBlur={() => void commitLogRetention()}
+            onChange={(event) => setRetentionDays(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void commitLogRetention();
+              }
+            }}
+            type="number"
+            value={retentionDays}
+          />
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Logs rotate daily. Retention changes are saved now and apply after restarting Wormhole.
+        </p>
+        {retentionError ? <p className="text-[11px] text-destructive">{retentionError}</p> : null}
+      </SettingsSection>
+    </SettingsTabPanel>
+  );
+}
+
+function UpdatesSettingsTab({
+  update,
+  onSetAutoCheckForUpdates,
+  updateMessage,
+  updateAvailable,
+  onCheckForUpdates,
+  onInstallUpdate,
+  updateDismissible,
+  onDismissUpdate,
+  showReleaseNotes,
+}: {
+  update: WorkspaceUpdateState;
+  onSetAutoCheckForUpdates: (enabled: boolean) => void;
+  updateMessage: string;
+  updateAvailable: boolean;
+  onCheckForUpdates: () => void;
+  onInstallUpdate: () => void;
+  updateDismissible: boolean;
+  onDismissUpdate: () => void;
+  showReleaseNotes: boolean;
+}) {
+  return (
+    <SettingsTabPanel value="updates">
+      <SettingsSection title="Wormhole updates">
+        <p className="text-xs font-medium">Wormhole {update.currentVersion || '…'}</p>
+        <p className="text-[11px] text-muted-foreground">
+          {formatLastUpdateCheck(update.lastUpdateCheck)}
+        </p>
+        <SettingsSwitch
+          checked={update.autoCheckForUpdates}
+          description="Check for a newer Wormhole build when the app starts."
+          label="Automatically check for updates on startup"
+          onCheckedChange={onSetAutoCheckForUpdates}
+        />
+        {updateMessage ? (
+          <p className="text-[11px] text-muted-foreground">{updateMessage}</p>
+        ) : null}
+        {updateAvailable && window.wormhole?.platform === 'darwin' ? (
+          <p className="text-[11px] text-muted-foreground">{macUpdateInstructions}</p>
+        ) : null}
+        {update.downloadProgress !== null ? (
+          <div className="max-w-sm">
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-primary transition-[width]"
+                style={{
+                  width: `${Math.round(update.downloadProgress * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={update.busy} onClick={onCheckForUpdates} size="sm">
+            Check now
+          </Button>
+          <Button disabled={update.busy || !updateAvailable} onClick={onInstallUpdate} size="sm">
+            {window.wormhole?.platform === 'linux' ? 'Download AppImage' : 'Install update'}
+          </Button>
+          {updateDismissible ? (
+            <Button disabled={update.busy} onClick={onDismissUpdate} size="sm" variant="ghost">
+              Not now
+            </Button>
+          ) : null}
+        </div>
+      </SettingsSection>
+
+      <UpdateReleaseNotes showReleaseNotes={showReleaseNotes} update={update} />
+    </SettingsTabPanel>
+  );
+}
+
+function UpdateReleaseNotes({
+  showReleaseNotes,
+  update,
+}: {
+  showReleaseNotes: boolean;
+  update: WorkspaceUpdateState;
+}) {
+  return (
+    <SettingsSection title="Release notes">
+      {showReleaseNotes ? (
+        <p className="text-xs font-medium">Update available: {update.result?.latestVersion}</p>
+      ) : null}
+      <Card className="border-border/70 bg-card/40 p-4 shadow-none">
+        {showReleaseNotes ? (
+          <div className="text-[11px] leading-relaxed text-muted-foreground">
+            <ReleaseNotesMarkdown markdown={update.result?.releaseNotes ?? ''} />
+          </div>
+        ) : (
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {update.result?.checkFailed
+              ? "Couldn't reach the update server. Try again later."
+              : update.result?.latestVersion
+                ? "You're on the latest version."
+                : 'Update information will appear here when a new release is available.'}
+          </p>
+        )}
+      </Card>
+    </SettingsSection>
+  );
+}
+
+function SecuritySettingsTab({
+  authState,
+  securityBusy,
+  handleAuthMethodChange,
+  authMethod,
+  handleFallbackChange,
+  helloFallback,
+  handleRefreshWindowsHello,
+  handleIdleTimeoutChange,
+  idleTimeout,
+  handleSetSecret,
+  selectedSecretExists,
+  selectedSecretMethod,
+  handleTestUnlock,
+  securityError,
+  securityMessage,
+}: {
+  authState: WormholeAuthState | null;
+  securityBusy: boolean;
+  handleAuthMethodChange: (value: string) => Promise<void>;
+  authMethod: WormholeAuthMode;
+  handleFallbackChange: (value: string) => Promise<void>;
+  helloFallback: WormholeAuthFallback;
+  handleRefreshWindowsHello: () => Promise<void>;
+  handleIdleTimeoutChange: (value: string) => Promise<void>;
+  idleTimeout: number;
+  handleSetSecret: () => Promise<void>;
+  selectedSecretExists: boolean;
+  selectedSecretMethod: WormholeAuthFallback | null;
+  handleTestUnlock: () => Promise<void>;
+  securityError: string;
+  securityMessage: string;
+}) {
+  return (
+    <SettingsTabPanel value="security">
+      <SettingsSection
+        description="Ask for a PIN, password, or Windows Hello when Wormhole opens or is left idle."
+        title="App lock"
+      >
+        <WorkspaceLockStatus authState={authState} />
+        <div className="grid max-w-64 gap-2">
+          <Label htmlFor="settings-auth-method">How to unlock</Label>
+          <Select
+            disabled={!authState || securityBusy}
+            onValueChange={(value) => void handleAuthMethodChange(value)}
+            value={authMethod}
+          >
+            <SelectTrigger id="settings-auth-method" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="disabled">Disabled</SelectItem>
+              <SelectItem value="pin">PIN</SelectItem>
+              <SelectItem value="password">Password</SelectItem>
+              {window.wormhole?.platform === 'win32' ? (
+                <SelectItem value="windowsHello">Windows Hello</SelectItem>
+              ) : authMethod === 'windowsHello' ? (
+                <SelectItem disabled value="windowsHello">
+                  Windows Hello (Windows only)
+                </SelectItem>
+              ) : null}
+            </SelectContent>
+          </Select>
+        </div>
+
+        {authMethod === 'windowsHello' && authState ? (
+          <WindowsHelloSettings
+            authState={authState}
+            securityBusy={securityBusy}
+            handleFallbackChange={handleFallbackChange}
+            helloFallback={helloFallback}
+            handleRefreshWindowsHello={handleRefreshWindowsHello}
+          />
+        ) : null}
+
+        <div className="grid max-w-64 gap-2">
+          <Label htmlFor="settings-idle-timeout">Auto-lock after</Label>
+          <Select
+            disabled={!authState || securityBusy}
+            onValueChange={(value) => void handleIdleTimeoutChange(value)}
+            value={idleTimeout === null ? 'none' : String(idleTimeout)}
+          >
+            <SelectTrigger id="settings-idle-timeout" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">None</SelectItem>
+              <SelectItem value="1">1 minute</SelectItem>
+              <SelectItem value="5">5 minutes</SelectItem>
+              <SelectItem value="15">15 minutes</SelectItem>
+              <SelectItem value="30">30 minutes</SelectItem>
+              <SelectItem value="60">60 minutes</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={!authState || authMethod === 'disabled' || securityBusy}
+            onClick={() => void handleSetSecret()}
+            size="sm"
+            type="button"
+          >
+            {selectedSecretExists
+              ? `Change ${authSecretLabel(selectedSecretMethod!)}`
+              : `Set ${authSecretLabel(selectedSecretMethod ?? 'pin')}`}
+          </Button>
+          <Button
+            disabled={!authState || securityBusy}
+            onClick={() => void handleTestUnlock()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Test app lock
+          </Button>
+        </div>
+        {securityError ? <p className="text-[11px] text-destructive">{securityError}</p> : null}
+        {securityMessage ? <p className="text-[11px] text-emerald-400">{securityMessage}</p> : null}
+      </SettingsSection>
+    </SettingsTabPanel>
+  );
+}
+
+function WorkspaceLockStatus({ authState }: { authState: WormholeAuthState | null }) {
+  return (
+    <div className="space-y-2 rounded-lg border border-border/70 bg-card/40 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs font-medium">App lock</p>
+        <Badge variant={authState?.configured ? 'default' : 'secondary'}>
+          {authState?.configured ? 'Enabled' : 'Disabled'}
+        </Badge>
+      </div>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        {authState?.isCorrupted
+          ? "Wormhole can't read the saved lock. Set a new PIN or password."
+          : authState?.configured
+            ? `Unlock with ${authModeLabel(authState.mode)}.`
+            : 'Wormhole opens without asking you to unlock it.'}
+      </p>
+    </div>
+  );
+}
+
+function BackupProgress({
+  operation,
+  cancelling,
+  progress,
+}: {
+  operation: 'import' | 'export';
+  cancelling: boolean;
+  progress: WormholeOperationProgress | null;
+}) {
+  const percent = progress?.percent ?? 0;
+  const detail = cancelling
+    ? `Cancelling backup ${operation}…`
+    : (progress?.detail ?? `Preparing backup ${operation}…`);
+  return (
+    <div aria-live="polite" className="grid gap-1.5">
+      <div className="flex justify-between text-[11px] text-muted-foreground">
+        <span>{detail}</span>
+        <span>{percent}%</span>
+      </div>
+      <progress
+        aria-label={`Backup ${operation} progress`}
+        className="h-2 w-full"
+        max={100}
+        value={percent}
+      />
+    </div>
+  );
+}
+
+function BackupExportDialog({
+  closeBackupExport,
+  backupExportOpen,
+  backupExportResult,
+  exportWormholeBackup,
+  backupEncryptionRequired,
+  backupExportBusy,
+  setBackupExportPassword,
+  setBackupExportConfirmation,
+  backupExportPassword,
+  backupExportConfirmation,
+  backupExportPasswordValid,
+  backupExportCancelling,
+  backupExportProgress,
+  backupExportError,
+}: {
+  closeBackupExport: (open: boolean) => void;
+  backupExportOpen: boolean;
+  backupExportResult: WormholeBackupExportResult | null;
+  exportWormholeBackup: () => Promise<void>;
+  backupEncryptionRequired: boolean;
+  backupExportBusy: boolean;
+  setBackupExportPassword: Dispatch<SetStateAction<string>>;
+  setBackupExportConfirmation: Dispatch<SetStateAction<string>>;
+  backupExportPassword: string;
+  backupExportConfirmation: string;
+  backupExportPasswordValid: boolean;
+  backupExportCancelling: boolean;
+  backupExportProgress: WormholeOperationProgress | null;
+  backupExportError: string;
+}) {
+  return (
+    <Dialog onOpenChange={closeBackupExport} open={backupExportOpen}>
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Export backup</DialogTitle>
+          <DialogDescription>
+            Save all connection metadata and locally stored secrets in the Wormhole backup format.
+          </DialogDescription>
+        </DialogHeader>
+        {backupExportResult ? (
+          <BackupExportReceipt
+            backupExportResult={backupExportResult}
+            closeBackupExport={closeBackupExport}
+          />
+        ) : (
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void exportWormholeBackup();
+            }}
+          >
+            <div className="grid gap-2">
+              <Label htmlFor="backup-export-password">
+                {backupEncryptionRequired
+                  ? 'Encryption password'
+                  : 'Encryption password (optional)'}
+              </Label>
+              <PasswordInput
+                autoComplete="new-password"
+                autoFocus
+                disabled={backupExportBusy}
+                id="backup-export-password"
+                onChange={(event) => {
+                  const password = event.target.value;
+                  setBackupExportPassword(password);
+                  if (password.length === 0) setBackupExportConfirmation('');
+                }}
+                placeholder={
+                  backupEncryptionRequired
+                    ? 'Required to export SSH private keys'
+                    : 'Leave blank for a plaintext backup'
+                }
+                required={backupEncryptionRequired}
+                value={backupExportPassword}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="backup-export-confirmation">Confirm password</Label>
+              <PasswordInput
+                autoComplete="new-password"
+                disabled={backupExportBusy || backupExportPassword.length === 0}
+                id="backup-export-confirmation"
+                onChange={(event) => setBackupExportConfirmation(event.target.value)}
+                value={backupExportConfirmation}
+              />
+            </div>
+            <BackupPasswordNotice
+              backupExportPassword={backupExportPassword}
+              backupEncryptionRequired={backupEncryptionRequired}
+              backupExportPasswordValid={backupExportPasswordValid}
+            />
+            {backupExportBusy ? (
+              <BackupProgress
+                operation="export"
+                cancelling={backupExportCancelling}
+                progress={backupExportProgress}
+              />
+            ) : null}
+            {backupExportError ? (
+              <p className="text-[11px] text-destructive">{backupExportError}</p>
+            ) : null}
+            <BackupExportActions
+              backupExportCancelling={backupExportCancelling}
+              closeBackupExport={closeBackupExport}
+              backupExportBusy={backupExportBusy}
+              backupExportPasswordValid={backupExportPasswordValid}
+            />
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function BackupPasswordNotice({
+  backupExportPassword,
+  backupEncryptionRequired,
+  backupExportPasswordValid,
+}: {
+  backupExportPassword: string;
+  backupEncryptionRequired: boolean;
+  backupExportPasswordValid: boolean;
+}) {
+  return backupExportPassword.length === 0 ? (
+    backupEncryptionRequired ? (
+      <div className="flex gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+        <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
+        <p className="text-[11px] leading-relaxed text-destructive">
+          A password is required because this workspace contains SSH private keys.
+        </p>
+      </div>
+    ) : (
+      <div className="flex gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+        <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-400" />
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Without a password, connection names, passwords, and VPN payloads are readable in the JSON
+          file.
+        </p>
+      </div>
+    )
+  ) : !backupExportPasswordValid ? (
+    <p className="text-[11px] text-destructive">The passwords do not match.</p>
+  ) : null;
+}
+
+function McpSettingsTab({
+  mcpEnabled,
+  handleMcpToggle,
+  mcpBusy,
+  mcpState,
+  handleMcpApprovalMode,
+  mcpRunning,
+  commitMcpPort,
+  setMcpPort,
+  mcpPort,
+  mcpEndpoint,
+  copyMcpEndpoint,
+  mcpTokenRevealed,
+  mcpToken,
+  revealMcpToken,
+  copyMcpToken,
+  regenerateMcpToken,
+  setMcpClient,
+  mcpClient,
+  mcpConfigDetails,
+  mcpConfig,
+  copyMcpConfig,
+  mcpError,
+  mcpMessage,
+}: {
+  mcpEnabled: boolean;
+  handleMcpToggle: (enabled: boolean) => Promise<void>;
+  mcpBusy: boolean;
+  mcpState: WormholeMcpStatus | null;
+  handleMcpApprovalMode: (mode: WormholeMcpApprovalMode) => Promise<void>;
+  mcpRunning: boolean;
+  commitMcpPort: () => Promise<void>;
+  setMcpPort: Dispatch<SetStateAction<string>>;
+  mcpPort: string;
+  mcpEndpoint: string;
+  copyMcpEndpoint: () => Promise<void>;
+  mcpTokenRevealed: boolean;
+  mcpToken: string;
+  revealMcpToken: () => Promise<void>;
+  copyMcpToken: () => Promise<void>;
+  regenerateMcpToken: () => Promise<void>;
+  setMcpClient: Dispatch<SetStateAction<McpClient>>;
+  mcpClient: McpClient;
+  mcpConfigDetails: { label: string; caption: string };
+  mcpConfig: string;
+  copyMcpConfig: () => Promise<void>;
+  mcpError: string;
+  mcpMessage: string;
+}) {
+  return (
+    <SettingsTabPanel value="mcp">
+      <SettingsSection title="Local MCP server">
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          The local MCP server listens on localhost only and requires a bearer token. Choose when
+          Wormhole asks you to approve AI agent actions.
+        </p>
+        <SettingsSwitch
+          checked={mcpEnabled}
+          description="Start the localhost MCP server for this app session."
+          label="Enable MCP server"
+          onCheckedChange={(checked) => void handleMcpToggle(checked)}
+        />
+        <div className="grid max-w-md gap-2">
+          <Label htmlFor="settings-mcp-approval-mode">Approval mode</Label>
+          <Select
+            disabled={mcpBusy || !mcpState}
+            onValueChange={(value) => void handleMcpApprovalMode(value as WormholeMcpApprovalMode)}
+            value={mcpState?.approvalMode ?? 'first-access'}
+          >
+            <SelectTrigger
+              aria-describedby="settings-mcp-approval-description"
+              className="w-full"
+              id="settings-mcp-approval-mode"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="full-access">Full access</SelectItem>
+              <SelectItem value="always-ask">Always ask</SelectItem>
+              <SelectItem value="first-access">Ask on first access</SelectItem>
+            </SelectContent>
+          </Select>
+          <p
+            className="text-[11px] leading-relaxed text-muted-foreground"
+            id="settings-mcp-approval-description"
+          >
+            {mcpState?.approvalMode === 'full-access'
+              ? 'AI agents can use all MCP tools without approval popups.'
+              : mcpState?.approvalMode === 'always-ask'
+                ? 'Every MCP action requires approval in a popup, including listing connections and reading terminal output.'
+                : 'Approve access once per SSH session. Opening a saved connection also requires approval.'}
+          </p>
+        </div>
+        <div className="grid max-w-52 gap-2">
+          <Label htmlFor="settings-mcp-port">Port</Label>
+          <Input
+            disabled={mcpBusy || mcpRunning}
+            id="settings-mcp-port"
+            onBlur={() => void commitMcpPort()}
+            onChange={(event) => setMcpPort(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void commitMcpPort();
+              }
+            }}
+            max="65535"
+            min="1"
+            type="number"
+            value={mcpPort}
+          />
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          {mcpRunning
+            ? `Running — connect an MCP client to ${mcpEndpoint}`
+            : mcpEnabled
+              ? 'MCP server is enabled and will start when Wormhole is ready.'
+              : 'Stopped'}
+        </p>
+        <div className="grid gap-2">
+          <Label htmlFor="settings-mcp-endpoint">Endpoint</Label>
+          <div className="flex gap-2">
+            <Input className="min-w-0" id="settings-mcp-endpoint" readOnly value={mcpEndpoint} />
+            <Button
+              className="shrink-0"
+              disabled={mcpBusy}
+              onClick={() => void copyMcpEndpoint()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Copy
+            </Button>
+          </div>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="settings-mcp-token">Bearer token</Label>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              className="min-w-64 flex-1"
+              id="settings-mcp-token"
+              placeholder="•••••••• (hidden — click Reveal)"
+              readOnly
+              type={mcpTokenRevealed ? 'text' : 'password'}
+              value={mcpTokenRevealed ? mcpToken : ''}
+            />
+            <Button
+              disabled={mcpBusy}
+              onClick={() => void revealMcpToken()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              {mcpTokenRevealed ? 'Hide' : 'Reveal'}
+            </Button>
+            <Button
+              disabled={mcpBusy}
+              onClick={() => void copyMcpToken()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Copy
+            </Button>
+            <Button
+              disabled={mcpBusy}
+              onClick={() => void regenerateMcpToken()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Regenerate
+            </Button>
+          </div>
+        </div>
+        <div className="grid max-w-60 gap-2">
+          <Label htmlFor="settings-mcp-client">Client</Label>
+          <Select onValueChange={(value) => setMcpClient(value as McpClient)} value={mcpClient}>
+            <SelectTrigger id="settings-mcp-client" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="claude-code">Claude Code CLI</SelectItem>
+              <SelectItem value="claude-desktop">Claude Desktop</SelectItem>
+              <SelectItem value="codex">Codex</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {mcpConfigDetails.caption}
+        </p>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Reveal the token first to view it here, or use Copy config to copy a ready-to-paste
+          configuration with the current token.
+        </p>
+        <div className="grid gap-2">
+          <Label htmlFor="settings-mcp-config">{mcpConfigDetails.label}</Label>
+          <Textarea
+            className="min-h-48 resize-none font-mono text-[11px]"
+            id="settings-mcp-config"
+            readOnly
+            value={mcpConfig}
+          />
+          <Button
+            className="w-fit"
+            disabled={mcpBusy}
+            onClick={() => void copyMcpConfig()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Copy config
+          </Button>
+        </div>
+        {mcpError ? <p className="text-[11px] text-destructive">{mcpError}</p> : null}
+        {mcpMessage ? <p className="text-[11px] text-emerald-400">{mcpMessage}</p> : null}
+      </SettingsSection>
+    </SettingsTabPanel>
+  );
+}
+
+function BitwardenVaultSettings({
+  bitwardenEnabled,
+  bitwardenBusy,
+  handleBitwardenCliEnabledChange,
+  cancelScheduledBitwardenCliConfigSave,
+  handleBitwardenCliConfigSave,
+  bitwardenServerRegion,
+  setBitwardenPath,
+  scheduleBitwardenCliConfigSave,
+  bitwardenPath,
+  setBitwardenServerRegion,
+  currentBitwardenServerRegion,
+  bitwardenCliStatus,
+  bitwardenInstalledVersion,
+  bitwardenLastSyncStatus,
+  bitwardenAvailableCount,
+  bitwardenInstallError,
+  bitwardenError,
+  bitwardenCliDialog,
+  refreshBitwardenCliStatus,
+  runBitwardenCliInstall,
+  bitwardenInstallBusy,
+  setBitwardenError,
+  setBitwardenCliDialog,
+  bitwardenLoggedIn,
+  handleBitwardenCliSync,
+  handleBitwardenCliLogout,
+}: {
+  bitwardenEnabled: boolean;
+  bitwardenBusy: boolean;
+  handleBitwardenCliEnabledChange: (enabled: boolean) => Promise<void>;
+  cancelScheduledBitwardenCliConfigSave: () => void;
+  handleBitwardenCliConfigSave: (
+    path: string,
+    serverRegion: 'UnitedStates' | 'Europe' | 'Current',
+  ) => Promise<void>;
+  bitwardenServerRegion: 'UnitedStates' | 'Europe' | 'Current';
+  setBitwardenPath: Dispatch<SetStateAction<string>>;
+  scheduleBitwardenCliConfigSave: (
+    path: string,
+    serverRegion: 'UnitedStates' | 'Europe' | 'Current',
+  ) => void;
+  bitwardenPath: string;
+  setBitwardenServerRegion: Dispatch<SetStateAction<'UnitedStates' | 'Europe' | 'Current'>>;
+  currentBitwardenServerRegion: 'US' | 'EU' | null;
+  bitwardenCliStatus: WormholeBitwardenCliStatus | null;
+  bitwardenInstalledVersion: string;
+  bitwardenLastSyncStatus: string;
+  bitwardenAvailableCount: number | null;
+  bitwardenInstallError: string;
+  bitwardenError: string;
+  bitwardenCliDialog: 'login' | 'unlock' | null;
+  refreshBitwardenCliStatus: () => Promise<void>;
+  runBitwardenCliInstall: () => Promise<void>;
+  bitwardenInstallBusy: boolean;
+  setBitwardenError: Dispatch<SetStateAction<string>>;
+  setBitwardenCliDialog: Dispatch<SetStateAction<'login' | 'unlock' | null>>;
+  bitwardenLoggedIn: boolean;
+  handleBitwardenCliSync: () => Promise<void>;
+  handleBitwardenCliLogout: () => Promise<void>;
+}) {
+  return (
+    <SettingsSection title="Bitwarden — Credential vault">
+      <SettingsSwitch
+        checked={bitwardenEnabled}
+        description="Manage the Bitwarden vault used by SSH, RDP, VNC, and SMB credentials."
+        disabled={bitwardenBusy}
+        label="Enable Bitwarden Password Manager"
+        onCheckedChange={(enabled) => void handleBitwardenCliEnabledChange(enabled)}
+      />
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        Turning this on installs the official Bitwarden CLI automatically.
+      </p>
+      <div className="grid gap-2">
+        <Label htmlFor="settings-bitwarden-path">Bitwarden CLI path</Label>
+        <Input
+          disabled={bitwardenBusy}
+          id="settings-bitwarden-path"
+          onBlur={(event) => {
+            if (
+              event.relatedTarget instanceof Element &&
+              event.relatedTarget.closest('[data-slot="select-trigger"]')
+            ) {
+              return;
+            }
+            cancelScheduledBitwardenCliConfigSave();
+            void handleBitwardenCliConfigSave(event.currentTarget.value, bitwardenServerRegion);
+          }}
+          onChange={(event) => {
+            const path = event.target.value;
+            setBitwardenPath(path);
+            scheduleBitwardenCliConfigSave(path, bitwardenServerRegion);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.currentTarget.blur();
+          }}
+          placeholder="bw"
+          spellCheck={false}
+          value={bitwardenPath}
+        />
+      </div>
+      <div className="grid gap-2">
+        <Label>Server region</Label>
+        <Select
+          disabled={bitwardenBusy}
+          onValueChange={(value) => {
+            const serverRegion = value as 'UnitedStates' | 'Europe' | 'Current';
+            cancelScheduledBitwardenCliConfigSave();
+            setBitwardenServerRegion(serverRegion);
+            void handleBitwardenCliConfigSave(bitwardenPath, serverRegion);
+          }}
+          value={bitwardenServerRegion}
+        >
+          <SelectTrigger className="w-full sm:max-w-[280px]">
+            <SelectValue>
+              {bitwardenServerRegion === 'Current'
+                ? formatBitwardenCurrentServerLabel(currentBitwardenServerRegion)
+                : undefined}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="UnitedStates">bitwarden.com (US)</SelectItem>
+            <SelectItem value="Europe">bitwarden.eu (EU)</SelectItem>
+            <SelectItem value="Current">
+              {formatBitwardenCurrentServerLabel(currentBitwardenServerRegion)}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {bitwardenCliStatus ? (
+        <div className="grid gap-1 text-[11px] leading-relaxed text-muted-foreground">
+          <p>
+            Status:{' '}
+            <span className="text-foreground">
+              {formatBitwardenLoginStatus(bitwardenCliStatus.status)}
+            </span>
+          </p>
+          <p>
+            Vault:{' '}
+            <span className="text-foreground">
+              {formatBitwardenVaultStatus(bitwardenCliStatus.status)}
+            </span>
+          </p>
+          {bitwardenCliStatus.userEmail ? (
+            <p>
+              Account: <span className="text-foreground">{bitwardenCliStatus.userEmail}</span>
+            </p>
+          ) : null}
+          {bitwardenCliStatus.serverUrl ? (
+            <p>
+              Server: <span className="text-foreground">{bitwardenCliStatus.serverUrl}</span>
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">
+          No status available. Connect to Bitwarden to see your vault.
+        </p>
+      )}
+      {bitwardenInstalledVersion ? (
+        <p className="text-[11px] text-muted-foreground">
+          Installed bw CLI {bitwardenInstalledVersion}
+        </p>
+      ) : null}
+      {bitwardenLastSyncStatus ? (
+        <p className="text-[11px] text-muted-foreground">
+          {bitwardenLastSyncStatus}
+          {bitwardenAvailableCount !== null ? ` · ${bitwardenAvailableCount} logins` : ''}
+        </p>
+      ) : null}
+      {bitwardenInstallError ? (
+        <p className="text-[11px] text-destructive">{bitwardenInstallError}</p>
+      ) : null}
+      {bitwardenError && !bitwardenCliDialog ? (
+        <p className="text-[11px] text-destructive">{bitwardenError}</p>
+      ) : null}
+      <BitwardenVaultActions
+        bitwardenBusy={bitwardenBusy}
+        refreshBitwardenCliStatus={refreshBitwardenCliStatus}
+        runBitwardenCliInstall={runBitwardenCliInstall}
+        bitwardenInstallBusy={bitwardenInstallBusy}
+        bitwardenCliStatus={bitwardenCliStatus}
+        bitwardenEnabled={bitwardenEnabled}
+        setBitwardenError={setBitwardenError}
+        setBitwardenCliDialog={setBitwardenCliDialog}
+        bitwardenLoggedIn={bitwardenLoggedIn}
+        handleBitwardenCliSync={handleBitwardenCliSync}
+        handleBitwardenCliLogout={handleBitwardenCliLogout}
+      />
+    </SettingsSection>
+  );
+}
+
+function BackupImportDialog({
+  closeBackupImport,
+  backupImportOpen,
+  backupImportSelection,
+  backupImportResult,
+  importWormholeBackup,
+  backupImportBusy,
+  setBackupImportPassword,
+  backupImportPassword,
+  backupImportCancelling,
+  backupImportProgress,
+  backupImportError,
+}: {
+  closeBackupImport: (open: boolean) => void;
+  backupImportOpen: boolean;
+  backupImportSelection: WormholeBackupImportSelection | null;
+  backupImportResult: WormholeBackupImportResult | null;
+  importWormholeBackup: () => Promise<void>;
+  backupImportBusy: boolean;
+  setBackupImportPassword: Dispatch<SetStateAction<string>>;
+  backupImportPassword: string;
+  backupImportCancelling: boolean;
+  backupImportProgress: WormholeOperationProgress | null;
+  backupImportError: string;
+}) {
+  return (
+    <Dialog onOpenChange={closeBackupImport} open={backupImportOpen}>
+      <DialogContent className="border-border/70 bg-card text-card-foreground sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Import backup</DialogTitle>
+          <DialogDescription>
+            Merge a Wormhole backup into this workspace. Existing metadata and readable secrets are
+            preserved; missing or unreadable secrets can be repaired.
+          </DialogDescription>
+        </DialogHeader>
+        {backupImportSelection ? (
+          <div className="grid gap-4">
+            <BackupImportSummary backupImportSelection={backupImportSelection} />
+            {backupImportResult ? (
+              <BackupImportDetails backupImportResult={backupImportResult} />
+            ) : (
+              <form
+                className="grid gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void importWormholeBackup();
+                }}
+              >
+                {backupImportSelection.encrypted ? (
+                  <div className="grid gap-2">
+                    <Label htmlFor="backup-import-password">Backup password</Label>
+                    <PasswordInput
+                      autoComplete="current-password"
+                      autoFocus
+                      disabled={backupImportBusy}
+                      id="backup-import-password"
+                      onChange={(event) => setBackupImportPassword(event.target.value)}
+                      value={backupImportPassword}
+                    />
+                    <p className="text-[10px] leading-relaxed text-muted-foreground">
+                      Enter the password used when this backup was exported.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+                    <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-400" />
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      This backup is plaintext. Its contents will still be restored into the
+                      platform-protected Wormhole stores.
+                    </p>
+                  </div>
+                )}
+                {backupImportBusy ? (
+                  <BackupProgress
+                    operation="import"
+                    cancelling={backupImportCancelling}
+                    progress={backupImportProgress}
+                  />
+                ) : null}
+                <BackupImportActions
+                  backupImportCancelling={backupImportCancelling}
+                  closeBackupImport={closeBackupImport}
+                  backupImportBusy={backupImportBusy}
+                  backupImportSelection={backupImportSelection}
+                  backupImportPassword={backupImportPassword}
+                />
+              </form>
+            )}
+            {backupImportError ? (
+              <p className="text-[11px] text-destructive">{backupImportError}</p>
+            ) : null}
+            {backupImportResult ? (
+              <DialogFooter>
+                <Button onClick={() => closeBackupImport(false)} size="sm" type="button">
+                  Close
+                </Button>
+              </DialogFooter>
+            ) : null}
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function BackupImportSummary({
+  backupImportSelection,
+}: {
+  backupImportSelection: WormholeBackupImportSelection;
+}) {
+  return (
+    <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
+      <p className="truncate text-xs font-medium">{backupImportSelection.fileName}</p>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        Schema v{backupImportSelection.schemaVersion}
+        {backupImportSelection.exportedAt
+          ? ` · Exported ${new Date(backupImportSelection.exportedAt).toLocaleString()}`
+          : ''}
+        {' · '}
+        {backupImportSelection.encrypted ? 'Encrypted' : 'Plaintext'}
+      </p>
+    </div>
   );
 }
 

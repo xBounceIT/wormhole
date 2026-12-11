@@ -6,6 +6,7 @@ import {
   useState,
   type MouseEventHandler,
   type ReactNode,
+  type RefObject,
   type Ref,
 } from 'react';
 import {
@@ -80,6 +81,50 @@ export function WebSurface({ loadingFallbackShown, ...props }: WebSurfaceProps) 
   );
 }
 
+function browserPresentation(
+  session: WebSessionSurface,
+  isActive: boolean,
+  isAuthorized: boolean,
+  connectionCovered: boolean,
+  isOccluded: boolean,
+  captureWhenOccluded: boolean,
+) {
+  const browser = session.webBrowser;
+  const vpnInterrupted =
+    browser?.vpnStatus === 'reconnecting' || browser?.vpnStatus === 'disconnected';
+  const tab = browser?.tabs.find((candidate) => candidate.id === browser.activeTabId);
+  // A WebContentsView is above the renderer, so attach it after the loading layer fades.
+  const available =
+    isActive && isAuthorized && session.status === 'connected' && !connectionCovered;
+  const ready = available && !isOccluded;
+  const blank = tab?.url === 'about:blank';
+  const warning = tab?.certificateWarning;
+  const warningId = warning?.id;
+  const showBitwarden = Boolean(session.bitwardenVaultAvailable || session.bitwardenPopupUrl);
+  const canShowPage = !blank && !tab?.error && !warning;
+  const visible = ready && canShowPage;
+  const showPreview = available && isOccluded && captureWhenOccluded && canShowPage;
+  const currentAddress =
+    tab?.url ||
+    session.webUrl ||
+    `${session.protocol}://${session.host}${session.port ? `:${session.port}` : ''}`;
+  const initialAddress = currentAddress === 'about:blank' ? '' : currentAddress;
+  return {
+    vpnInterrupted,
+    tab,
+    available,
+    ready,
+    blank,
+    warning,
+    warningId,
+    showBitwarden,
+    visible,
+    showPreview,
+    currentAddress,
+    initialAddress,
+  };
+}
+
 function WebSurfaceContent({
   session,
   isActive,
@@ -98,25 +143,27 @@ function WebSurfaceContent({
   const browserActions = useContext(BrowserActionsContext);
   const bookmarks = browserActions?.bookmarks(session.id);
   const browser = session.webBrowser;
-  const vpnInterrupted =
-    browser?.vpnStatus === 'reconnecting' || browser?.vpnStatus === 'disconnected';
-  const tab = browser?.tabs.find((candidate) => candidate.id === browser.activeTabId);
-  // A WebContentsView is above the renderer, so attach it after the loading layer fades.
-  const available =
-    isActive && isAuthorized && session.status === 'connected' && !connectionCovered;
-  const ready = available && !isOccluded;
-  const blank = tab?.url === 'about:blank';
-  const warning = tab?.certificateWarning;
-  const warningId = warning?.id;
-  const showBitwarden = Boolean(session.bitwardenVaultAvailable || session.bitwardenPopupUrl);
-  const visible = ready && !blank && !tab?.error && !warning;
-  const showPreview =
-    available && isOccluded && captureWhenOccluded && !blank && !tab?.error && !warning;
-  const currentAddress =
-    tab?.url ||
-    session.webUrl ||
-    `${session.protocol}://${session.host}${session.port ? `:${session.port}` : ''}`;
-  const initialAddress = currentAddress === 'about:blank' ? '' : currentAddress;
+  const {
+    vpnInterrupted,
+    tab,
+    available,
+    ready,
+    blank,
+    warning,
+    warningId,
+    showBitwarden,
+    visible,
+    showPreview,
+    currentAddress,
+    initialAddress,
+  } = browserPresentation(
+    session,
+    isActive,
+    isAuthorized,
+    connectionCovered,
+    isOccluded,
+    captureWhenOccluded,
+  );
   const [address, setAddress] = useState(initialAddress);
   const [commandError, setCommandError] = useState('');
   const pageKey = `${session.id}:${tab?.id ?? ''}`;
@@ -247,75 +294,25 @@ function WebSurfaceContent({
             />
             <BrowserVpnStatus session={session} ready={ready} command={command} />
           </div>
-          <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:gap-1 @max-[340px]:px-2">
-            <BrowserHistoryButtons
-              ready={ready}
-              tab={tab}
-              session={session}
-              blank={blank}
-              command={command}
-            />
-            <BrowserAddressField
-              ready={ready}
-              tab={tab}
-              currentAddress={currentAddress}
-              address={address}
-              setAddress={setAddress}
-              addressRef={addressRef}
-              command={command}
-            />
-            {browserActions ? (
-              <ToolbarButton
-                disabled={
-                  !ready ||
-                  !tab ||
-                  blank ||
-                  tab.isLoading ||
-                  !!tab.error ||
-                  !!warning ||
-                  vpnInterrupted
-                }
-                label="Bookmark this page"
-                onClick={(event) => {
-                  if (tab) browserActions.addBookmark(session.id, tab.id, event.currentTarget);
-                }}
-              >
-                <BookmarkPlus />
-              </ToolbarButton>
-            ) : null}
-            {session.protocol === 'https' ? (
-              <div className="flex shrink-0 items-center gap-0.5">
-                <ToolbarButton
-                  disabled={!visible}
-                  label="Decrease text size"
-                  onClick={() => command('zoom-out')}
-                >
-                  <span aria-hidden="true" className="text-xs font-semibold">
-                    A−
-                  </span>
-                </ToolbarButton>
-                <ToolbarButton
-                  disabled={!visible}
-                  label="Increase text size"
-                  onClick={() => command('zoom-in')}
-                >
-                  <span aria-hidden="true" className="text-xs font-semibold">
-                    A+
-                  </span>
-                </ToolbarButton>
-              </div>
-            ) : null}
-            {showBitwarden ? (
-              <ToolbarButton
-                buttonRef={bitwardenButtonRef}
-                disabled={!ready}
-                label={bitwardenOpen ? 'Close Bitwarden' : 'Open Bitwarden'}
-                onClick={() => toggleBitwarden()}
-              >
-                <img alt="" className="size-4" src={bitwardenIcon} />
-              </ToolbarButton>
-            ) : null}
-          </header>
+          <BrowserNavigationToolbar
+            ready={ready}
+            tab={tab}
+            session={session}
+            blank={blank}
+            command={command}
+            currentAddress={currentAddress}
+            address={address}
+            setAddress={setAddress}
+            addressRef={addressRef}
+            browserActions={browserActions}
+            warning={warning}
+            vpnInterrupted={vpnInterrupted}
+            visible={visible}
+            showBitwarden={showBitwarden}
+            bitwardenButtonRef={bitwardenButtonRef}
+            bitwardenOpen={bitwardenOpen}
+            toggleBitwarden={toggleBitwarden}
+          />
           {browserActions && bookmarks ? (
             <BrowserBookmarkBar
               disabled={!ready || vpnInterrupted}
@@ -338,32 +335,184 @@ function WebSurfaceContent({
         </>
       ) : null}
 
-      <div
-        aria-label="Web browser canvas"
-        aria-labelledby={tab && !chromeHidden ? `web-tab-${tab.id}` : undefined}
-        className="relative min-h-0 flex-1 overflow-hidden"
-        id={panelId}
-        ref={surfaceRef}
-        role="tabpanel"
-      >
-        {available && captureWhenOccluded && preview?.pageKey === pageKey ? (
-          <img
-            alt=""
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 size-full"
-            src={preview.image}
-          />
-        ) : null}
-        <WebPageStatus
-          session={session}
-          tab={tab}
-          ready={ready}
-          command={command}
-          certificateBackRef={certificateBackRef}
-          onReconnect={onReconnect}
-        />
-      </div>
+      <BrowserCanvas
+        tab={tab}
+        chromeHidden={chromeHidden}
+        panelId={panelId}
+        surfaceRef={surfaceRef}
+        available={available}
+        captureWhenOccluded={captureWhenOccluded}
+        preview={preview}
+        pageKey={pageKey}
+        session={session}
+        ready={ready}
+        command={command}
+        certificateBackRef={certificateBackRef}
+        onReconnect={onReconnect}
+      />
     </section>
+  );
+}
+
+function BrowserCanvas({
+  tab,
+  chromeHidden,
+  panelId,
+  surfaceRef,
+  available,
+  captureWhenOccluded,
+  preview,
+  pageKey,
+  session,
+  ready,
+  command,
+  certificateBackRef,
+  onReconnect,
+}: {
+  tab: BrowserTab | undefined;
+  chromeHidden: boolean;
+  panelId: string;
+  surfaceRef: RefObject<HTMLDivElement | null>;
+  available: boolean;
+  captureWhenOccluded: boolean;
+  preview: { id: string; image: string; pageKey: string } | undefined;
+  pageKey: string;
+  session: WebSessionSurface;
+  ready: boolean;
+  command: BrowserCommand;
+  certificateBackRef: RefObject<HTMLButtonElement | null>;
+  onReconnect: (sessionId: string) => void;
+}) {
+  return (
+    <div
+      aria-label="Web browser canvas"
+      aria-labelledby={tab && !chromeHidden ? `web-tab-${tab.id}` : undefined}
+      className="relative min-h-0 flex-1 overflow-hidden"
+      id={panelId}
+      ref={surfaceRef}
+      role="tabpanel"
+    >
+      {available && captureWhenOccluded && preview?.pageKey === pageKey ? (
+        <img
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 size-full"
+          src={preview.image}
+        />
+      ) : null}
+      <WebPageStatus
+        session={session}
+        tab={tab}
+        ready={ready}
+        command={command}
+        certificateBackRef={certificateBackRef}
+        onReconnect={onReconnect}
+      />
+    </div>
+  );
+}
+
+function BrowserNavigationToolbar({
+  ready,
+  tab,
+  session,
+  blank,
+  command,
+  currentAddress,
+  address,
+  setAddress,
+  addressRef,
+  browserActions,
+  warning,
+  vpnInterrupted,
+  visible,
+  showBitwarden,
+  bitwardenButtonRef,
+  bitwardenOpen,
+  toggleBitwarden,
+}: {
+  ready: boolean;
+  tab: BrowserTab | undefined;
+  session: WebSessionSurface;
+  blank: boolean;
+  command: BrowserCommand;
+  currentAddress: string;
+  address: string;
+  setAddress: (value: string) => void;
+  addressRef: RefObject<HTMLInputElement | null>;
+  browserActions: React.ContextType<typeof BrowserActionsContext>;
+  warning: BrowserTab['certificateWarning'];
+  vpnInterrupted: boolean;
+  visible: boolean;
+  showBitwarden: boolean;
+  bitwardenButtonRef: RefObject<HTMLButtonElement | null>;
+  bitwardenOpen: boolean;
+  toggleBitwarden: () => void;
+}) {
+  return (
+    <header className="flex min-h-11 shrink-0 items-center gap-1.5 bg-[var(--browser-toolbar)] px-2.5 @max-[340px]:gap-1 @max-[340px]:px-2">
+      <BrowserHistoryButtons
+        ready={ready}
+        tab={tab}
+        session={session}
+        blank={blank}
+        command={command}
+      />
+      <BrowserAddressField
+        ready={ready}
+        tab={tab}
+        currentAddress={currentAddress}
+        address={address}
+        setAddress={setAddress}
+        addressRef={addressRef}
+        command={command}
+      />
+      {browserActions ? (
+        <ToolbarButton
+          disabled={
+            !ready || !tab || blank || tab.isLoading || !!tab.error || !!warning || vpnInterrupted
+          }
+          label="Bookmark this page"
+          onClick={(event) => {
+            if (tab) browserActions.addBookmark(session.id, tab.id, event.currentTarget);
+          }}
+        >
+          <BookmarkPlus />
+        </ToolbarButton>
+      ) : null}
+      {session.protocol === 'https' ? (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <ToolbarButton
+            disabled={!visible}
+            label="Decrease text size"
+            onClick={() => command('zoom-out')}
+          >
+            <span aria-hidden="true" className="text-xs font-semibold">
+              A−
+            </span>
+          </ToolbarButton>
+          <ToolbarButton
+            disabled={!visible}
+            label="Increase text size"
+            onClick={() => command('zoom-in')}
+          >
+            <span aria-hidden="true" className="text-xs font-semibold">
+              A+
+            </span>
+          </ToolbarButton>
+        </div>
+      ) : null}
+      {showBitwarden ? (
+        <ToolbarButton
+          buttonRef={bitwardenButtonRef}
+          disabled={!ready}
+          label={bitwardenOpen ? 'Close Bitwarden' : 'Open Bitwarden'}
+          onClick={() => toggleBitwarden()}
+        >
+          <img alt="" className="size-4" src={bitwardenIcon} />
+        </ToolbarButton>
+      ) : null}
+    </header>
   );
 }
 

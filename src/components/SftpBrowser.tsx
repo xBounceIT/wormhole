@@ -13,6 +13,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
+  type SetStateAction,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
@@ -515,71 +517,36 @@ export function SftpFilePane({
 
       <SftpPathBar pane={pane} state={state} busy={busy} onNavigate={onNavigate} />
 
-      {sessionId && treeVisible && state.path ? (
-        <SftpDirectoryTree
-          sessionId={sessionId}
-          pane={pane}
-          path={state.path}
-          rootEntries={entries}
-          height={treeHeight}
-          onHeightChange={setTreeHeight}
-          search={treeSearch}
-          onSearchChange={setTreeSearch}
-          sortColumn={treeSort.column}
-          ascending={treeSort.ascending}
-          onSort={changeTreeSort}
-          revision={`${revision}:${treeRefresh}`}
-          onNavigate={onNavigate}
-          onDrop={handleDrop}
-        />
-      ) : null}
+      <SftpPaneTree
+        sessionId={sessionId}
+        treeVisible={treeVisible}
+        state={state}
+        pane={pane}
+        entries={entries}
+        treeHeight={treeHeight}
+        setTreeHeight={setTreeHeight}
+        treeSearch={treeSearch}
+        setTreeSearch={setTreeSearch}
+        treeSort={treeSort}
+        changeTreeSort={changeTreeSort}
+        revision={revision}
+        treeRefresh={treeRefresh}
+        onNavigate={onNavigate}
+        handleDrop={handleDrop}
+      />
 
-      <div className="flex shrink-0 flex-wrap items-center gap-1">
-        <IconButton label="Home" onClick={() => onNavigate('')}>
-          <House />
-        </IconButton>
-        <IconButton
-          label={treeVisible ? 'Hide directory tree' : 'Show directory tree'}
-          aria-pressed={treeVisible}
-          variant="ghost"
-          className="text-muted-foreground aria-pressed:selected-surface"
-          onClick={() => setTreeVisible((current) => !current)}
-          type="button"
-        >
-          <FolderTree />
-        </IconButton>
-        <IconButton disabled={busy} label="Refresh" onClick={refreshPane}>
-          <RefreshCcw className={busy ? 'animate-spin' : undefined} />
-        </IconButton>
-        <IconButton
-          label="New folder"
-          disabled={busy || !state.path}
-          onClick={() => {
-            setPrompt('folder');
-            setPromptValue('');
-          }}
-        >
-          <FolderPlus />
-        </IconButton>
-        <IconButton
-          label="New file"
-          disabled={busy || !state.path}
-          onClick={() => {
-            setPrompt('file');
-            setPromptValue('');
-          }}
-        >
-          <FilePlus2 />
-        </IconButton>
-        <IconButton
-          label="Delete selected"
-          disabled={busy || selectedEntries.length === 0}
-          onClick={() => setConfirmDelete(true)}
-        >
-          <Trash2 />
-        </IconButton>
-        {busy ? <LoaderCircle className="ml-2 size-4 animate-spin text-muted-foreground" /> : null}
-      </div>
+      <SftpPaneToolbar
+        onNavigate={onNavigate}
+        treeVisible={treeVisible}
+        setTreeVisible={setTreeVisible}
+        busy={busy}
+        refreshPane={refreshPane}
+        state={state}
+        setPrompt={setPrompt}
+        setPromptValue={setPromptValue}
+        selectedEntries={selectedEntries}
+        setConfirmDelete={setConfirmDelete}
+      />
 
       <div
         className="min-h-0 flex-1 overflow-auto rounded-sm border border-border [scrollbar-gutter:stable]"
@@ -860,39 +827,14 @@ export function SftpFilePane({
         <p className="shrink-0 pt-2 text-[11px] text-destructive">{state.error}</p>
       ) : null}
 
-      {prompt ? (
-        <div className="absolute inset-0 z-20 grid place-items-center bg-background/75 p-4 backdrop-blur-[1px]">
-          <form
-            className="w-full max-w-xs border border-border bg-card p-4 shadow-xl"
-            data-dialog-surface=""
-            onSubmit={(event) => {
-              event.preventDefault();
-              submitPrompt();
-            }}
-          >
-            <p className="text-sm font-semibold">New {prompt === 'folder' ? 'folder' : 'file'}</p>
-            <p className="mt-1 text-xs text-muted-foreground">Create it in {state.path}</p>
-            <Input
-              autoFocus
-              className="mt-3"
-              onChange={(event) => setPromptValue(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') setPrompt(undefined);
-              }}
-              placeholder="Name"
-              value={promptValue}
-            />
-            <div className="mt-4 flex justify-end gap-2">
-              <Button onClick={() => setPrompt(undefined)} size="sm" type="button" variant="ghost">
-                Cancel
-              </Button>
-              <Button disabled={!promptValue.trim()} size="sm" type="submit">
-                Create
-              </Button>
-            </div>
-          </form>
-        </div>
-      ) : null}
+      <SftpCreateEntryDialog
+        prompt={prompt}
+        submitPrompt={submitPrompt}
+        state={state}
+        setPromptValue={setPromptValue}
+        setPrompt={setPrompt}
+        promptValue={promptValue}
+      />
       {confirmDelete ? (
         <div className="absolute inset-0 z-20 grid place-items-center bg-background/75 p-4 backdrop-blur-[1px]">
           <div
@@ -915,6 +857,182 @@ export function SftpFilePane({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function SftpPaneTree({
+  sessionId,
+  treeVisible,
+  state,
+  pane,
+  entries,
+  treeHeight,
+  setTreeHeight,
+  treeSearch,
+  setTreeSearch,
+  treeSort,
+  changeTreeSort,
+  revision,
+  treeRefresh,
+  onNavigate,
+  handleDrop,
+}: {
+  sessionId: string | undefined;
+  treeVisible: boolean;
+  state: SftpPaneState;
+  pane: SftpPaneKind;
+  entries: WormholeSftpEntry[];
+  treeHeight: number;
+  setTreeHeight: Dispatch<SetStateAction<number>>;
+  treeSearch: string;
+  setTreeSearch: Dispatch<SetStateAction<string>>;
+  treeSort: { column: SftpSortColumn; ascending: boolean };
+  changeTreeSort: (column: SftpSortColumn) => void;
+  revision: string;
+  treeRefresh: number;
+  onNavigate: (path: string) => void;
+  handleDrop: (event: DragEvent<HTMLElement>, path?: string) => void;
+}) {
+  return sessionId && treeVisible && state.path ? (
+    <SftpDirectoryTree
+      sessionId={sessionId}
+      pane={pane}
+      path={state.path}
+      rootEntries={entries}
+      height={treeHeight}
+      onHeightChange={setTreeHeight}
+      search={treeSearch}
+      onSearchChange={setTreeSearch}
+      sortColumn={treeSort.column}
+      ascending={treeSort.ascending}
+      onSort={changeTreeSort}
+      revision={`${revision}:${treeRefresh}`}
+      onNavigate={onNavigate}
+      onDrop={handleDrop}
+    />
+  ) : null;
+}
+
+function SftpCreateEntryDialog({
+  prompt,
+  submitPrompt,
+  state,
+  setPromptValue,
+  setPrompt,
+  promptValue,
+}: {
+  prompt: 'folder' | 'file' | undefined;
+  submitPrompt: () => void;
+  state: SftpPaneState;
+  setPromptValue: Dispatch<SetStateAction<string>>;
+  setPrompt: Dispatch<SetStateAction<'folder' | 'file' | undefined>>;
+  promptValue: string;
+}) {
+  return prompt ? (
+    <div className="absolute inset-0 z-20 grid place-items-center bg-background/75 p-4 backdrop-blur-[1px]">
+      <form
+        className="w-full max-w-xs border border-border bg-card p-4 shadow-xl"
+        data-dialog-surface=""
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitPrompt();
+        }}
+      >
+        <p className="text-sm font-semibold">New {prompt === 'folder' ? 'folder' : 'file'}</p>
+        <p className="mt-1 text-xs text-muted-foreground">Create it in {state.path}</p>
+        <Input
+          autoFocus
+          className="mt-3"
+          onChange={(event) => setPromptValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setPrompt(undefined);
+          }}
+          placeholder="Name"
+          value={promptValue}
+        />
+        <div className="mt-4 flex justify-end gap-2">
+          <Button onClick={() => setPrompt(undefined)} size="sm" type="button" variant="ghost">
+            Cancel
+          </Button>
+          <Button disabled={!promptValue.trim()} size="sm" type="submit">
+            Create
+          </Button>
+        </div>
+      </form>
+    </div>
+  ) : null;
+}
+
+function SftpPaneToolbar({
+  onNavigate,
+  treeVisible,
+  setTreeVisible,
+  busy,
+  refreshPane,
+  state,
+  setPrompt,
+  setPromptValue,
+  selectedEntries,
+  setConfirmDelete,
+}: {
+  onNavigate: (path: string) => void;
+  treeVisible: boolean;
+  setTreeVisible: Dispatch<SetStateAction<boolean>>;
+  busy: boolean;
+  refreshPane: () => void;
+  state: SftpPaneState;
+  setPrompt: Dispatch<SetStateAction<'folder' | 'file' | undefined>>;
+  setPromptValue: Dispatch<SetStateAction<string>>;
+  selectedEntries: WormholeSftpEntry[];
+  setConfirmDelete: Dispatch<SetStateAction<boolean>>;
+}) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-1">
+      <IconButton label="Home" onClick={() => onNavigate('')}>
+        <House />
+      </IconButton>
+      <IconButton
+        label={treeVisible ? 'Hide directory tree' : 'Show directory tree'}
+        aria-pressed={treeVisible}
+        variant="ghost"
+        className="text-muted-foreground aria-pressed:selected-surface"
+        onClick={() => setTreeVisible((current) => !current)}
+        type="button"
+      >
+        <FolderTree />
+      </IconButton>
+      <IconButton disabled={busy} label="Refresh" onClick={refreshPane}>
+        <RefreshCcw className={busy ? 'animate-spin' : undefined} />
+      </IconButton>
+      <IconButton
+        label="New folder"
+        disabled={busy || !state.path}
+        onClick={() => {
+          setPrompt('folder');
+          setPromptValue('');
+        }}
+      >
+        <FolderPlus />
+      </IconButton>
+      <IconButton
+        label="New file"
+        disabled={busy || !state.path}
+        onClick={() => {
+          setPrompt('file');
+          setPromptValue('');
+        }}
+      >
+        <FilePlus2 />
+      </IconButton>
+      <IconButton
+        label="Delete selected"
+        disabled={busy || selectedEntries.length === 0}
+        onClick={() => setConfirmDelete(true)}
+      >
+        <Trash2 />
+      </IconButton>
+      {busy ? <LoaderCircle className="ml-2 size-4 animate-spin text-muted-foreground" /> : null}
+    </div>
   );
 }
 
@@ -1356,15 +1474,13 @@ export function SftpBrowserSurface({
         {filePanel(swapped ? 'local' : 'remote')}
       </ResizablePanelGroup>
 
-      {queueOpen && ((browser.transfers?.length ?? 0) > 0 || browser.transferError) ? (
-        <SftpTransferQueue
-          error={browser.transferError}
-          onCancel={onTransferCancel}
-          onClearError={onTransferErrorClear}
-          onRemove={onTransferRemove}
-          transfers={browser.transfers ?? []}
-        />
-      ) : null}
+      <SftpQueuePanel
+        queueOpen={queueOpen}
+        browser={browser}
+        onTransferCancel={onTransferCancel}
+        onTransferErrorClear={onTransferErrorClear}
+        onTransferRemove={onTransferRemove}
+      />
 
       {editError ? (
         <p role="alert" className="text-xs text-destructive">
@@ -1398,6 +1514,30 @@ export function SftpBrowserSurface({
       ) : null}
     </div>
   );
+}
+
+function SftpQueuePanel({
+  queueOpen,
+  browser,
+  onTransferCancel,
+  onTransferErrorClear,
+  onTransferRemove,
+}: {
+  queueOpen: boolean;
+  browser: SftpBrowserState;
+  onTransferCancel: (transferId: string, itemId: string) => void;
+  onTransferErrorClear: () => void;
+  onTransferRemove: (transferId: string, itemId: string) => void;
+}) {
+  return queueOpen && ((browser.transfers?.length ?? 0) > 0 || browser.transferError) ? (
+    <SftpTransferQueue
+      error={browser.transferError}
+      onCancel={onTransferCancel}
+      onClearError={onTransferErrorClear}
+      onRemove={onTransferRemove}
+      transfers={browser.transfers ?? []}
+    />
+  ) : null;
 }
 
 function SftpQueueToolbar({

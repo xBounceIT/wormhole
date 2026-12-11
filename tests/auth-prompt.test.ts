@@ -36,7 +36,9 @@ test('authentication prompts and window-close controls work in Chromium', async 
   )
     .map(([name, anchor]) => {
       const contentStart = source.indexOf('<DialogContent', anchor);
-      const contentEnd = source.indexOf('<DialogHeader>', contentStart);
+      const header =
+        name === 'ConnectionDismissalHarness' ? '<ConnectionEditorHeader' : '<DialogHeader>';
+      const contentEnd = source.indexOf(header, contentStart);
       assert.ok(anchor >= 0 && contentStart > anchor && contentEnd > contentStart);
       return `
         function ${name}({ onCloseAutoFocus }) {
@@ -110,7 +112,7 @@ test('authentication prompts and window-close controls work in Chromium', async 
       const [authDialog, setAuthDialog] = useState(null);
       ${slice('  const [pendingWindowClose,', '  const sidebarWidth =')}
       ${source.slice(subscriptionStart, source.indexOf('  const sftpReconnectPending =', subscriptionStart))}
-      ${slice('  const visibleAuthPrompt =', '  const credentialResult =')}
+      ${slice('  const visibleAuthPrompt =', '  const pendingDeleteNode =')}
       const mcpApprovals = [];
       const contextMenuOverlayOpen = false;
       const sidebarOverlayOpen = sidebarOpen;
@@ -154,7 +156,7 @@ test('authentication prompts and window-close controls work in Chromium', async 
       ${slice('  const requestAuthentication =', '  async function resolveMcpApproval(')}
       useLayoutEffect(() => { onRequestReady?.(requestAuthentication); }, [onRequestReady, requestAuthentication]);
       ${source.slice(idleStart, idleEnd)}
-      ${slice('  const visibleAuthPrompt =', '  const credentialResult =')}
+      ${slice('  const visibleAuthPrompt =', '  const pendingDeleteNode =')}
       return <>
         ${source.slice(authMountStart, authMountEnd)}
         ${source.slice(workspaceStart, workspaceEnd)}
@@ -198,7 +200,7 @@ test('authentication prompts and window-close controls work in Chromium', async 
       ${slice('  async function handleBitwardenCliLogin(', '  async function handleBitwardenCliSync()')}
       return <>
         <div data-bitwarden-settings>
-          ${slice('{bitwardenError', '<div className="flex flex-wrap gap-2">')}
+          ${slice('{bitwardenError && !bitwardenCliDialog', '<BitwardenVaultActions')}
           ${slice("{bitwardenCliStatus?.status === 'Unauthenticated'", '{bitwardenLoggedIn ? (')}
         </div>
         ${slice('{bitwardenCliDialog ? (', '<BitwardenOperationDialog')}
@@ -227,8 +229,10 @@ test('authentication prompts and window-close controls work in Chromium', async 
       const manualCredentialSelectionValue = 'manual';
       const runtimeCredentialSelectionOptions = Object.fromEntries(['ssh', 'rdp', 'smb'].map(protocol =>
         [protocol, [{ value: 'saved', label: protocol.toUpperCase() + ' account' }]]));
-      const sessions = [{ id: 'ssh-session', backendSessionId: 'ssh-backend-session', protocol }];
-      const sessionsRef = useRef([{ id: 'rdp-session', nodeId: kind === 'saved' ? 'node' : null }]);
+      const sessions = [
+        { id: 'ssh-session', backendSessionId: 'ssh-backend-session', protocol },
+        { id: 'rdp-session', nodeId: kind === 'saved' ? 'node' : null, protocol: 'rdp' },
+      ];
       const treeRef = useRef([{ id: 'folder', username: 'folder-account', children: [
         { id: 'other-node', username: 'other-account' },
         ...(missingNode ? [] : [{ id: 'node', username: configuredUsername }]),
@@ -348,6 +352,7 @@ test('authentication prompts and window-close controls work in Chromium', async 
         .join('\n') +
       slice('function tunnelSettingText(', 'function TunnelSection(') +
       source.slice(start, end) +
+      slice('function workspaceAuthPrompt(', 'function sessionBookmarkCollection(') +
       closeHarness +
       bitwardenHelpers +
       selectSource +

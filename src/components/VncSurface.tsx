@@ -130,6 +130,12 @@ type VncSurfaceProps = {
   onStatusChange?: (status: VncStatus) => void;
 };
 
+function initialVncConnection(disconnected?: boolean): { status: VncStatus; message: string } {
+  if (!window.wormhole) return { status: 'failed', message: 'The VNC service is unavailable.' };
+  if (disconnected) return { status: 'disconnected', message: 'The session was disconnected.' };
+  return { status: 'connecting', message: '' };
+}
+
 export function VncSurface({
   connectionGeneration,
   isAuthorized,
@@ -140,12 +146,7 @@ export function VncSurface({
   onReconnect,
   onStatusChange,
 }: VncSurfaceProps) {
-  const initialStatus = !window.wormhole ? 'failed' : disconnected ? 'disconnected' : 'connecting';
-  const initialMessage = !window.wormhole
-    ? 'The VNC service is unavailable.'
-    : disconnected
-      ? 'The session was disconnected.'
-      : '';
+  const { status: initialStatus, message: initialMessage } = initialVncConnection(disconnected);
   const [status, setStatus] = useState<VncStatus>(initialStatus);
   const [message, setMessage] = useState(initialMessage);
   const [passwordRequired, setPasswordRequired] = useState(false);
@@ -367,25 +368,16 @@ export function VncSurface({
     status === 'failed' &&
     (passwordRequired || (bitwardenUnlockRequired && !globalBitwardenUnlockPending));
   const displayHost = session.host || 'inherited target';
-  const loading =
-    status === 'idle' || status === 'connecting' || (status === 'connected' && !hasLoadedFrame);
 
   return (
     <ConnectionTransition
       connected={status === 'connected'}
       pending={
-        loading ? (
-          <ConnectionLoading
-            destination={session.host}
-            inheritedTarget={Boolean(session.nodeId)}
-            name={session.title}
-            port={session.port ?? (session.nodeId ? undefined : 5900)}
-            protocol="VNC"
-            status={
-              status === 'connected' ? 'Waiting for the remote desktop…' : 'Connecting to VNC…'
-            }
-            tunnelProgress={status === 'connecting' ? tunnelProgress : undefined}
-            waitingForDesktop={status === 'connected'}
+        isVncLoading(status, hasLoadedFrame) ? (
+          <VncConnectionProgress
+            session={session}
+            status={status}
+            tunnelProgress={tunnelProgress}
           />
         ) : null
       }
@@ -427,6 +419,35 @@ export function VncSurface({
         );
       }}
     </ConnectionTransition>
+  );
+}
+
+function isVncLoading(status: VncStatus, hasLoadedFrame: boolean) {
+  return (
+    status === 'idle' || status === 'connecting' || (status === 'connected' && !hasLoadedFrame)
+  );
+}
+
+function VncConnectionProgress({
+  session,
+  status,
+  tunnelProgress,
+}: {
+  session: VncSurfaceSession;
+  status: VncStatus;
+  tunnelProgress: TunnelProgress | null;
+}) {
+  return (
+    <ConnectionLoading
+      destination={session.host}
+      inheritedTarget={Boolean(session.nodeId)}
+      name={session.title}
+      port={session.port ?? (session.nodeId ? undefined : 5900)}
+      protocol="VNC"
+      status={status === 'connected' ? 'Waiting for the remote desktop…' : 'Connecting to VNC…'}
+      tunnelProgress={status === 'connecting' ? tunnelProgress : undefined}
+      waitingForDesktop={status === 'connected'}
+    />
   );
 }
 
