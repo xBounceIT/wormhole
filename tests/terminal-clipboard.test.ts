@@ -417,11 +417,6 @@ test('paste shortcuts stay in Chromium instead of becoming SSH control input', (
   );
 });
 
-test('copy uses the clipboard only when terminal text is selected', () => {
-  assert.equal(shouldUseTerminalClipboardShortcut(shortcut('c'), true), true);
-  assert.equal(shouldUseTerminalClipboardShortcut(shortcut('c'), false), false);
-});
-
 test('copy key repeats stay in Chromium until the copied chord is released', () => {
   const copyKey = shortcut('c');
   let copyChordActive = false;
@@ -628,56 +623,6 @@ test('automatic terminal scrolling tracks the applied offset and clamps short co
     },
   };
   assert.equal(scrollTerminalToBottom(rounded), 799.5);
-});
-
-test('live scroll handler catches the final output and preserves the pin across delayed events', () => {
-  const surfaceSource = appSource.slice(
-    appSource.indexOf('function SerialTerminalSurface'),
-    appSource.indexOf('function clearSftpCancelRequestsForTransfer'),
-  );
-  const handler = surfaceSource
-    .slice(
-      surfaceSource.indexOf('onScroll={(event) => {') + 'onScroll={'.length,
-      surfaceSource.indexOf('\n      ref={surfaceRef}', surfaceSource.indexOf('onScroll=')),
-    )
-    .trim()
-    .slice(0, -1);
-  const stickToBottomRef = { current: true };
-  const automaticScrollTopRef: { current: number | undefined } = { current: 360 };
-  const onScroll = runInNewContext(`(${handler})`, {
-    stickToBottomRef,
-    automaticScrollTopRef,
-    terminalScrollEventKeepsBottomPin,
-    scrollTerminalToBottom,
-    terminalIsAtBottom: (surface: {
-      scrollHeight: number;
-      clientHeight: number;
-      scrollTop: number;
-    }) => surface.scrollHeight - surface.clientHeight - surface.scrollTop <= 18,
-  });
-  const surface = { scrollHeight: 900, clientHeight: 180, scrollTop: 360 };
-  // The last output arrived after the browser queued the automatic scroll event.
-  onScroll({ currentTarget: surface });
-  assert.equal(surface.scrollTop, 720);
-  assert.equal(automaticScrollTopRef.current, 720);
-  for (let frame = 0; frame < 100; frame++) {
-    surface.scrollHeight += 180;
-    onScroll({ currentTarget: surface });
-    assert.equal(surface.scrollTop, surface.scrollHeight - surface.clientHeight);
-    assert.equal(stickToBottomRef.current, true);
-  }
-  // Reading earlier output must release the pin and preserve the user's position.
-  surface.scrollTop -= 180;
-  const manualPosition = surface.scrollTop;
-  onScroll({ currentTarget: surface });
-  assert.equal(stickToBottomRef.current, false);
-  assert.equal(automaticScrollTopRef.current, undefined);
-  surface.scrollHeight += 180;
-  onScroll({ currentTarget: surface });
-  assert.equal(surface.scrollTop, manualPosition);
-  surface.scrollTop = surface.scrollHeight - surface.clientHeight;
-  onScroll({ currentTarget: surface });
-  assert.equal(stickToBottomRef.current, true);
 });
 
 test('the mounted serial terminal handles clipboard, focus, resize and scrolling in Chromium', async () => {

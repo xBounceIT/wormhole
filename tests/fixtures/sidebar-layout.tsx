@@ -2637,6 +2637,27 @@ async function runAppIntegrationTests(handleOnly = false) {
     assert.ok(document.activeElement === pin);
     await window.sidebarObserve('complete');
 
+    // Search temporarily expands matching paths and disables moves. Collapsing a
+    // result must not change the stored expansion when the search is cleared.
+    const searchConnections = (value: string) =>
+      React.act(async () => {
+        const input = query('[aria-label="Search connections"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    const treeRows = () => tree.querySelectorAll<HTMLButtonElement>('[data-connection-tree-row]');
+    await searchConnections('K3S');
+    await waitFor(() => treeRows().length === 3, 'Search must show only the matching path');
+    assert.ok([...treeRows()].every((row) => !row.draggable));
+    await React.act(async () => treeRows()[0].click());
+    await waitFor(() => treeRows().length === 1, 'Collapsed results must hide descendants');
+    await searchConnections('');
+    await waitFor(() => treeRows().length === 43, 'Clearing search must restore expanded folders');
+    assert.ok([...treeRows()].every((row) => row.draggable));
+
     // Cover viewport-dependent indentation using real row and guide bounds, not just scrollWidth:
     // nested Collapsible overflow can hide oversized rows from the viewport's scroll metrics.
     for (const width of [256, 320, 600]) {

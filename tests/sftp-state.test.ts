@@ -113,18 +113,6 @@ const readyState = {
   truncated: false,
 };
 
-test('SFTP ignores a ready event for an older requested path', () => {
-  assert.equal(
-    shouldApplySftpReady({ ...readyState, status: 'opening', path: '/tmp' }, '/home'),
-    false,
-  );
-  assert.equal(
-    shouldApplySftpReady({ ...readyState, status: 'opening', path: '/tmp' }, '/tmp'),
-    true,
-  );
-  assert.equal(shouldApplySftpReady({ ...readyState, status: 'opening', path: '' }, '/home'), true);
-});
-
 test('SFTP drag-over accepts protected custom and Explorer file payload types', () => {
   assert.equal(hasSftpDragPayload([sftpDragDataType]), true);
   assert.equal(hasSftpDragPayload(['Files']), true);
@@ -176,50 +164,36 @@ test('SFTP skips external files whose native path cannot be resolved', () => {
   );
 });
 
-test('SFTP ignores a ready event for an older request at the same path', () => {
-  const state = { ...readyState, status: 'opening' as const, requestId: 'remote-2' };
-  assert.equal(shouldApplySftpReady(state, '/home/operator', 'remote-1'), false);
-  assert.equal(shouldApplySftpReady(state, '/home/operator', 'remote-2'), true);
+test('unscoped SFTP responses must match the requested path', () => {
+  const state = { ...readyState, status: 'opening' as const };
+  for (const accept of [shouldApplySftpReady, shouldApplySftpError]) {
+    assert.equal(accept(state, '/other'), false, accept.name);
+    assert.equal(accept(state, state.path), true, accept.name);
+    assert.equal(accept({ ...state, path: '' }, '/other'), true, accept.name);
+  }
+  assert.equal(shouldApplySftpError(state), false);
+  assert.equal(shouldApplySftpError({ ...state, path: '' }), true);
 });
 
-test('scoped SFTP responses may return a canonical path', () => {
-  const state = {
-    ...readyState,
-    status: 'opening' as const,
-    path: '/home/../tmp',
-    requestId: 'remote-3',
-  };
-  assert.equal(shouldApplySftpReady(state, '/tmp', 'remote-3'), true);
-  assert.equal(shouldApplySftpError(state, '/tmp', 'remote-3'), true);
+test('SFTP responses need the current request ID even at the same path', () => {
+  const state = { ...readyState, status: 'opening' as const, requestId: 'remote-2' };
+  for (const accept of [shouldApplySftpReady, shouldApplySftpError]) {
+    assert.equal(accept(state, state.path, 'remote-1'), false, accept.name);
+    assert.equal(accept(state, state.path), false, accept.name);
+    assert.equal(accept(state, state.path, state.requestId), true, accept.name);
+    // A server can canonicalize the path of a matching request.
+    assert.equal(
+      accept({ ...state, path: '/home/../tmp' }, '/tmp', state.requestId),
+      true,
+      accept.name,
+    );
+  }
 });
 
 test('SFTP ignores events after the browser starts closing', () => {
   const closing = { ...readyState, status: 'closing' as const };
   assert.equal(shouldApplySftpReady(closing, '/home/operator'), false);
   assert.equal(shouldApplySftpError(closing, '/home/operator'), false);
-});
-
-test('SFTP error events are scoped to the active requested path', () => {
-  assert.equal(shouldApplySftpError({ ...readyState, status: 'opening' }, '/other'), false);
-  assert.equal(shouldApplySftpError({ ...readyState, status: 'opening' }, '/home/operator'), true);
-  assert.equal(shouldApplySftpError({ ...readyState, status: 'opening' }), false);
-  assert.equal(
-    shouldApplySftpError({ ...readyState, status: 'opening', path: '' }, '/other'),
-    true,
-  );
-});
-
-test('SFTP errors are ignored when their request is older than the active request', () => {
-  const state = { ...readyState, status: 'opening' as const, requestId: 'remote-2' };
-  assert.equal(shouldApplySftpError(state, '/home/operator', 'remote-1'), false);
-  assert.equal(shouldApplySftpError(state, '/home/operator', 'remote-2'), true);
-  assert.equal(shouldApplySftpError(state, '/home/operator'), false);
-});
-
-test('unscoped SFTP ready events cannot overwrite a request-scoped browser', () => {
-  const state = { ...readyState, status: 'opening' as const, requestId: 'remote-2' };
-  assert.equal(shouldApplySftpReady(state, '/home/operator'), false);
-  assert.equal(shouldApplySftpReady(state, '/home/operator', 'remote-2'), true);
 });
 
 test('late SFTP promise failures cannot mutate a newer browser request', () => {

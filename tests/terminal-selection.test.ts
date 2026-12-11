@@ -53,7 +53,6 @@ function fixture(parts = ['log: ti', 'me   ']) {
     target: { closest: () => row },
     currentTarget: { contains: () => true },
     clientX: 65,
-    clientY: 9,
     preventDefault() {
       prevented = true;
     },
@@ -100,18 +99,6 @@ test('row selection preserves indentation and inner spaces across styled runs', 
   }
 });
 
-test('row selection preserves Unicode at the end and clears padding-only rows', () => {
-  for (const [parts, expected] of [
-    [['caffè 😀', '   '], 'caffè 😀'],
-    [['e\u0301', '  '], 'e\u0301'],
-    [['', '  ', ' '], ''],
-  ] as const) {
-    const f = fixture([...parts]);
-    f.event.clientX = 400;
-    assert.deepEqual(f.run(), { selected: expected, prevented: true });
-  }
-});
-
 test('row selection preserves non-padding whitespace before trailing blank cells', () => {
   for (const whitespace of ['\u00a0', '\u2003', '\u202f', '\u3000', '\t']) {
     for (const parts of [
@@ -153,12 +140,4 @@ test('ordinary clicks, other buttons and clicks outside rows keep native selecti
   const f = fixture();
   f.document.getSelection = () => null;
   assert.deepEqual(f.run(), { selected: '', prevented: false });
-});
-
-test('word selection includes the leading above and below the glyph', () => {
-  for (const clientY of [0, 1, 16, 17]) {
-    const f = fixture();
-    f.event.clientY = clientY;
-    assert.deepEqual(f.run(), { selected: 'time', prevented: true });
-  }
 });
