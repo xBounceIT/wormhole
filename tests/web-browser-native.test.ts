@@ -35,6 +35,7 @@ import { adjustWebZoom } from '../electron/web-zoom.ts';
 import { TunnelLeaseRegistry } from '../electron/tunnel-lease-registry.ts';
 import { assertTunnelRouteUnchanged } from '../electron/tunnel-route-snapshot.ts';
 import {
+  applyWebTunnelProxy,
   blockedWebTunnelProxy,
   parseWebTunnelSocksPort,
   WebTunnelProxy,
@@ -149,7 +150,11 @@ after(async () => {
 
 // Run the production native controller, replacing only Electron and the Go transport.
 // Real React/Chromium interaction is covered separately in web-browser.test.ts.
-function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
+function browserHarness({
+  socks = '127.0.0.1:1080',
+  active = true,
+  reloadProxy = async () => {},
+} = {}) {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const start = source.indexOf('class WebSurfaceManager');
   const end = source.indexOf('function clampWindowDimension', start);
@@ -171,6 +176,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
         setProxy: async (proxy: unknown) => {
           sessions.get(partition)!.proxy = proxy;
         },
+        forceReloadProxyConfig: reloadProxy,
         closeAllConnections: async () => {},
         setPermissionRequestHandler() {},
         setPermissionCheckHandler() {},
@@ -355,6 +361,7 @@ function browserHarness({ socks = '127.0.0.1:1080', active = true } = {}) {
     WebSessionAttemptTracker,
     TunnelLeaseRegistry,
     assertTunnelRouteUnchanged,
+    applyWebTunnelProxy,
     blockedWebTunnelProxy,
     parseWebTunnelSocksPort,
     WebTunnelProxy,
@@ -1295,6 +1302,25 @@ test('overlay captures bound image dimensions and IPC payloads and tolerate empt
   h.manager.close('browser-1');
 });
 
+test('a VPN browser waits for Chromium proxy activation and releases its lease on failure', async () => {
+  const activation = Promise.withResolvers<void>();
+  let reloads = 0;
+  const h = browserHarness({
+    reloadProxy: async () => {
+      if (++reloads === 1) await activation.promise;
+    },
+  });
+  const opening = h.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 1);
+  assert.equal(h.children.size, 0);
+  assert.equal(h.manager.surfaces.size, 0);
+  activation.reject(new Error('Proxy activation failed'));
+  await assert.rejects(opening, /Proxy activation failed/);
+  assert.equal(h.children.size, 0);
+  assert.equal(h.releases.length, 1);
+});
+
 test('each browser owns its profile and one VPN lease shared by all its tabs', async () => {
   const h = browserHarness();
   await h.open();
@@ -2213,6 +2239,7 @@ test('a vault proxy stays on its Browser relay and both partitions release the o
       setProxy: async ({ proxyRules }: Electron.ProxyConfig) => {
         events.push(`${name} ${proxyRules}`);
       },
+      forceReloadProxyConfig: async () => {},
       closeAllConnections: async () => {
         await flush;
       },
@@ -2263,6 +2290,7 @@ test('a retired browser proxy keeps its port reserved through Chromium cleanup a
     setProxy: async ({ proxyRules }: Electron.ProxyConfig) => {
       calls.push(proxyRules!);
     },
+    forceReloadProxyConfig: async () => {},
     closeAllConnections: async () => {
       if (failFlush) throw new Error('Chromium close failed');
       await new Promise<void>((resolve) => {

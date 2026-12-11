@@ -7,6 +7,13 @@ export const blockedWebTunnelProxy = {
   proxyBypassRules: '<-loopback>',
 } satisfies ProxyConfig;
 
+export async function applyWebTunnelProxy(session: Session, config: ProxyConfig): Promise<void> {
+  await session.setProxy(config);
+  // A new partition can still resolve its first request through the system proxy
+  // after setProxy resolves. Wait for Chromium to apply the fixed rules before use.
+  await session.forceReloadProxyConfig();
+}
+
 export type WebTunnelEndpoint = {
   readonly port: number;
   connect(port: number): Promise<void>;
@@ -64,7 +71,7 @@ export class WebTunnelProxy {
       const affected = new Set([...previousSessions, ...sessions]);
       // Wait for every partition to drop the old port before the relay may release it.
       for (const session of affected) {
-        await session.setProxy(sessions.has(session) ? config : blockedWebTunnelProxy);
+        await applyWebTunnelProxy(session, sessions.has(session) ? config : blockedWebTunnelProxy);
       }
       if (!state.retired.size) return;
       for (const session of affected) await session.closeAllConnections();
