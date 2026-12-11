@@ -1,13 +1,9 @@
-import {
-  createContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-} from 'react';
-import type { BookmarkIconLookup } from '../../electron/browser-bookmark-icons';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import type {
+  BrowserBookmarkEntry,
+  BrowserBookmarksView,
+  collectBrowserBookmarks,
+} from '../browser-bookmarks';
 import { Bookmark, BookMarked, CircleAlert, Pencil, Search, Shield, Trash2, X } from 'lucide-react';
 import type { BrowserBookmarkWrite } from '../../electron/web-browser-tabs';
 import { Button } from './ui/button';
@@ -21,141 +17,6 @@ import {
 } from './ui/dialog';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
-
-export const BrowserActionsContext = createContext<{
-  bookmarks: (sessionId: string) => BrowserBookmarkEntry[] | undefined;
-  openBookmarks: (sessionId: string, trigger: HTMLButtonElement) => void;
-  addBookmark: (sessionId: string, tabId: string, trigger: HTMLButtonElement) => void;
-} | null>(null);
-
-export type BrowserBookmarksView =
-  | { kind: 'list' }
-  | { kind: 'loading' }
-  | { kind: 'error'; message: string }
-  | { kind: 'editor'; draft: BrowserBookmarkWrite }
-  | { kind: 'remove'; draft: BrowserBookmarkWrite };
-
-type BookmarkNode = Pick<
-  WormholeWorkspaceNode,
-  'id' | 'name' | 'kind' | 'browserBookmark' | 'browserBookmarks'
-> & {
-  children?: BookmarkNode[];
-};
-
-type BrowserBookmarkEntry = {
-  id: string;
-  name: string;
-  folder: string;
-  icon?: string;
-  ownerId?: string;
-  initial?: boolean;
-  bookmark: NonNullable<BookmarkNode['browserBookmark']>;
-};
-
-export function collectBrowserBookmarks(tree: BookmarkNode[], scopeToConnections = false) {
-  const entries: BrowserBookmarkEntry[] = [];
-  const folders: { id: string; label: string }[] = [];
-  function walk(nodes: BookmarkNode[], path: string) {
-    for (const node of nodes) {
-      if (node.kind === 'folder') {
-        const label = path ? `${path} / ${node.name}` : node.name;
-        folders.push({ id: node.id, label });
-        walk(node.children ?? [], label);
-      } else if (node.browserBookmark) {
-        entries.push({
-          id: node.id,
-          name: node.name,
-          folder: path,
-          bookmark: node.browserBookmark,
-          ownerId: node.id,
-          initial: scopeToConnections,
-        });
-        for (const bookmark of node.browserBookmarks ?? []) {
-          entries.push({
-            id: bookmark.id,
-            name: bookmark.name,
-            folder: path,
-            ownerId: node.id,
-            bookmark: { url: bookmark.url, tunnelConfigId: node.browserBookmark.tunnelConfigId },
-          });
-        }
-      }
-    }
-  }
-  walk(tree, '');
-  return { entries, folders };
-}
-
-function bookmarkIconLookupKey(id: string, ownerId?: string) {
-  return JSON.stringify([ownerId, id]);
-}
-
-export function useBrowserBookmarkIcons(
-  collection: ReturnType<typeof collectBrowserBookmarks>,
-  authorized: boolean,
-) {
-  const lookups = useMemo(
-    () =>
-      collection.entries.flatMap(({ id, bookmark, ownerId }) =>
-        bookmark.url && !bookmark.unavailable
-          ? [
-              {
-                id,
-                url: bookmark.url,
-                tunnelConfigId: bookmark.tunnelConfigId,
-                connectionId: ownerId,
-              },
-            ]
-          : [],
-      ),
-    [collection],
-  );
-  const [images, setImages] = useState<{
-    lookups: BookmarkIconLookup[];
-    icons: Map<string, string>;
-  }>();
-
-  useEffect(() => {
-    const api = window.wormhole;
-    if (!authorized || !api?.browserBookmarkIcons || lookups.length === 0) return;
-    let revision = 0;
-    const readIcons = async () => {
-      const current = ++revision;
-      const icons = new Map<string, string>();
-      try {
-        for (let start = 0; start < lookups.length; start += 64) {
-          const batch = lookups.slice(start, start + 64);
-          const result = await api.browserBookmarkIcons(batch);
-          if (current !== revision) return;
-          result.forEach((icon, index) => {
-            if (icon)
-              icons.set(bookmarkIconLookupKey(batch[index].id, batch[index].connectionId), icon);
-          });
-        }
-        setImages({ lookups, icons });
-      } catch {
-        if (current === revision) setImages(undefined);
-      }
-    };
-    const unsubscribe = api.onBrowserBookmarkIconsChanged(() => void readIcons());
-    void readIcons();
-    return () => {
-      revision++;
-      unsubscribe();
-    };
-  }, [authorized, lookups]);
-
-  return useMemo(() => {
-    if (!authorized || images?.lookups !== lookups) return collection;
-    return {
-      folders: collection.folders,
-      entries: collection.entries.map((entry) => ({
-        ...entry,
-        icon: images.icons.get(bookmarkIconLookupKey(entry.id, entry.ownerId)),
-      })),
-    };
-  }, [authorized, collection, images, lookups]);
-}
 
 const bookmarkWidth = 132;
 const minimumBookmarkWidth = 96;
@@ -260,12 +121,6 @@ export function BrowserBookmarks({
   onRemove: (id: string) => void;
   onSave: (draft: BrowserBookmarkWrite) => Promise<void>;
 }) {
-  const { entries, folders } = collection;
-  const editor = view?.kind === 'editor' ? view.draft : undefined;
-  const removal = view?.kind === 'remove' ? view.draft : undefined;
-  const editorTunnelId = editor?.id
-    ? entries.find(({ id }) => id === editor.id)?.bookmark.tunnelConfigId
-    : editor?.tunnelConfigId;
   return (
     <Dialog
       onOpenChange={(open) => {
@@ -277,57 +132,99 @@ export function BrowserBookmarks({
         className="@container flex max-h-[calc(100vh-3rem)] flex-col gap-3 overflow-y-auto sm:max-w-2xl sm:has-[form]:max-w-xl"
         onCloseAutoFocus={onCloseAutoFocus}
       >
-        <DialogHeader className={view?.kind === 'list' ? 'pt-1 pr-8' : undefined}>
-          <DialogTitle>
-            {removal
-              ? 'Remove bookmark'
-              : editor
-                ? editor.id
-                  ? 'Edit bookmark'
-                  : 'Bookmark this page'
-                : 'Browser bookmarks'}
-          </DialogTitle>
-          <DialogDescription className={editor || removal ? undefined : 'sr-only'}>
-            {removal
-              ? `Remove “${removal.name}” from this Browser connection?`
-              : editor
-                ? 'Bookmarks save the website and path. Query strings and fragments are omitted.'
-                : 'Search by name, address, or folder.'}
-          </DialogDescription>
-        </DialogHeader>
-        {removal ? (
-          <RemoveBookmark draft={removal} onCancel={onClose} onSave={onSave} />
-        ) : editor ? (
-          <BookmarkEditor
-            draft={editor}
-            folders={folders}
-            key={editor.id ?? editor.url}
-            onCancel={onClose}
-            onSave={onSave}
-            tunnelName={
-              editorTunnelId
-                ? (tunnels.find((tunnel) => tunnel.id === editorTunnelId)?.name ??
-                  'Profile unavailable')
-                : undefined
-            }
-          />
-        ) : view?.kind === 'loading' ? (
-          <p role="status">Reading the current page…</p>
-        ) : view?.kind === 'error' ? (
-          <p className="text-destructive" role="alert">
-            {view.message}
-          </p>
-        ) : view?.kind === 'list' ? (
-          <BookmarkList
-            entries={entries}
-            onEdit={onEdit}
-            onOpen={onOpen}
-            onRemove={onRemove}
-            tunnels={tunnels}
-          />
-        ) : null}
+        <BookmarkDialogHeader view={view} />
+        <BookmarkDialogBody
+          view={view}
+          collection={collection}
+          tunnels={tunnels}
+          onClose={onClose}
+          onSave={onSave}
+          onEdit={onEdit}
+          onOpen={onOpen}
+          onRemove={onRemove}
+        />
       </DialogContent>
     </Dialog>
+  );
+}
+
+function BookmarkDialogBody({
+  view,
+  collection,
+  tunnels,
+  onClose,
+  onSave,
+  onEdit,
+  onOpen,
+  onRemove,
+}: Omit<Parameters<typeof BrowserBookmarks>[0], 'onCloseAutoFocus'>) {
+  if (!view) return null;
+  switch (view.kind) {
+    case 'remove':
+      return <RemoveBookmark draft={view.draft} onCancel={onClose} onSave={onSave} />;
+    case 'editor': {
+      const editor = view.draft;
+      const tunnelId = editor.id
+        ? collection.entries.find(({ id }) => id === editor.id)?.bookmark.tunnelConfigId
+        : editor.tunnelConfigId;
+      return (
+        <BookmarkEditor
+          draft={editor}
+          folders={collection.folders}
+          key={editor.id ?? editor.url}
+          onCancel={onClose}
+          onSave={onSave}
+          tunnelName={
+            tunnelId
+              ? (tunnels.find((tunnel) => tunnel.id === tunnelId)?.name ?? 'Profile unavailable')
+              : undefined
+          }
+        />
+      );
+    }
+    case 'loading':
+      return <p role="status">Reading the current page…</p>;
+    case 'error':
+      return (
+        <p className="text-destructive" role="alert">
+          {view.message}
+        </p>
+      );
+    case 'list':
+      return (
+        <BookmarkList
+          entries={collection.entries}
+          onEdit={onEdit}
+          onOpen={onOpen}
+          onRemove={onRemove}
+          tunnels={tunnels}
+        />
+      );
+  }
+}
+
+function BookmarkDialogHeader({ view }: { view: BrowserBookmarksView | null }) {
+  const editor = view?.kind === 'editor' ? view.draft : undefined;
+  const removal = view?.kind === 'remove' ? view.draft : undefined;
+  return (
+    <DialogHeader className={view?.kind === 'list' ? 'pt-1 pr-8' : undefined}>
+      <DialogTitle>
+        {removal
+          ? 'Remove bookmark'
+          : editor
+            ? editor.id
+              ? 'Edit bookmark'
+              : 'Bookmark this page'
+            : 'Browser bookmarks'}
+      </DialogTitle>
+      <DialogDescription className={editor || removal ? undefined : 'sr-only'}>
+        {removal
+          ? `Remove “${removal.name}” from this Browser connection?`
+          : editor
+            ? 'Bookmarks save the website and path. Query strings and fragments are omitted.'
+            : 'Search by name, address, or folder.'}
+      </DialogDescription>
+    </DialogHeader>
   );
 }
 

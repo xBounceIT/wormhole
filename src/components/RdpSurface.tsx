@@ -112,11 +112,7 @@ function RdpSurfaceContent({
 
     if (!shouldShowNativeSurface) hideNativeSurface();
 
-    const clipNativeOverlays = api.platform === 'win32' && backend !== 'freerdp';
-    const overlaySelector = '[data-rdp-overlay]';
-    let overlays: HTMLElement[] = [];
-
-    const reportBounds = () => {
+    const reportBounds = (overlays: HTMLElement[]) => {
       const rect = surface.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) {
         hideNativeSurface();
@@ -149,50 +145,13 @@ function RdpSurfaceContent({
       void api?.commandRdpSession({ sessionId, operation: 'show', bounds }).catch(() => undefined);
     };
 
-    // ResizeObserver is already delivered after layout. Reporting directly avoids adding a full
-    // requestAnimationFrame of latency while Windows is in its native sizing loop; the STA host
-    // performs the cross-process coalescing immediately before touching the HWND.
-    const observer = new ResizeObserver(reportBounds);
-    const overlayPlacement = new MutationObserver(reportBounds);
-    const observeOverlays = () => {
-      overlays.forEach((element) => observer.unobserve(element));
-      overlayPlacement.disconnect();
-      overlays = Array.from(document.querySelectorAll<HTMLElement>(overlaySelector)).slice(0, 8);
-      for (const element of overlays) {
-        observer.observe(element);
-        // Radix can flip or reposition a portal without changing its size.
-        const positioner = element.closest('[data-radix-popper-content-wrapper]') ?? element;
-        overlayPlacement.observe(positioner, { attributes: true, attributeFilter: ['style'] });
-      }
-      reportBounds();
-    };
-    const portalMounts = new MutationObserver((mutations) => {
-      if (
-        mutations.some(({ addedNodes, removedNodes }) =>
-          [...addedNodes, ...removedNodes].some(
-            (node) =>
-              node instanceof Element &&
-              (node.matches(overlaySelector) || node.querySelector(overlaySelector)),
-          ),
-        )
-      ) {
-        observeOverlays();
-      }
-    });
-    observer.observe(surface);
-    if (clipNativeOverlays) {
-      portalMounts.observe(document.body, { childList: true, subtree: true });
-      observeOverlays();
-    } else {
-      reportBounds();
-    }
-    window.addEventListener('resize', reportBounds);
-
+    const stopObserving = observeSurfaceBounds(
+      surface,
+      api.platform === 'win32' && backend !== 'freerdp',
+      reportBounds,
+    );
     return () => {
-      observer.disconnect();
-      portalMounts.disconnect();
-      overlayPlacement.disconnect();
-      window.removeEventListener('resize', reportBounds);
+      stopObserving();
       hideNativeSurface();
     };
   }, [backend, isActive, isAuthorized, needsSurfaceBounds, sessionId, shouldShowNativeSurface]);
@@ -231,32 +190,116 @@ function RdpSurfaceContent({
           </div>
         ) : null}
         {!isConnected && status !== 'starting' ? (
-          <div className="relative z-10 flex max-w-sm flex-col items-center px-6 text-center text-white">
-            <div className="mb-4 grid size-14 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/75">
-              {isFailed ? <ShieldAlert className="size-6" /> : <Monitor className="size-6" />}
-            </div>
-            <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-white/45">
-              Remote desktop
-            </p>
-            <h3 className="mt-2 text-sm font-semibold">
-              {isFailed ? 'RDP connection failed' : 'RDP session is disconnected'}
-            </h3>
-            <p className="mt-2 text-xs leading-relaxed text-white/50">
-              {error || 'Connect to open the remote desktop in this tab.'}
-            </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              <Button onClick={isFailed ? onRetry : onConnect} size="sm" variant="secondary">
-                <RefreshCcw data-icon="inline-start" />
-                {isFailed ? 'Retry connection' : 'Connect'}
-              </Button>
-              {canOpenSystemClient ? (
-                <Button onClick={onOpenSystemClient} size="sm" variant="outline">
-                  <ExternalLink data-icon="inline-start" />
-                  Open in System Remote Desktop
-                </Button>
-              ) : null}
-            </div>
-          </div>
+          <RdpConnectionNotice
+            isFailed={isFailed}
+            error={error}
+            canOpenSystemClient={canOpenSystemClient}
+            onRetry={onRetry}
+            onConnect={onConnect}
+            onOpenSystemClient={onOpenSystemClient}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function observeSurfaceBounds(
+  surface: HTMLElement,
+  clipNativeOverlays: boolean,
+  reportBounds: (overlays: HTMLElement[]) => void,
+) {
+  const overlaySelector = '[data-rdp-overlay]';
+  let overlays: HTMLElement[] = [];
+
+  // ResizeObserver is already delivered after layout. Reporting directly avoids adding a full
+  // requestAnimationFrame of latency while Windows is in its native sizing loop; the STA host
+  // performs the cross-process coalescing immediately before touching the HWND.
+  const notify = () => reportBounds(overlays);
+  const observer = new ResizeObserver(notify);
+  const overlayPlacement = new MutationObserver(notify);
+  const observeOverlays = () => {
+    overlays.forEach((element) => observer.unobserve(element));
+    overlayPlacement.disconnect();
+    overlays = Array.from(document.querySelectorAll<HTMLElement>(overlaySelector)).slice(0, 8);
+    for (const element of overlays) {
+      observer.observe(element);
+      // Radix can flip or reposition a portal without changing its size.
+      const positioner = element.closest('[data-radix-popper-content-wrapper]') ?? element;
+      overlayPlacement.observe(positioner, { attributes: true, attributeFilter: ['style'] });
+    }
+    notify();
+  };
+  const portalMounts = new MutationObserver((mutations) => {
+    if (
+      mutations.some(({ addedNodes, removedNodes }) =>
+        [...addedNodes, ...removedNodes].some(
+          (node) =>
+            node instanceof Element &&
+            (node.matches(overlaySelector) || node.querySelector(overlaySelector)),
+        ),
+      )
+    ) {
+      observeOverlays();
+    }
+  });
+  const disconnect = () => {
+    observer.disconnect();
+    portalMounts.disconnect();
+    overlayPlacement.disconnect();
+    window.removeEventListener('resize', notify);
+  };
+  try {
+    observer.observe(surface);
+    if (clipNativeOverlays) {
+      portalMounts.observe(document.body, { childList: true, subtree: true });
+      observeOverlays();
+    } else {
+      notify();
+    }
+    window.addEventListener('resize', notify);
+  } catch (error) {
+    disconnect();
+    throw error;
+  }
+  return disconnect;
+}
+
+function RdpConnectionNotice({
+  isFailed,
+  error,
+  canOpenSystemClient,
+  onRetry,
+  onConnect,
+  onOpenSystemClient,
+}: Pick<
+  RdpSurfaceProps,
+  'error' | 'canOpenSystemClient' | 'onRetry' | 'onConnect' | 'onOpenSystemClient'
+> & { isFailed: boolean }) {
+  return (
+    <div className="relative z-10 flex max-w-sm flex-col items-center px-6 text-center text-white">
+      <div className="mb-4 grid size-14 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/75">
+        {isFailed ? <ShieldAlert className="size-6" /> : <Monitor className="size-6" />}
+      </div>
+      <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-white/45">
+        Remote desktop
+      </p>
+      <h3 className="mt-2 text-sm font-semibold">
+        {isFailed ? 'RDP connection failed' : 'RDP session is disconnected'}
+      </h3>
+      <p className="mt-2 text-xs leading-relaxed text-white/50">
+        {error || 'Connect to open the remote desktop in this tab.'}
+      </p>
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        <Button onClick={isFailed ? onRetry : onConnect} size="sm" variant="secondary">
+          <RefreshCcw data-icon="inline-start" />
+          {isFailed ? 'Retry connection' : 'Connect'}
+        </Button>
+        {canOpenSystemClient ? (
+          <Button onClick={onOpenSystemClient} size="sm" variant="outline">
+            <ExternalLink data-icon="inline-start" />
+            Open in System Remote Desktop
+          </Button>
         ) : null}
       </div>
     </div>

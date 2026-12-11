@@ -224,11 +224,6 @@ export function SftpFilePane({
   const [promptValue, setPromptValue] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [dropPath, setDropPath] = useState<string>();
-  const [pathInput, setPathInput] = useState({
-    sourcePath: state.path,
-    value: state.path,
-  });
-  const pathDraft = pathInput.sourcePath === state.path ? pathInput.value : state.path;
   const [listViewport, setListViewport] = useState({ height: 0, scrollTop: 0 });
   const renameCommitPath = useRef<string | undefined>(undefined);
   const selectionAnchorPath = useRef<string | undefined>(undefined);
@@ -297,7 +292,6 @@ export function SftpFilePane({
     [validSelectedPaths, visibleEntries],
   );
   const busy = state.status === 'opening';
-  const root = isSftpPaneRoot(pane, state.path);
 
   function changeSort(column: SftpSortColumn) {
     if (sortColumn === column) setAscending((current) => !current);
@@ -519,57 +513,7 @@ export function SftpFilePane({
         </span>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
-        <IconButton
-          label={`Go up in ${pane} files`}
-          disabled={busy || root}
-          onClick={() =>
-            onNavigate(
-              pane === 'remote' ? parentSftpPath(state.path) : parentLocalSftpPath(state.path),
-            )
-          }
-        >
-          <ArrowUp />
-        </IconButton>
-        <Input
-          aria-label={`${pane === 'local' ? 'Local' : 'Remote'} path`}
-          className="h-8 min-w-0 flex-1 font-mono text-[11px]"
-          disabled={busy}
-          onChange={(event) => setPathInput({ sourcePath: state.path, value: event.target.value })}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') onNavigate(pathDraft);
-          }}
-          value={pathDraft}
-        />
-        {pane === 'local' && state.quickPaths && state.quickPaths.length > 0 ? (
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <Button aria-label="Local quick paths" size="icon-sm" variant="ghost">
-                    <ChevronDown />
-                  </Button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Local quick paths</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align="end" className="w-52">
-              {state.quickPaths.map((quickPath) =>
-                quickPath.isSeparator ? (
-                  <DropdownMenuSeparator key="quick-path-separator" />
-                ) : (
-                  <DropdownMenuItem
-                    key={quickPath.path}
-                    onSelect={() => onNavigate(quickPath.path)}
-                  >
-                    {quickPath.displayName}
-                  </DropdownMenuItem>
-                ),
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </div>
+      <SftpPathBar pane={pane} state={state} busy={busy} onNavigate={onNavigate} />
 
       {sessionId && treeVisible && state.path ? (
         <SftpDirectoryTree
@@ -1274,10 +1218,6 @@ export function SftpBrowserSurface({
     truncated: browser.truncated,
     error: browser.error,
   };
-  const preparing = Object.values(browser.pendingTransfers ?? {}).filter(
-    (transfer) => transfer.preparing,
-  ).length;
-
   function handleDrop(targetPane: SftpPaneKind, targetPath: string, payload: SftpDragPayload) {
     if (payload.sourcePane === 'remote' && targetPane === 'remote') return;
     if (
@@ -1296,48 +1236,32 @@ export function SftpBrowserSurface({
     }
   }
 
-  const localPanel = (
-    <ResizablePanel key="local" minSize="20%" className="flex">
-      <SftpFilePane
-        onNavigate={onLocalNavigate}
-        onOperation={(operation, path, destinationPath) =>
-          onOperation('local', operation, path, destinationPath)
-        }
-        onRefresh={() => onRefresh('local')}
-        onTransfer={(payload, destinationPath) => handleDrop('local', destinationPath, payload)}
-        editors={editorSettings?.editors}
-        onEdit={(entry, editorId) => editFile('local', entry, editorId)}
-        pane="local"
-        sessionId={session.backendSessionId}
-        revision={browser.treeRevisions?.local}
-        onCopy={(items) => {
-          if (remote.path && items.length) onTransfer('local-to-remote', remote.path, items);
-        }}
-        state={local}
-      />
-    </ResizablePanel>
-  );
-  const remotePanel = (
-    <ResizablePanel key="remote" minSize="20%" className="flex">
-      <SftpFilePane
-        onNavigate={onNavigate}
-        onOperation={(operation, path, destinationPath) =>
-          onOperation('remote', operation, path, destinationPath)
-        }
-        onRefresh={() => onRefresh('remote')}
-        onTransfer={(payload, destinationPath) => handleDrop('remote', destinationPath, payload)}
-        editors={editorSettings?.editors}
-        onEdit={(entry, editorId) => editFile('remote', entry, editorId)}
-        pane="remote"
-        sessionId={session.backendSessionId}
-        revision={browser.treeRevisions?.remote}
-        onCopy={(items) => {
-          if (local.path && items.length) onTransfer('remote-to-local', local.path, items);
-        }}
-        state={remote}
-      />
-    </ResizablePanel>
-  );
+  function filePanel(pane: SftpPaneKind) {
+    const isLocal = pane === 'local';
+    const otherPane = isLocal ? remote : local;
+    return (
+      <ResizablePanel key={pane} minSize="20%" className="flex">
+        <SftpFilePane
+          onNavigate={isLocal ? onLocalNavigate : onNavigate}
+          onOperation={(operation, path, destinationPath) =>
+            onOperation(pane, operation, path, destinationPath)
+          }
+          onRefresh={() => onRefresh(pane)}
+          onTransfer={(payload, destinationPath) => handleDrop(pane, destinationPath, payload)}
+          editors={editorSettings?.editors}
+          onEdit={(entry, editorId) => editFile(pane, entry, editorId)}
+          pane={pane}
+          sessionId={session.backendSessionId}
+          revision={browser.treeRevisions?.[pane]}
+          onCopy={(items) => {
+            if (otherPane.path && items.length)
+              onTransfer(isLocal ? 'local-to-remote' : 'remote-to-local', otherPane.path, items);
+          }}
+          state={isLocal ? local : remote}
+        />
+      </ResizablePanel>
+    );
+  }
 
   return (
     <div
@@ -1345,53 +1269,22 @@ export function SftpBrowserSurface({
       className="relative flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-background p-3"
       data-wormhole-shortcuts-disabled
     >
-      <div className="flex shrink-0 items-center gap-2">
-        <ArrowRightLeft className="size-4 shrink-0 text-primary" />
-        <Button
-          className="ml-auto"
-          size="sm"
-          variant="ghost"
-          onClick={() => setSwapped((current) => !current)}
-        >
-          Swap panels
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-expanded={queueOpen}
-          onClick={() => setQueueOpen((current) => !current)}
-        >
-          Queue ({(browser.transfers?.length ?? 0) + preparing})
-        </Button>
-      </div>
-
-      {preparing > 0 ? (
-        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-          <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-          {preparing === 1
-            ? 'Copy queued. Preparing files…'
-            : `${preparing} copies queued. Preparing files…`}
-        </p>
-      ) : null}
-      {Object.keys(browser.knownOperationIds ?? {}).length > 0 ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          File operation queued; waiting for the transfer queue…
-        </p>
-      ) : null}
-      {closing ? (
-        <div className="absolute inset-0 z-30 grid place-items-center bg-background/80 text-sm text-muted-foreground backdrop-blur-sm">
-          <LoaderCircle className="mr-2 size-4 animate-spin" />
-          Closing {session.protocol === 'smb' ? 'SMB' : 'SFTP'} browser…
-        </div>
-      ) : null}
+      <SftpQueueToolbar
+        browser={browser}
+        queueOpen={queueOpen}
+        swapPanels={() => setSwapped((current) => !current)}
+        toggleQueue={() => setQueueOpen((open) => !open)}
+        closing={closing}
+        protocol={session.protocol}
+      />
 
       <ResizablePanelGroup
         className="min-h-0 flex-1 gap-2 overflow-hidden"
         orientation="horizontal"
       >
-        {swapped ? remotePanel : localPanel}
+        {filePanel(swapped ? 'remote' : 'local')}
         <ResizableHandle withHandle />
-        {swapped ? localPanel : remotePanel}
+        {filePanel(swapped ? 'local' : 'remote')}
       </ResizablePanelGroup>
 
       {queueOpen && ((browser.transfers?.length ?? 0) > 0 || browser.transferError) ? (
@@ -1435,5 +1328,128 @@ export function SftpBrowserSurface({
         />
       ) : null}
     </div>
+  );
+}
+
+function SftpPathBar({
+  pane,
+  state,
+  busy,
+  onNavigate,
+}: {
+  pane: SftpPaneKind;
+  state: SftpPaneState;
+  busy: boolean;
+  onNavigate: (path: string) => void;
+}) {
+  const root = isSftpPaneRoot(pane, state.path);
+  const [pathInput, setPathInput] = useState({
+    sourcePath: state.path,
+    value: state.path,
+  });
+  const pathDraft = pathInput.sourcePath === state.path ? pathInput.value : state.path;
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <IconButton
+        label={`Go up in ${pane} files`}
+        disabled={busy || root}
+        onClick={() =>
+          onNavigate(
+            pane === 'remote' ? parentSftpPath(state.path) : parentLocalSftpPath(state.path),
+          )
+        }
+      >
+        <ArrowUp />
+      </IconButton>
+      <Input
+        aria-label={`${pane === 'local' ? 'Local' : 'Remote'} path`}
+        className="h-8 min-w-0 flex-1 font-mono text-[11px]"
+        disabled={busy}
+        onChange={(event) => setPathInput({ sourcePath: state.path, value: event.target.value })}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') onNavigate(pathDraft);
+        }}
+        value={pathDraft}
+      />
+      {pane === 'local' && state.quickPaths && state.quickPaths.length > 0 ? (
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button aria-label="Local quick paths" size="icon-sm" variant="ghost">
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Local quick paths</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="w-52">
+            {state.quickPaths.map((quickPath) =>
+              quickPath.isSeparator ? (
+                <DropdownMenuSeparator key="quick-path-separator" />
+              ) : (
+                <DropdownMenuItem key={quickPath.path} onSelect={() => onNavigate(quickPath.path)}>
+                  {quickPath.displayName}
+                </DropdownMenuItem>
+              ),
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </div>
+  );
+}
+
+function SftpQueueToolbar({
+  browser,
+  queueOpen,
+  toggleQueue,
+  swapPanels,
+  closing,
+  protocol,
+}: {
+  browser: SftpBrowserState;
+  queueOpen: boolean;
+  toggleQueue: () => void;
+  swapPanels: () => void;
+  closing: boolean;
+  protocol: SftpBrowserSession['protocol'];
+}) {
+  const preparing = Object.values(browser.pendingTransfers ?? {}).filter(
+    (transfer) => transfer.preparing,
+  ).length;
+
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-2">
+        <ArrowRightLeft className="size-4 shrink-0 text-primary" />
+        <Button className="ml-auto" size="sm" variant="ghost" onClick={swapPanels}>
+          Swap panels
+        </Button>
+        <Button size="sm" variant="ghost" aria-expanded={queueOpen} onClick={toggleQueue}>
+          Queue ({(browser.transfers?.length ?? 0) + preparing})
+        </Button>
+      </div>
+
+      {preparing > 0 ? (
+        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+          {preparing === 1
+            ? 'Copy queued. Preparing files…'
+            : `${preparing} copies queued. Preparing files…`}
+        </p>
+      ) : null}
+      {Object.keys(browser.knownOperationIds ?? {}).length > 0 ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          File operation queued; waiting for the transfer queue…
+        </p>
+      ) : null}
+      {closing ? (
+        <div className="absolute inset-0 z-30 grid place-items-center bg-background/80 text-sm text-muted-foreground backdrop-blur-sm">
+          <LoaderCircle className="mr-2 size-4 animate-spin" />
+          Closing {protocol === 'smb' ? 'SMB' : 'SFTP'} browser…
+        </div>
+      ) : null}
+    </>
   );
 }

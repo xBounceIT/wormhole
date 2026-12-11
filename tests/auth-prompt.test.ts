@@ -112,7 +112,7 @@ test('authentication prompts and window-close controls work in Chromium', async 
       ${source.slice(subscriptionStart, source.indexOf('  const sftpReconnectPending =', subscriptionStart))}
       ${slice('  const visibleAuthPrompt =', '  const credentialResult =')}
       const mcpApprovals = [];
-      const bitwardenAccessPromptOpen = false, contextMenuOverlayOpen = false;
+      const contextMenuOverlayOpen = false;
       const sidebarOverlayOpen = sidebarOpen;
       const newConnectionOpen = false, folderDetailsOpen = false, newFolderOpen = false;
       const rdpCredentialPrompt = null, sshCredentialPrompt = null;
@@ -133,7 +133,7 @@ test('authentication prompts and window-close controls work in Chromium', async 
   );
   const idleStart = source.lastIndexOf(
     '  useEffect(() => {',
-    source.indexOf('    const timeoutMinutes = authState?.idleTimeoutMinutes;'),
+    source.indexOf('    const timeoutSeconds = authState.idleTimeoutMinutes * 60;'),
   );
   const idleEnd = source.indexOf('\n  useEffect(', idleStart + 20);
   const idleHarness = `
@@ -298,18 +298,17 @@ test('authentication prompts and window-close controls work in Chromium', async 
     '      {visibleAuthPrompt',
   ).replace('<BitwardenAccessPrompt', '<BitwardenAccessPrompt initialState={initialState}');
   const bitwardenStartupHarness = `
-    function BitwardenStartupHarness({ authorized, initialState, onAuthenticated, requested = true }) {
+    function BitwardenStartupHarness(props) {
+      return <ContextMenuOverlayProvider><BitwardenStartupContent {...props} /></ContextMenuOverlayProvider>;
+    }
+    function BitwardenStartupContent({ authorized, initialState, onAuthenticated, requested = true }) {
       const authGate = authorized ? 'unlocked' : 'locked';
       const [dismissed, setDismissed] = useState(false);
       const bitwardenUnlockPrompt = requested && !dismissed ? { reason: 'Vault action' } : null;
       const dismissRuntimeBitwardenUnlock = () => setDismissed(true);
       const resumeBitwardenActions = async () => { await onAuthenticated(); setDismissed(true); };
-      const [bitwardenAccessPromptOpen, setBitwardenAccessPromptOpen] = useState(false);
-      const handleBitwardenAccessPromptOpenChange = useCallback((open) => {
-        setBitwardenAccessPromptOpen(open);
-      }, []);
       const mcpApprovals = [];
-      const contextMenuOverlayOpen = false, newConnectionOpen = false, folderDetailsOpen = false;
+      const contextMenuOverlayOpen = useContextMenuOverlayOpen(), newConnectionOpen = false, folderDetailsOpen = false;
       const sidebarOverlayOpen = false;
       const newFolderOpen = false, authPrompt = null, rdpCredentialPrompt = null;
       const sshCredentialPrompt = null, sshKeyPassphrasePrompt = null, sshKeyEditor = null, pendingSessionClose = null;

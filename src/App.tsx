@@ -46,19 +46,16 @@ import { VisualChangelog } from './components/VisualChangelog';
 import { AppTitlebar } from './components/AppTitlebar';
 import {
   BrowserActionsContext,
-  BrowserBookmarks,
   collectBrowserBookmarks,
   useBrowserBookmarkIcons,
   type BrowserBookmarksView,
-} from './components/BrowserBookmarks';
+} from './browser-bookmarks';
+import { BrowserBookmarks } from './components/BrowserBookmarks';
 import type { BrowserBookmarkWrite } from '../electron/web-browser-tabs';
 import { SidebarLayout } from './components/SidebarLayout';
 import { SessionTabSearch } from './components/SessionTabSearch';
-import {
-  SidebarNavigation,
-  sidebarNavigationItems,
-  type SidebarPage,
-} from './components/SidebarNavigation';
+import { SidebarNavigation } from './components/SidebarNavigation';
+import { sidebarNavigationItems, type SidebarPage } from './sidebar-navigation';
 import {
   applySessionMcpAccess,
   canDisconnectSessionAiAgent,
@@ -1338,8 +1335,8 @@ function TreeContextMenu({
         }}
         onContextMenu={(event) => event.preventDefault()}
       >
-        {treeContextMenuItems(kind).map((item, index) => {
-          if (!item) return <ContextMenuSeparator key={index} />;
+        {treeContextMenuItems(kind).map((item, index, items) => {
+          if (!item) return <ContextMenuSeparator key={`before-${items[index + 1]?.action}`} />;
           const Icon = treeContextMenuIcons[item.action];
           return (
             <ContextMenuItem
@@ -1557,7 +1554,6 @@ function AuthPrompt({
 }) {
   const [hasSecret, setHasSecret] = useState(false);
   const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
   const [helloBusy, setHelloBusy] = useState(
     state.mode === 'windowsHello' && Boolean(window.wormhole),
   );
@@ -1571,10 +1567,7 @@ function AuthPrompt({
   }, []);
   const helloButtonRef = useRef<HTMLButtonElement>(null);
   const onResultRef = useRef(onResult);
-  const method: WormholeAuthFallback =
-    state.mode === 'password' || (state.mode === 'windowsHello' && state.fallback === 'password')
-      ? 'password'
-      : 'pin';
+  const method = authFallbackMethod(state);
   const isHelloMode = state.mode === 'windowsHello';
   const fallbackName = method === 'pin' ? 'Wormhole PIN' : 'Wormhole password';
   const helloMessage =
@@ -1582,11 +1575,12 @@ function AuthPrompt({
   const authRequestKey = `${request.kind}\0${request.reason}\0${request.autoWindowsHello}\0${isHelloMode}\0${method}`;
 
   const [challenge, setChallenge] = useState({ key: authRequestKey });
+  const [pendingVerification, setPendingVerification] = useState<typeof challenge | null>(null);
+  const busy = pendingVerification === challenge;
   if (challenge.key !== authRequestKey) {
     setChallenge({ key: authRequestKey });
     setHasSecret(false);
     setStatus('');
-    setBusy(false);
     setHelloAvailable(false);
     setHelloBusy(isHelloMode && Boolean(window.wormhole));
     setHelloStatus(null);
@@ -1715,7 +1709,7 @@ function AuthPrompt({
     setHasSecret(false);
 
     const isCurrent = () => activeAuthRequest.current === challenge;
-    setBusy(true);
+    setPendingVerification(challenge);
     setStatus('Checking…');
     try {
       const result = await window.wormhole.verifyAuth({ method, secret });
@@ -1731,7 +1725,7 @@ function AuthPrompt({
         `Wormhole couldn't check your ${method === 'pin' ? 'PIN' : 'password'}. Try again.`,
       );
     } finally {
-      if (isCurrent()) setBusy(false);
+      setPendingVerification((pending) => (pending === challenge ? null : pending));
     }
   }
 
@@ -1808,52 +1802,121 @@ function AuthPrompt({
               </p>
             </div>
           ) : null}
-          <form className="space-y-3" onSubmit={submitSecret}>
-            <div className="grid gap-2">
-              <Label htmlFor="auth-secret">{fallbackName}</Label>
-              {isHelloMode && method === 'pin' ? (
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Use the PIN you created in Wormhole, not your Windows PIN.
-                </p>
-              ) : null}
-              <TooltipProvider portalled={false}>
-                <PasswordInput
-                  ref={bindSecretInput}
-                  autoFocus={
-                    !isHelloMode || !request.autoWindowsHello || !state.windowsHello.available
-                  }
-                  autoComplete="current-password"
-                  id="auth-secret"
-                  inputMode={method === 'pin' ? 'numeric' : undefined}
-                  key={authRequestKey}
-                  onChange={(event) => setHasSecret(Boolean(event.currentTarget.value))}
-                  placeholder={`Enter your ${method === 'pin' ? 'Wormhole PIN' : 'password'}`}
-                />
-              </TooltipProvider>
-            </div>
-            {status ? (
-              <p
-                className={`text-xs leading-relaxed ${busy ? 'text-muted-foreground' : 'text-destructive'}`}
-                role={busy ? 'status' : 'alert'}
-              >
-                {status}
-              </p>
-            ) : null}
-            <div className="flex justify-end gap-2 pt-1">
-              {request.kind === 'confirmation' ? (
-                <Button onClick={() => onResult(false)} size="sm" type="button" variant="ghost">
-                  Cancel
-                </Button>
-              ) : null}
-              <Button disabled={busy || !hasSecret} size="sm" type="submit">
-                {request.kind === 'confirmation' ? 'Confirm' : 'Unlock'}
-              </Button>
-            </div>
-          </form>
+          <AuthSecretForm
+            fallbackName={fallbackName}
+            method={method}
+            isHelloMode={isHelloMode}
+            autoWindowsHello={request.autoWindowsHello}
+            helloAvailableAtStartup={state.windowsHello.available}
+            authRequestKey={authRequestKey}
+            bindSecretInput={bindSecretInput}
+            setHasSecret={setHasSecret}
+            hasSecret={hasSecret}
+            busy={busy}
+            status={status}
+            confirmation={request.kind === 'confirmation'}
+            onCancel={() => onResult(false)}
+            submitSecret={submitSecret}
+          />
         </CardContent>
       </Card>
     </dialog>
   );
+}
+
+function authFallbackMethod(state: WormholeAuthState): WormholeAuthFallback {
+  return state.mode === 'password' ||
+    (state.mode === 'windowsHello' && state.fallback === 'password')
+    ? 'password'
+    : 'pin';
+}
+
+function AuthSecretForm({
+  fallbackName,
+  method,
+  isHelloMode,
+  autoWindowsHello,
+  helloAvailableAtStartup,
+  authRequestKey,
+  bindSecretInput,
+  setHasSecret,
+  hasSecret,
+  busy,
+  status,
+  confirmation,
+  onCancel,
+  submitSecret,
+}: {
+  fallbackName: string;
+  method: WormholeAuthFallback;
+  isHelloMode: boolean;
+  autoWindowsHello?: boolean;
+  helloAvailableAtStartup: boolean;
+  authRequestKey: string;
+  bindSecretInput: (input: HTMLInputElement | null) => void;
+  setHasSecret: (value: boolean) => void;
+  hasSecret: boolean;
+  busy: boolean;
+  status: string;
+  confirmation: boolean;
+  onCancel: () => void;
+  submitSecret: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <form className="space-y-3" onSubmit={submitSecret}>
+      <div className="grid gap-2">
+        <Label htmlFor="auth-secret">{fallbackName}</Label>
+        {isHelloMode && method === 'pin' ? (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Use the PIN you created in Wormhole, not your Windows PIN.
+          </p>
+        ) : null}
+        <TooltipProvider portalled={false}>
+          <PasswordInput
+            ref={bindSecretInput}
+            autoFocus={!isHelloMode || !autoWindowsHello || !helloAvailableAtStartup}
+            autoComplete="current-password"
+            id="auth-secret"
+            inputMode={method === 'pin' ? 'numeric' : undefined}
+            key={authRequestKey}
+            onChange={(event) => setHasSecret(Boolean(event.currentTarget.value))}
+            placeholder={`Enter your ${method === 'pin' ? 'Wormhole PIN' : 'password'}`}
+          />
+        </TooltipProvider>
+      </div>
+      {status ? (
+        <p
+          className={`text-xs leading-relaxed ${busy ? 'text-muted-foreground' : 'text-destructive'}`}
+          role={busy ? 'status' : 'alert'}
+        >
+          {status}
+        </p>
+      ) : null}
+      <div className="flex justify-end gap-2 pt-1">
+        {confirmation ? (
+          <Button onClick={onCancel} size="sm" type="button" variant="ghost">
+            Cancel
+          </Button>
+        ) : null}
+        <Button disabled={busy || !hasSecret} size="sm" type="submit">
+          {confirmation ? 'Confirm' : 'Unlock'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function useSshTerminalRetention(sessions: Session[]) {
+  useEffect(() => {
+    retainSshTerminals(
+      new Set(
+        sessions
+          .filter((session) => session.protocol === 'ssh')
+          .flatMap((session) => (session.backendSessionId ? [session.backendSessionId] : [])),
+      ),
+    );
+  }, [sessions]);
+  useEffect(() => () => retainSshTerminals(new Set()), []);
 }
 
 type WormholeAppProps = {
@@ -2076,10 +2139,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   const [bitwardenUnlockPrompt, setBitwardenUnlockPrompt] = useState<{
     reason: string;
   } | null>(null);
-  const [bitwardenAccessPromptOpen, setBitwardenAccessPromptOpen] = useState(false);
-  const handleBitwardenAccessPromptOpenChange = useCallback((open: boolean) => {
-    setBitwardenAccessPromptOpen(open);
-  }, []);
   const [mremoteImportOpen, setMremoteImportOpen] = useState(false);
   const [newConnectionOpen, setNewConnectionOpen] = useState(false);
   const [connectionEditorMode, setConnectionEditorMode] = useState<'saved' | 'quick'>('saved');
@@ -2689,16 +2748,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     };
   }, [lastActivityAt]);
 
-  useEffect(() => {
-    retainSshTerminals(
-      new Set(
-        sessions
-          .filter((session) => session.protocol === 'ssh')
-          .flatMap((session) => (session.backendSessionId ? [session.backendSessionId] : [])),
-      ),
-    );
-  }, [sessions]);
-  useEffect(() => () => retainSshTerminals(new Set()), []);
+  useSshTerminalRetention(sessions);
 
   useEffect(() => {
     const unsubscribe = window.wormhole?.onSshEvent((event) => {
@@ -3098,17 +3148,12 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
   }, [settleAuthConfirmation]);
 
   useEffect(() => {
-    const timeoutMinutes = authState?.idleTimeoutMinutes;
-    if (
-      authGate !== 'unlocked' ||
-      !authState?.configured ||
-      timeoutMinutes === null ||
-      timeoutMinutes === undefined
-    ) {
+    if (authGate !== 'unlocked' || !authState?.configured || authState.idleTimeoutMinutes == null) {
       return;
     }
 
     let active = true;
+    const timeoutSeconds = authState.idleTimeoutMinutes * 60;
     const checkIdle = async () => {
       if (idleCheckInFlight.current || !window.wormhole) return;
       idleCheckInFlight.current = true;
@@ -3121,7 +3166,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           lastUnlockedAt.current,
           Date.now(),
         );
-        if (idle >= timeoutMinutes * 60) {
+        if (idle >= timeoutSeconds) {
           try {
             await window.wormhole.lockAuthentication();
             settleAuthConfirmation(false);
@@ -7061,6 +7106,13 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     await refreshWorkspace();
   }
 
+  const editSshCertificate = useCallback(
+    (credentialId: string) => {
+      const credential = credentials.find((candidate) => candidate.id === credentialId);
+      if (credential?.canEdit) setSshKeyEditor({ credential });
+    },
+    [credentials],
+  );
   const currentPage = navItems.find((item) => item.id === activePage)!;
   const visibleAuthPrompt =
     authGate === 'locked' && authState?.configured
@@ -7103,7 +7155,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
         <BitwardenAccessPrompt
           onAuthenticated={resumeBitwardenActions}
           onClose={dismissRuntimeBitwardenUnlock}
-          onOpenChange={handleBitwardenAccessPromptOpenChange}
         />
       ) : null}
       {visibleAuthPrompt && authState ? (
@@ -7550,12 +7601,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               <SftpRecoveryNotice />
             </div>
             {activePage === 'sessions' ? (
-              <SshCertificateEditorContext
-                value={(credentialId) => {
-                  const credential = credentials.find((candidate) => candidate.id === credentialId);
-                  if (credential?.canEdit) setSshKeyEditor({ credential });
-                }}
-              >
+              <SshCertificateEditorContext value={editSshCertificate}>
                 <BrowserActionsContext
                   value={{
                     bookmarks: browserBookmarksFor,
@@ -7608,7 +7654,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                     isAuthorized={authGate === 'unlocked'}
                     isWebSurfaceVisible={
                       mcpApprovals.length === 0 &&
-                      !bitwardenAccessPromptOpen &&
                       !contextMenuOverlayOpen &&
                       !sidebarOverlayOpen &&
                       !newConnectionOpen &&
@@ -9777,34 +9822,13 @@ function SshTerminalConnectionState({
   const nativeProtocol = session.protocol === 'smb' ? 'SMB' : 'SSH';
   const hostKeyMismatch = !isSerial && isFailed ? session.hostKeyMismatch : undefined;
   if (isConnecting) {
-    const protocol = protocolLabel(session.protocol) ?? (isSerial ? 'Serial' : nativeProtocol);
-    const baudRate = isSerial ? session.serialSettings?.baudRate : undefined;
-    return (
-      <ConnectionLoading
-        name={session.title}
-        protocol={protocol}
-        destination={session.host}
-        inheritedTarget={Boolean(session.nodeId) && !isSerial}
-        port={isSerial ? undefined : session.port}
-        parameters={baudRate ? `${baudRate} baud` : undefined}
-        status={session.error ?? (isSerial ? 'Opening serial port…' : 'Connecting…')}
-        tunnelProgress={isSerial ? undefined : session.tunnelProgress}
-      />
-    );
+    return terminalLoading(session, isSerial, nativeProtocol);
   }
 
-  const title = isFailed
-    ? isSerial
-      ? 'Serial connection failed'
-      : `${nativeProtocol} connection failed`
-    : isSerial
-      ? 'Serial session closed'
-      : `${nativeProtocol} session closed`;
-  const message = hostKeyMismatch
-    ? 'The server identity changed. Verify the new fingerprint before trusting it.'
-    : session.error ||
-      (isSerial ? 'The serial port closed the session.' : 'The remote host closed the connection.');
-
+  const protocol = isSerial ? 'Serial' : nativeProtocol;
+  const title = isFailed ? `${protocol} connection failed` : `${protocol} session closed`;
+  const replaceCredential = certificateReplacement(session, isSerial, replaceCertificate);
+  const message = terminalDisconnectMessage(session, isSerial, Boolean(hostKeyMismatch));
   return (
     <div className="flex w-full max-w-2xl flex-col items-center text-center">
       <div
@@ -9821,17 +9845,8 @@ function SshTerminalConnectionState({
       </p>
       <h3 className="mt-2 text-sm font-semibold text-zinc-100">{title}</h3>
       <p className="mt-2 max-w-xl break-words text-sm leading-relaxed text-zinc-400">{message}</p>
-      {!isSerial &&
-      isFailed &&
-      session.credentialId &&
-      requiresSshCertificateReplacement(session.error) &&
-      replaceCertificate ? (
-        <Button
-          className="mt-4"
-          onClick={() => replaceCertificate(session.credentialId!)}
-          size="sm"
-          variant="secondary"
-        >
+      {replaceCredential ? (
+        <Button className="mt-4" onClick={replaceCredential} size="sm" variant="secondary">
           Replace certificate…
         </Button>
       ) : null}
@@ -9878,6 +9893,49 @@ function SshTerminalConnectionState({
         </Button>
       )}
     </div>
+  );
+}
+
+function certificateReplacement(
+  session: Session,
+  isSerial: boolean,
+  replace: ((id: string) => void) | null,
+) {
+  const { credentialId, error, status } = session;
+  if (
+    isSerial ||
+    status !== 'failed' ||
+    !credentialId ||
+    !replace ||
+    !requiresSshCertificateReplacement(error)
+  )
+    return undefined;
+  return () => replace(credentialId);
+}
+
+function terminalDisconnectMessage(session: Session, isSerial: boolean, hostKeyMismatch: boolean) {
+  return hostKeyMismatch
+    ? 'The server identity changed. Verify the new fingerprint before trusting it.'
+    : session.error ||
+        (isSerial
+          ? 'The serial port closed the session.'
+          : 'The remote host closed the connection.');
+}
+
+function terminalLoading(session: Session, isSerial: boolean, nativeProtocol: string) {
+  const protocol = protocolLabel(session.protocol) ?? (isSerial ? 'Serial' : nativeProtocol);
+  const baudRate = isSerial ? session.serialSettings?.baudRate : undefined;
+  return (
+    <ConnectionLoading
+      name={session.title}
+      protocol={protocol}
+      destination={session.host}
+      inheritedTarget={Boolean(session.nodeId) && !isSerial}
+      port={isSerial ? undefined : session.port}
+      parameters={baudRate ? `${baudRate} baud` : undefined}
+      status={session.error ?? (isSerial ? 'Opening serial port…' : 'Connecting…')}
+      tunnelProgress={isSerial ? undefined : session.tunnelProgress}
+    />
   );
 }
 
@@ -10629,6 +10687,8 @@ function SessionsPage({
                   session={session}
                 >
                   <div
+                    role="group"
+                    aria-label={session.title}
                     className={`group/session-tab relative flex h-[var(--session-tab-pill-height)] min-w-24 max-w-[18rem] shrink-0 rounded-full ${tabPresentation.className}`}
                     data-session-tab-index={tabIndex}
                     onMouseDown={(event) => {
@@ -13085,8 +13145,6 @@ function TunnelFieldRow({
   labelAction?: ReactNode;
   onChange: (key: string, next: unknown) => void;
 }) {
-  const FieldInput = field.type === 'password' ? PasswordInput : Input;
-
   return (
     <div
       className={cn(
@@ -13113,14 +13171,33 @@ function TunnelFieldRow({
       ) : (
         <Label htmlFor={`tunnel-${field.key}`}>{field.label}</Label>
       )}
-      {field.type === 'switch' ? null : field.type === 'checkbox' ? (
+      <TunnelFieldInput field={field} value={value} disabled={disabled} onChange={onChange} />
+      {field.hint ? <p className="text-[11px] text-muted-foreground">{field.hint}</p> : null}
+    </div>
+  );
+}
+
+function TunnelFieldInput({
+  field,
+  value,
+  disabled,
+  onChange,
+}: Omit<Parameters<typeof TunnelFieldRow>[0], 'labelAction'>) {
+  const FieldInput = field.type === 'password' ? PasswordInput : Input;
+  switch (field.type) {
+    case 'switch':
+      return null;
+    case 'checkbox':
+      return (
         <Checkbox
           checked={value[field.key] === true}
           disabled={disabled}
           id={`tunnel-${field.key}`}
           onCheckedChange={(checked) => onChange(field.key, checked === true)}
         />
-      ) : field.type === 'select' ? (
+      );
+    case 'select':
+      return (
         <Select
           disabled={disabled}
           onValueChange={(next) => onChange(field.key, Number(next))}
@@ -13137,7 +13214,9 @@ function TunnelFieldRow({
             ))}
           </SelectContent>
         </Select>
-      ) : field.type === 'textarea' ? (
+      );
+    case 'textarea':
+      return (
         <Textarea
           className="min-h-28 font-mono text-xs"
           disabled={disabled}
@@ -13146,7 +13225,9 @@ function TunnelFieldRow({
           placeholder={field.placeholder}
           value={tunnelSettingText(value, field.key)}
         />
-      ) : (
+      );
+    default:
+      return (
         <FieldInput
           disabled={disabled}
           id={`tunnel-${field.key}`}
@@ -13155,10 +13236,8 @@ function TunnelFieldRow({
           type={field.type === 'number' ? 'number' : undefined}
           value={tunnelSettingText(value, field.key)}
         />
-      )}
-      {field.hint ? <p className="text-[11px] text-muted-foreground">{field.hint}</p> : null}
-    </div>
-  );
+      );
+  }
 }
 
 function TunnelSection({
@@ -15068,12 +15147,10 @@ function BitwardenAccessPrompt({
   initialState,
   onAuthenticated,
   onClose,
-  onOpenChange,
 }: {
   initialState?: WormholeBitwardenStartupState | null;
   onAuthenticated: () => Promise<void>;
   onClose: () => void;
-  onOpenChange?: (open: boolean) => void;
 }) {
   const onAuthenticatedRef = useRef(onAuthenticated);
   useLayoutEffect(() => {
@@ -15091,11 +15168,6 @@ function BitwardenAccessPrompt({
     initialState === undefined ? null : Promise.resolve(initialState),
   );
   const open = checking || prompt !== null || error !== '';
-
-  useLayoutEffect(() => {
-    onOpenChange?.(open);
-    return () => onOpenChange?.(false);
-  }, [onOpenChange, open]);
 
   useEffect(() => {
     active.current = true;
@@ -15158,7 +15230,7 @@ function BitwardenAccessPrompt({
       }
     } finally {
       submitting.current = false;
-      if (active.current) setBusy(false);
+      setBusy(false);
     }
   }
 
@@ -15897,13 +15969,14 @@ function SettingsPage({
   useEffect(() => {
     if (authGate !== 'unlocked' || !window.wormhole) return;
     let active = true;
-    void (async () => {
-      const [settingsResult, extensionResult, cliResult] = await Promise.allSettled([
-        window.wormhole!.readAppSettings(),
-        window.wormhole!.readBitwardenExtension(),
-        window.wormhole!.readBitwardenCli(),
-      ]);
-      if (!active || !isCurrentUnlock()) return;
+    const api = window.wormhole;
+    const isActive = () => active && isCurrentUnlock();
+    void Promise.allSettled([
+      api.readAppSettings(),
+      api.readBitwardenExtension(),
+      api.readBitwardenCli(),
+    ]).then(([settingsResult, extensionResult, cliResult]) => {
+      if (!isActive()) return;
 
       if (settingsResult.status === 'fulfilled') {
         setPromptBeforeTunnelConnect(settingsResult.value.promptBeforeTunnelConnect);
@@ -15926,13 +15999,15 @@ function SettingsPage({
         setBitwardenCliStatus(null);
         return;
       }
-      try {
-        const cliStatus = await window.wormhole!.refreshBitwardenCliStatus();
-        if (active && isCurrentUnlock()) setBitwardenCliStatus(cliStatus);
-      } catch (error: unknown) {
-        if (active && isCurrentUnlock()) setBitwardenError(backendErrorMessage(error));
-      }
-    })();
+      return api.refreshBitwardenCliStatus().then(
+        (status) => {
+          if (isActive()) setBitwardenCliStatus(status);
+        },
+        (error: unknown) => {
+          if (isActive()) setBitwardenError(backendErrorMessage(error));
+        },
+      );
+    });
     return () => {
       active = false;
     };

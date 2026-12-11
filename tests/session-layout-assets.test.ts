@@ -422,7 +422,8 @@ test('native overlays hide during drag or resize and return when resizing ends',
 
 test('renderer menus that cover native session surfaces report occlusion while open', () => {
   assert.match(workspaceRootSource, /<ContextMenuOverlayProvider>/);
-  assert.match(contextMenuSource, /setOpenOverlayIds/);
+  assert.match(contextMenuSource, /openOverlayIds\.current\.add\(overlayId\)/);
+  assert.match(contextMenuSource, /openOverlayIds\.current\.delete\(overlayId\)/);
   assert.match(contextMenuSource, /useNativeSurfaceOverlay\(open, \{ occludesNativeSurface \}\)/);
   assert.match(
     contextMenuSource,

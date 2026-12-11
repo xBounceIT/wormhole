@@ -209,6 +209,7 @@ function DirectoryTreeContent({
             <div
               key={row.path}
               role="row"
+              tabIndex={-1}
               data-sftp-tree-path={row.path}
               aria-rowindex={startIndex + index + 2}
               aria-expanded={row.expanded}
@@ -263,7 +264,7 @@ function DirectoryTreeContent({
                   </button>
                 </TextTooltip>
               </div>
-              <span role="gridcell" aria-colindex={2} />
+              <span role="gridcell" aria-colindex={2} aria-label="Size unavailable" />
               <span role="gridcell" aria-colindex={3} className="truncate text-muted-foreground">
                 {formatSftpDate(row.lastModifiedUtc)}
               </span>
