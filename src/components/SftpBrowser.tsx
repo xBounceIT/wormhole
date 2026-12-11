@@ -918,6 +918,75 @@ export function SftpFilePane({
   );
 }
 
+function SftpPathBar({
+  pane,
+  state,
+  busy,
+  onNavigate,
+}: {
+  pane: SftpPaneKind;
+  state: SftpPaneState;
+  busy: boolean;
+  onNavigate: (path: string) => void;
+}) {
+  const root = isSftpPaneRoot(pane, state.path);
+  const [pathInput, setPathInput] = useState({
+    sourcePath: state.path,
+    value: state.path,
+  });
+  const pathDraft = pathInput.sourcePath === state.path ? pathInput.value : state.path;
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <IconButton
+        label={`Go up in ${pane} files`}
+        disabled={busy || root}
+        onClick={() =>
+          onNavigate(
+            pane === 'remote' ? parentSftpPath(state.path) : parentLocalSftpPath(state.path),
+          )
+        }
+      >
+        <ArrowUp />
+      </IconButton>
+      <Input
+        aria-label={`${pane === 'local' ? 'Local' : 'Remote'} path`}
+        className="h-8 min-w-0 flex-1 font-mono text-[11px]"
+        disabled={busy}
+        onChange={(event) => setPathInput({ sourcePath: state.path, value: event.target.value })}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') onNavigate(pathDraft);
+        }}
+        value={pathDraft}
+      />
+      {pane === 'local' && state.quickPaths && state.quickPaths.length > 0 ? (
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button aria-label="Local quick paths" size="icon-sm" variant="ghost">
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Local quick paths</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="w-52">
+            {state.quickPaths.map((quickPath) =>
+              quickPath.isSeparator ? (
+                <DropdownMenuSeparator key="quick-path-separator" />
+              ) : (
+                <DropdownMenuItem key={quickPath.path} onSelect={() => onNavigate(quickPath.path)}>
+                  {quickPath.displayName}
+                </DropdownMenuItem>
+              ),
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </div>
+  );
+}
+
 function SftpTransferQueue({
   transfers,
   error,
@@ -1326,75 +1395,6 @@ export function SftpBrowserSurface({
             onConflict(browser.conflict!.transferId, browser.conflict!.itemId, decision, applyToAll)
           }
         />
-      ) : null}
-    </div>
-  );
-}
-
-function SftpPathBar({
-  pane,
-  state,
-  busy,
-  onNavigate,
-}: {
-  pane: SftpPaneKind;
-  state: SftpPaneState;
-  busy: boolean;
-  onNavigate: (path: string) => void;
-}) {
-  const root = isSftpPaneRoot(pane, state.path);
-  const [pathInput, setPathInput] = useState({
-    sourcePath: state.path,
-    value: state.path,
-  });
-  const pathDraft = pathInput.sourcePath === state.path ? pathInput.value : state.path;
-  return (
-    <div className="flex shrink-0 items-center gap-1">
-      <IconButton
-        label={`Go up in ${pane} files`}
-        disabled={busy || root}
-        onClick={() =>
-          onNavigate(
-            pane === 'remote' ? parentSftpPath(state.path) : parentLocalSftpPath(state.path),
-          )
-        }
-      >
-        <ArrowUp />
-      </IconButton>
-      <Input
-        aria-label={`${pane === 'local' ? 'Local' : 'Remote'} path`}
-        className="h-8 min-w-0 flex-1 font-mono text-[11px]"
-        disabled={busy}
-        onChange={(event) => setPathInput({ sourcePath: state.path, value: event.target.value })}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') onNavigate(pathDraft);
-        }}
-        value={pathDraft}
-      />
-      {pane === 'local' && state.quickPaths && state.quickPaths.length > 0 ? (
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger asChild>
-                <Button aria-label="Local quick paths" size="icon-sm" variant="ghost">
-                  <ChevronDown />
-                </Button>
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Local quick paths</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="end" className="w-52">
-            {state.quickPaths.map((quickPath) =>
-              quickPath.isSeparator ? (
-                <DropdownMenuSeparator key="quick-path-separator" />
-              ) : (
-                <DropdownMenuItem key={quickPath.path} onSelect={() => onNavigate(quickPath.path)}>
-                  {quickPath.displayName}
-                </DropdownMenuItem>
-              ),
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
       ) : null}
     </div>
   );
