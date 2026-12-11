@@ -17,13 +17,12 @@ test('indexed search normalizes multi-word queries and preserves the unfiltered 
   const items = [{ id: 'one' }, { id: 'two' }, { id: 'three' }];
   const index = [
     { item: items[0], text: 'production server ssh' },
-    { item: items[1], text: 'office vpn' },
+    { item: items[1], text: 'server production' },
     { item: items[2], text: 'production server rdp' },
   ];
 
+  const query = normalizeListSearch('  Production Server  ');
+  assert.equal(query, 'production server');
   assert.equal(filterListSearchIndex(items, index, ''), items);
-  assert.deepEqual(
-    filterListSearchIndex(items, index, normalizeListSearch('  Production Server  ')),
-    [items[0], items[2]],
-  );
+  assert.deepEqual(filterListSearchIndex(items, index, query), [items[0], items[2]]);
 });

@@ -1207,6 +1207,11 @@ async function runAppIntegrationTests(handleOnly = false) {
   const assert = window.sidebarAssert;
   const root = createRoot(document.getElementById('root')!);
   const query = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+  const setSearchValue = (input: HTMLElement, value: string) =>
+    React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
   const connectionActions = () =>
     [
       'Expand all folders',
@@ -2218,15 +2223,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         assert.match(query('[aria-label="Open tabs"]').textContent!, /Another serverActive/);
         await window.sidebarObserve('tab-search');
 
-        const type = (value: string) =>
-          React.act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
-              input,
-              value,
-            );
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-          });
-        await type('no-such-tab');
+        await setSearchValue(input, 'no-such-tab');
         assert.match(
           query('[data-slot="popover-content"] [role="status"]').textContent!,
           /No matching tabs/,
@@ -2235,7 +2232,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         assert.equal(input.value, '');
         assert.ok(document.activeElement === input);
         assert.equal(document.querySelectorAll('[role="option"]').length, 2);
-        await type('  SERVER ');
+        await setSearchValue(input, '  SERVER ');
         assert.equal(document.querySelectorAll('[role="option"]').length, 2);
         await press(input, 'ArrowDown');
         assert.match(query('[role="option"][aria-selected="true"]').textContent!, /Another server/);
@@ -2639,23 +2636,22 @@ async function runAppIntegrationTests(handleOnly = false) {
 
     // Search temporarily expands matching paths and disables moves. Collapsing a
     // result must not change the stored expansion when the search is cleared.
-    const searchConnections = (value: string) =>
-      React.act(async () => {
-        const input = query('[aria-label="Search connections"]');
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
-          input,
-          value,
-        );
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+    const search = query('[aria-label="Search connections"]');
     const treeRows = () => tree.querySelectorAll<HTMLButtonElement>('[data-connection-tree-row]');
-    await searchConnections('K3S');
+    await setSearchValue(search, 'K3S');
     await waitFor(() => treeRows().length === 3, 'Search must show only the matching path');
+    assert.deepEqual(
+      [...treeRows()].map((row) => row.textContent),
+      ['DD LAB', 'Nested folder', 'k3s-cp-01'],
+    );
     assert.ok([...treeRows()].every((row) => !row.draggable));
     await React.act(async () => treeRows()[0].click());
     await waitFor(() => treeRows().length === 1, 'Collapsed results must hide descendants');
-    await searchConnections('');
-    await waitFor(() => treeRows().length === 43, 'Clearing search must restore expanded folders');
+    await setSearchValue(search, '');
+    await waitFor(
+      () => treeRows().length === rows.length,
+      'Clearing search must restore expanded folders',
+    );
     assert.ok([...treeRows()].every((row) => row.draggable));
 
     // Cover viewport-dependent indentation using real row and guide bounds, not just scrollWidth:
