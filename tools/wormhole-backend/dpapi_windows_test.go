@@ -12,6 +12,10 @@ import (
 	"testing"
 )
 
+// DPAPI already shares the user's protection context across test processes.
+func testFileKey(*testing.T, string) string         { return "" }
+func installTestFileKey(*testing.T, string, string) {}
+
 func TestWindowsVncSavedCredentialIDCase(t *testing.T) {
 	testVncSavedCredentialIDCase(t)
 }
