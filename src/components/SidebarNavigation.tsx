@@ -1,4 +1,4 @@
-import { KeyRound, Network, Settings, Terminal } from 'lucide-react';
+import { Settings } from 'lucide-react';
 
 import { NavigationItem } from '@/components/ui/navigation-item';
 import {
@@ -8,13 +8,9 @@ import {
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
 
-export const sidebarNavigationItems = [
-  { id: 'sessions', label: 'Sessions', hint: 'Open connections', icon: Terminal },
-  { id: 'credentials', label: 'Credentials', hint: 'Stored access profiles', icon: KeyRound },
-  { id: 'tunnels', label: 'Tunnels', hint: 'VPN and network routes', icon: Network },
-] as const;
+import { sidebarNavigationItems, type SidebarPage } from '../sidebar-navigation';
 
-export type SidebarPage = (typeof sidebarNavigationItems)[number]['id'];
+export type { SidebarPage } from '../sidebar-navigation';
 
 export function SidebarNavigation({
   activePage,

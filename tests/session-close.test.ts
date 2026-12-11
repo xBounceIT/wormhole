@@ -397,7 +397,7 @@ test('middle-click closes tabs without waiting for native teardown or restoring 
           window.webContents.sendInputEvent({ type: 'mouseUp', button, x, y, clickCount: 1 });
         });
         try {
-          await window.loadURL('data:text/html,<style>section { position:relative; height:600px; } [role=group] { position:absolute; } button { min-width:80px; min-height:30px; } [role=tablist], [data-session-tab-index] { display:flex; }</style><div id="root"></div>');
+          await window.loadURL('data:text/html,<style>section { position:relative; height:600px; } [role=group][aria-label^="Session pane "] { position:absolute; } button { min-width:80px; min-height:30px; } [role=tablist], [data-session-tab-index] { display:flex; }</style><div id="root"></div>');
           window.webContents.debugger.attach('1.3');
           await window.webContents.debugger.sendCommand('Profiler.enable');
           await window.webContents.debugger.sendCommand('Profiler.startPreciseCoverage', { callCount: true, detailed: true });

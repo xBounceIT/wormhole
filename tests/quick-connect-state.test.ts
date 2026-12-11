@@ -75,10 +75,9 @@ test('Quick Connect and saved connections offer Browser in the shared editor', a
     '\r',
     '',
   );
-  const label = source.indexOf('<Label htmlFor="connection-protocol">');
-  const start = source.lastIndexOf('<div className="grid gap-2">', label);
-  const end = source.indexOf("{newConnectionForm.protocol !== 'serial' ? (", label);
-  const tabsStart = source.lastIndexOf('<Tabs\n', label);
+  const start = source.indexOf('function connectionHostField(');
+  const end = source.indexOf('function RdpDisplayTab(', start);
+  const tabsStart = source.lastIndexOf('<Tabs\n', source.indexOf('<ConnectionTabNavigation'));
   const tabsKey = source
     .slice(tabsStart, source.indexOf('>', tabsStart))
     .match(/key=\{([^}]+)\}/)?.[1];
@@ -96,6 +95,8 @@ test('Quick Connect and saved connections offer Browser in the shared editor', a
     `
     ${helpers}
     ${protocolLabel}
+    ${source.slice(start, end)}
+    const cn = (...classes) => classes.filter(Boolean).join(' ');
     let state;
     const Select = ({ value, onValueChange, children }) => <select value={value} onChange={event => onValueChange(event.target.value)}>{children}</select>;
     const SelectTrigger = () => null, SelectValue = () => null;
@@ -107,7 +108,7 @@ test('Quick Connect and saved connections offer Browser in the shared editor', a
       const [, setConnectionAuthenticationOverride] = useState(null);
       const [newConnectionForm, setNewConnectionForm] = useState({ protocol: 'ssh', host: '', port: '22', credential: 'existing', ...initial });
       state = newConnectionForm;
-      return <div key={${tabsKey}}>${source.slice(start, end)}</div>;
+      return <ConnectionEndpointFields key={${tabsKey}} {...{newConnectionForm, setNewConnectionForm, connectionEditorMode, setConnectionAuthenticationOverride}} />;
     }
   `,
     'connection-browser-fields.tsx',

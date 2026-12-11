@@ -1,11 +1,11 @@
 import { act, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { BrowserBookmarkBar, BrowserBookmarks } from '@/components/BrowserBookmarks';
 import {
-  BrowserBookmarkBar,
-  BrowserBookmarks,
   collectBrowserBookmarks,
+  useBrowserBookmarkIcons,
   type BrowserBookmarksView,
-} from '@/components/BrowserBookmarks';
+} from '@/browser-bookmarks';
 import '@/index.css';
 
 declare global {
@@ -197,7 +197,90 @@ window.testBookmarks = async () => {
       'Escape closes the manager',
     );
     expectFocus(manage, 'Restore focus after Escape');
+    await checkIconRefresh(root);
   } finally {
     await act(async () => root.unmount());
   }
 };
+
+async function checkIconRefresh(root: ReturnType<typeof createRoot>) {
+  const assert = window.bookmarkAssert;
+  const entries = Array.from({ length: 129 }, (_, index) => ({
+    id: String(index),
+    name: String(index),
+    kind: 'connection' as const,
+    browserBookmark: { url: `http://127.0.0.1/${index}` },
+  }));
+  const source = collectBrowserBookmarks(entries);
+  const requests: Array<{
+    ids: string[];
+    finish: (icon: string) => void;
+    fail: () => void;
+  }> = [];
+  let notify: (() => void) | undefined;
+  const original = window.wormhole;
+  const bridge = {
+    ...original,
+    browserBookmarkIcons: (lookups) =>
+      new Promise((resolve, reject) => {
+        requests.push({
+          ids: lookups.map(({ id }) => id),
+          finish: (icon) => resolve(lookups.map(() => icon)),
+          fail: () => reject(new Error('lookup failed')),
+        });
+      }),
+    onBrowserBookmarkIconsChanged: (callback) => {
+      notify = callback;
+      return () => {
+        notify = undefined;
+      };
+    },
+  } satisfies Partial<NonNullable<Window['wormhole']>>;
+  function Icons({ authorized }: { authorized: boolean }) {
+    const collection = useBrowserBookmarkIcons(source, authorized);
+    return <output>{collection.entries.map(({ icon }) => icon ?? '-').join(',')}</output>;
+  }
+  const render = (authorized: boolean) =>
+    act(async () => root.render(<Icons authorized={authorized} />));
+  const iconValues = () => document.querySelector('output')!.textContent!.split(',');
+  try {
+    window.wormhole = bridge as NonNullable<Window['wormhole']>;
+    await render(true);
+    assert.deepEqual(
+      requests.map(({ ids }) => ids.length),
+      [64, 64],
+    );
+    await act(async () => notify!());
+    await act(async () => {
+      requests[0].finish('stale');
+      requests[1].finish('stale');
+      requests[3].finish('new');
+    });
+    assert.deepEqual(
+      requests.map(({ ids }) => ids.length),
+      [64, 64, 64, 64, 1],
+    );
+    assert.deepEqual(requests[4].ids, ['128']);
+    await act(async () => {
+      requests[4].finish('new');
+      requests[2].finish('new');
+    });
+    assert.deepEqual(iconValues(), Array<string>(129).fill('new'));
+    await act(async () => notify!());
+    await act(async () => requests[5].fail());
+    await act(async () => requests[6].finish('late'));
+    assert.equal(requests.length, 7);
+    assert.deepEqual(iconValues(), Array<string>(129).fill('-'));
+    await act(async () => notify!());
+    await render(false);
+    assert.equal(notify, undefined);
+    await act(async () => {
+      requests[7].finish('locked');
+      requests[8].finish('locked');
+    });
+    assert.equal(requests.length, 9);
+    assert.deepEqual(iconValues(), Array<string>(129).fill('-'));
+  } finally {
+    window.wormhole = original;
+  }
+}

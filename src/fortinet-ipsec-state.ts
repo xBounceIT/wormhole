@@ -282,18 +282,20 @@ export function fortinetIPsecFieldVisible(key: string, settings: Record<string, 
   return true;
 }
 
+const fortinetFieldsByKey = new Map(fortinetIPsecFields.map((field) => [field.key, field]));
+
 export function normalizeFortinetIPsecSettings(
   input: Record<string, unknown>,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const key of [
-    ...fortinetIPsecFields.map((field) => field.key),
+    ...fortinetFieldsByKey.keys(),
     'FallbackTunnelId',
     ...fortinetIPsecSecrets.flatMap((key) => [`Has${key}`, `Replace${key}`]),
   ]) {
     let value = input[key];
     if (value === undefined || value === '') continue;
-    const field = fortinetIPsecFields.find((field) => field.key === key);
+    const field = fortinetFieldsByKey.get(key);
     if (field?.type === 'number' || field?.type === 'select') {
       if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
     } else if (typeof value === 'string') value = value.trim();

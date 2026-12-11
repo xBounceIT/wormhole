@@ -2,6 +2,7 @@ import type { ITheme } from '@xterm/xterm';
 import {
   defaultSshTerminalTheme,
   isSshTerminalTheme,
+  sshTerminalThemeIds,
   type SshTerminalTheme,
 } from '../electron/terminal-theme-settings.ts';
 
@@ -37,13 +38,8 @@ function palette(background: string, foreground: string, colors: string[]): IThe
   };
 }
 
-export const sshTerminalThemes: ReadonlyArray<{
-  id: SshTerminalTheme;
-  label: string;
-  colors: ITheme;
-}> = [
-  {
-    id: 'wormhole-dark',
+const terminalPalettes = {
+  'wormhole-dark': {
     label: 'Wormhole Dark',
     // Blue directory names stay distinct against ANSI green backgrounds (ls ow/tw).
     colors: palette('#10141c', '#e6edf3', [
@@ -65,8 +61,7 @@ export const sshTerminalThemes: ReadonlyArray<{
       '#ffffff',
     ]),
   },
-  {
-    id: 'dracula',
+  dracula: {
     label: 'Dracula',
     colors: palette('#282a36', '#f8f8f2', [
       '#21222c',
@@ -87,8 +82,7 @@ export const sshTerminalThemes: ReadonlyArray<{
       '#ffffff',
     ]),
   },
-  {
-    id: 'tango',
+  tango: {
     label: 'Tango (default)',
     colors: palette('#1c1c1c', '#eeeeec', [
       '#2e3436',
@@ -109,8 +103,7 @@ export const sshTerminalThemes: ReadonlyArray<{
       '#eeeeec',
     ]),
   },
-  {
-    id: 'light',
+  light: {
     label: 'Wormhole Light',
     colors: palette('#f8fafc', '#182230', [
       '#182230',
@@ -131,11 +124,14 @@ export const sshTerminalThemes: ReadonlyArray<{
       '#ffffff',
     ]),
   },
-];
+} satisfies Record<SshTerminalTheme, { label: string; colors: ITheme }>;
+
+export const sshTerminalThemes = sshTerminalThemeIds.map((id) => ({
+  id,
+  ...terminalPalettes[id],
+}));
 
 export function sshTerminalColors(value: unknown): ITheme {
   const id = isSshTerminalTheme(value) ? value : defaultSshTerminalTheme;
-  return {
-    ...sshTerminalThemes.find((theme) => theme.id === id)!.colors,
-  };
+  return { ...terminalPalettes[id].colors };
 }

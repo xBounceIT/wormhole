@@ -29,12 +29,8 @@ test('update notifications support startup, dismissal, installation and the chan
   );
   const effectEnd = app.indexOf('  function handleAutoCopyOnSelectChange(', effectStart);
   assert.ok(effectStart >= 0 && effectEnd > effectStart);
-  const mountStart = app.indexOf('{updateNotificationVisible && updateResult ? (');
-  const mountEnd = app.indexOf(') : null}', mountStart) + ') : null}'.length;
-  assert.ok(mountStart >= 0 && mountEnd > mountStart);
-  const panelStart = app.indexOf('<SettingsTabPanel value="updates">');
-  const panelEnd = app.indexOf('</SettingsTabPanel>', panelStart) + '</SettingsTabPanel>'.length;
-  assert.ok(panelStart >= 0 && panelEnd > panelStart);
+  const titlebarMount = app.match(/<WorkspaceTitlebar\b[\s\S]*?\/>/)?.[0];
+  assert.ok(titlebarMount, 'Missing workspace titlebar');
   const header = section(read('../src/components/AppTitlebar.tsx'), '<header', '</header>');
   assert.ok(!header.includes('UpdateNotification') && !header.includes('handleInstallUpdate'));
   assert.ok(!header.includes('shouldOfferUpdate') && !header.includes('updateBannerVisible'));
@@ -53,16 +49,20 @@ test('update notifications support startup, dismissal, installation and the chan
       .replace(/^import .*;\r?\n/gm, '')
       .replace(/^export /gm, '')}
     ${section(app, 'function SettingsSection(', 'function SettingsTabPanel(')}
-    ${section(app, 'function formatLastUpdateCheck(', '// Settings hosts independent')}
+    ${section(app, 'function formatLastUpdateCheck(', 'function mcpSettingsView(')}
+    ${section(app, 'function updateSettingsView(', 'function selectedAuthSecret(')}
+    ${section(app, 'function WorkspaceTitlebar(', 'function CloseConnectionDialog(')}
+    ${section(app, 'function UpdatesSettingsTab(', 'function SecuritySettingsTab(')}
+    const AppTitlebar = () => null;
     const Switch = ({ onCheckedChange, ...props }) => <input type="checkbox" {...props} onChange={event => onCheckedChange(event.target.checked)} />;
     const SettingsTabPanel = ({ children }) => <div>{children}</div>;
     function UpdateSettingsHarness({ update, settingsUpdatesRequest, onCheckForUpdates, onInstallUpdate, onDismissUpdate }) {
       ${section(app, '  const [activeTabSelection,', '  const [promptBeforeTunnelConnect,')}
-      ${section(app, '  const updateAvailable =', '  const backupExportPasswordValid =')}
+      const view = updateSettingsView(update);
       const onSetAutoCheckForUpdates = () => {};
       return <div id="updates-page" data-active-tab={activeTab}>
         <button id="general-tab" onClick={() => setActiveTabSelection({ request: settingsUpdatesRequest, value: 'general' })}>General</button>
-        {activeTab === 'updates' ? ${app.slice(panelStart, panelEnd)} : null}
+        {activeTab === 'updates' ? <UpdatesSettingsTab {...{update, onSetAutoCheckForUpdates, onCheckForUpdates, onInstallUpdate, onDismissUpdate}} {...view} /> : null}
       </div>;
     }
     let updateTestControls;
@@ -80,7 +80,7 @@ test('update notifications support startup, dismissal, installation and the chan
         dismissedUpdateVersion, status: updateStatus };
       return <>
         <output id="native-surface-state">{contextMenuOverlayOpen ? 'hidden' : 'visible'}</output>
-        ${app.slice(mountStart, mountEnd)}
+        ${titlebarMount}
         {settingsOpen ? <UpdateSettingsHarness update={update} settingsUpdatesRequest={settingsUpdatesRequest}
           onCheckForUpdates={() => void handleCheckForUpdates()} onInstallUpdate={() => void handleInstallUpdate()}
           onDismissUpdate={handleDismissUpdate} /> : null}
@@ -164,7 +164,7 @@ test('update notifications support startup, dismissal, installation and the chan
               console.log(width + 'x' + height + ': ' + name + ' V8 block coverage ' + percent.toFixed(2) + '%');
             }
             const start = ${JSON.stringify(renderer.indexOf('useEffect(() => {', renderer.indexOf('function UpdateHarness(')))};
-            const end = ${JSON.stringify(renderer.indexOf('const updateNotificationVisible =', renderer.indexOf('function UpdateHarness(')))};
+            const end = ${JSON.stringify(renderer.indexOf('async function handleCheckForUpdates(', renderer.indexOf('function UpdateHarness(')))};
             const ranges = script.functions.flatMap(item => item.ranges).filter(item => item.startOffset >= start && item.endOffset <= end);
             if (!(start > 0 && end > start && ranges.length > 0)) throw new Error('Missing update subscription coverage.');
             const percent = 100 * ranges.filter(item => item.count > 0).length / ranges.length;

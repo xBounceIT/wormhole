@@ -78,20 +78,6 @@ export function ConnectionLoading({
   const heading = name?.trim() || destination || `${protocol} connection`;
   const target = destination || (inheritedTarget ? 'Inherited target' : undefined);
   const metadata = parameters ?? (port && port > 0 ? `Port ${port}` : undefined);
-  const tunnelPhase = tunnelProgress?.phase;
-  // Change the animation only on a phase boundary, not when progress details update.
-  const activityPhase = tunnelPhase
-    ? `vpn:${tunnelPhase}`
-    : waitingForDesktop
-      ? 'desktop'
-      : 'target';
-  const activity = !tunnelPhase
-    ? status
-    : tunnelPhase === 'ready'
-      ? `VPN tunnel ready. ${status}`
-      : tunnelProgress?.detail ||
-        tunnelPhaseLabels.get(tunnelPhase) ||
-        'Establishing the VPN tunnel…';
 
   return (
     <div className="w-full min-w-0 text-center text-foreground">
@@ -112,16 +98,48 @@ export function ConnectionLoading({
           </>
         ) : null}
       </p>
-      <p className="mt-6 flex justify-center" role="status">
-        <span
-          key={activityPhase}
-          className="inline-flex min-w-0 max-w-full items-start gap-2 text-left text-sm leading-5 text-muted-foreground motion-safe:animate-in motion-safe:duration-150 motion-safe:ease-out motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1"
-        >
-          <ConnectionStatusIcon phase={tunnelPhase} />
-          <span className="min-w-0 wrap-anywhere">{activity}</span>
-        </span>
-      </p>
+      <ConnectionActivity
+        status={status}
+        waitingForDesktop={waitingForDesktop}
+        tunnelProgress={tunnelProgress}
+      />
     </div>
+  );
+}
+
+function ConnectionActivity({
+  status,
+  waitingForDesktop,
+  tunnelProgress,
+}: {
+  status: string;
+  waitingForDesktop: boolean;
+  tunnelProgress?: TunnelProgress | null;
+}) {
+  const tunnelPhase = tunnelProgress?.phase;
+  // Change the animation only on a phase boundary, not when progress details update.
+  const activityPhase = tunnelPhase
+    ? `vpn:${tunnelPhase}`
+    : waitingForDesktop
+      ? 'desktop'
+      : 'target';
+  const activity = !tunnelPhase
+    ? status
+    : tunnelPhase === 'ready'
+      ? `VPN tunnel ready. ${status}`
+      : tunnelProgress?.detail ||
+        tunnelPhaseLabels.get(tunnelPhase) ||
+        'Establishing the VPN tunnel…';
+  return (
+    <p className="mt-6 flex justify-center" role="status">
+      <span
+        key={activityPhase}
+        className="inline-flex min-w-0 max-w-full items-start gap-2 text-left text-sm leading-5 text-muted-foreground motion-safe:animate-in motion-safe:duration-150 motion-safe:ease-out motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1"
+      >
+        <ConnectionStatusIcon phase={tunnelPhase} />
+        <span className="min-w-0 wrap-anywhere">{activity}</span>
+      </span>
+    </p>
   );
 }
 

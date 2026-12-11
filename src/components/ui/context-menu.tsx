@@ -29,7 +29,8 @@ function ContextMenuOverlayProvider({
   children: React.ReactNode;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const [openOverlayIds, setOpenOverlayIds] = React.useState<Set<string>>(() => new Set());
+  const openOverlayIds = React.useRef(new Set<string>());
+  const [open, setOpen] = React.useState(false);
   const [modalOverlayIds, setModalOverlayIds] = React.useState<Set<string>>(() => new Set());
   const [occludingOverlayIds, setOccludingOverlayIds] = React.useState<Set<string>>(
     () => new Set(),
@@ -38,13 +39,19 @@ function ContextMenuOverlayProvider({
     (overlayId: string, open: boolean, modal?: boolean, occludesNativeSurface = true) => {
       const update = (current: Set<string>) =>
         current.has(overlayId) === open ? current : updateOpenOverlayIds(current, overlayId, open);
-      setOpenOverlayIds(update);
+      const wasOpen = hasOpenOverlay(openOverlayIds.current);
+      if (open) openOverlayIds.current.add(overlayId);
+      else openOverlayIds.current.delete(overlayId);
+      const nextOpen = hasOpenOverlay(openOverlayIds.current);
+      if (nextOpen !== wasOpen) {
+        setOpen(nextOpen);
+        onOpenChange?.(nextOpen);
+      }
       if (modal) setModalOverlayIds(update);
       if (occludesNativeSurface) setOccludingOverlayIds(update);
     },
-    [],
+    [onOpenChange],
   );
-  const open = hasOpenOverlay(openOverlayIds);
   const value = React.useMemo(
     () => ({ open, modalOverlayIds, report }),
     [open, modalOverlayIds, report],
@@ -54,9 +61,9 @@ function ContextMenuOverlayProvider({
     modal: hasOpenOverlay(modalOverlayIds),
   });
   React.useEffect(() => {
-    onOpenChange?.(value.open);
+    onOpenChange?.(hasOpenOverlay(openOverlayIds.current));
     return () => onOpenChange?.(false);
-  }, [onOpenChange, value.open]);
+  }, [onOpenChange]);
   return (
     <ContextMenuOverlayContext.Provider value={value}>
       {children}
@@ -85,7 +92,8 @@ function useNativeSurfaceOverlay(
   const generatedId = React.useId();
   const overlayId = id ?? generatedId;
   const { report } = React.useContext(ContextMenuOverlayContext);
-  React.useEffect(() => {
+  // Hide native child views before Chromium paints the overlay.
+  React.useLayoutEffect(() => {
     if (!open) return;
     report(overlayId, true, modal, occludesNativeSurface);
     return () => report(overlayId, false, modal, occludesNativeSurface);

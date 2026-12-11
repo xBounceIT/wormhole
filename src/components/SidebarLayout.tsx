@@ -1,10 +1,12 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -13,6 +15,7 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { usePanelRef } from 'react-resizable-panels';
@@ -118,16 +121,14 @@ export function SidebarLayout({
   const pinSavePending = useRef(false);
   const [error, setError] = useState('');
   const [width, setWidth] = useState(() => normalizeSidebarWidth(initialWidth));
-  const [defaultSize] = useState(() =>
-    initialPinned ? `${normalizeSidebarWidth(initialWidth)}px` : '0px',
-  );
+  const [defaultSize] = useState(() => (initialPinned ? `${width}px` : '0px'));
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const panelRef = usePanelRef();
   const sidebarPanel = useRef<HTMLDivElement>(null);
-  const expandedWidth = useRef(normalizeSidebarWidth(initialWidth));
+  const expandedWidth = useRef(width);
   const pinButton = useRef<HTMLButtonElement>(null);
   const lastInputWasPointer = useRef(false);
   const hoverExit = useRef<number | undefined>(undefined);
@@ -135,11 +136,11 @@ export function SidebarLayout({
   const resizeHandle = useRef<HTMLDivElement>(null);
   const previousPinned = useRef(pinned);
   const sidebarId = useId();
-  const visible = pinned || revealed;
   const shouldKeepOpen = keepOpen || menuOpen;
 
   // A portaled menu may extend beyond the sidebar. Keep its owning surface mounted and visible.
   const shouldReveal = hovered || focused || (shouldKeepOpen && revealed);
+  const visible = pinned || shouldReveal;
   if (revealed !== shouldReveal) setRevealed(shouldReveal);
   useEffect(() => () => window.clearTimeout(hoverExit.current), []);
   useEffect(() => {
@@ -158,14 +159,14 @@ export function SidebarLayout({
     };
   }, []);
 
-  function revealOnHover(event: MouseEvent<HTMLElement>) {
+  const revealOnHover = useCallback((event: MouseEvent<HTMLElement>) => {
     // Portaled menus are outside this surface even though React events bubble through it.
     if (!event.currentTarget.contains(event.target as Node)) return;
     window.clearTimeout(hoverExit.current);
     setHovered(true);
     // Recover on movement too, including when an entry event happened before mounting or closing.
     setRevealed(true);
-  }
+  }, []);
 
   function positionResizeGrip(event: PointerEvent<HTMLDivElement>) {
     const handle = resizeHandle.current;
@@ -180,41 +181,44 @@ export function SidebarLayout({
     handle.style.setProperty('--sidebar-grip-y', `${offset}px`);
   }
 
-  const interactions: SidebarInteractions = {
-    onBlur(event) {
-      if (
-        event.relatedTarget !== pinButton.current &&
-        !sidebarSurface.current?.contains(event.relatedTarget)
-      ) {
-        setFocused(false);
-      }
-    },
-    onFocus(event) {
-      setFocused(!lastInputWasPointer.current && event.target.matches(':focus-visible'));
-    },
-    onKeyDown(event) {
-      if (pinned || !event.currentTarget.contains(event.target as Node)) return;
-      if (event.key === 'ArrowDown' && event.target === pinButton.current) {
-        event.preventDefault();
-        setFocused(true);
-        setRevealed(true);
-      } else if (event.key === 'Escape' && !shouldKeepOpen && visible) {
-        event.preventDefault();
-        pinButton.current?.focus();
-        setFocused(false);
-        setHovered(false);
-        setRevealed(false);
-      }
-    },
-    onMouseEnter: revealOnHover,
-    onMouseLeave() {
-      window.clearTimeout(hoverExit.current);
-      // Give the pointer time to cross the space below the titlebar button.
-      hoverExit.current = window.setTimeout(() => setHovered(false), sidebarHoverExitDelayMs);
-    },
-    onMouseMove: revealOnHover,
-    onPointerDown: () => setFocused(false),
-  };
+  const interactions = useMemo<SidebarInteractions>(
+    () => ({
+      onBlur(event) {
+        if (
+          event.relatedTarget !== pinButton.current &&
+          !sidebarSurface.current?.contains(event.relatedTarget)
+        ) {
+          setFocused(false);
+        }
+      },
+      onFocus(event) {
+        setFocused(!lastInputWasPointer.current && event.target.matches(':focus-visible'));
+      },
+      onKeyDown(event) {
+        if (pinned || !event.currentTarget.contains(event.target as Node)) return;
+        if (event.key === 'ArrowDown' && event.target === pinButton.current) {
+          event.preventDefault();
+          setFocused(true);
+          setRevealed(true);
+        } else if (event.key === 'Escape' && !shouldKeepOpen && visible) {
+          event.preventDefault();
+          pinButton.current?.focus();
+          setFocused(false);
+          setHovered(false);
+          setRevealed(false);
+        }
+      },
+      onMouseEnter: revealOnHover,
+      onMouseLeave() {
+        window.clearTimeout(hoverExit.current);
+        // Give the pointer time to cross the space below the titlebar button.
+        hoverExit.current = window.setTimeout(() => setHovered(false), sidebarHoverExitDelayMs);
+      },
+      onMouseMove: revealOnHover,
+      onPointerDown: () => setFocused(false),
+    }),
+    [pinned, revealOnHover, shouldKeepOpen, visible],
+  );
 
   const resizePanel = useEffectEvent(() => {
     if (pinned) panelRef.current?.resize(`${expandedWidth.current}px`);
@@ -244,27 +248,16 @@ export function SidebarLayout({
     };
   }, [pinned, pinResizePending]);
 
-  useLayoutEffect(() => {
-    let active = true;
-    const transitions = [
-      ...sidebarPanel.current!.getAnimations(),
-      ...sidebarSurface.current!.getAnimations(),
-    ];
-    // Native surfaces stay hidden until the canvas has settled after an exit or pin resize.
-    onOverlayOpenChange(pinResizePending || (!pinned && (visible || transitions.length > 0)));
-    if (!visible && transitions.length > 0) {
-      void Promise.allSettled(transitions.map((transition) => transition.finished)).then(() => {
-        if (active) onOverlayOpenChange(false);
-      });
-    }
-    return () => {
-      active = false;
-    };
-  }, [onOverlayOpenChange, pinned, pinResizePending, visible]);
+  useSidebarOverlay(
+    sidebarPanel,
+    sidebarSurface,
+    pinned,
+    pinResizePending,
+    visible,
+    onOverlayOpenChange,
+  );
 
-  useLayoutEffect(() => () => onOverlayOpenChange(false), [onOverlayOpenChange]);
-
-  async function toggle() {
+  const toggle = useCallback(async () => {
     if (pinSavePending.current) return;
     pinSavePending.current = true;
     const next = !pinned;
@@ -283,12 +276,14 @@ export function SidebarLayout({
       pinSavePending.current = false;
       setBusy(false);
     }
-  }
+  }, [onPinnedChange, pinned, width]);
 
+  const pinContext = useMemo(
+    () => ({ pinned, busy, toggle, visible, sidebarId, buttonRef: pinButton, interactions }),
+    [pinned, busy, toggle, visible, sidebarId, interactions],
+  );
   return (
-    <SidebarPinContext.Provider
-      value={{ pinned, busy, toggle, visible, sidebarId, buttonRef: pinButton, interactions }}
-    >
+    <SidebarPinContext.Provider value={pinContext}>
       <div className="flex min-h-0 flex-1 flex-col bg-sidebar" data-workspace-shell="">
         {header}
         {error ? (
@@ -383,5 +378,49 @@ export function SidebarLayout({
         </div>
       </div>
     </SidebarPinContext.Provider>
+  );
+}
+
+function useSidebarOverlay(
+  sidebarPanel: RefObject<HTMLDivElement | null>,
+  sidebarSurface: RefObject<HTMLElement | null>,
+  pinned: boolean,
+  pinResizePending: boolean,
+  visible: boolean,
+  onOverlayOpenChange: (open: boolean) => void,
+) {
+  const lastOverlayReport = useRef<boolean | undefined>(undefined);
+  const reportOverlay = useCallback(
+    (open: boolean) => {
+      if (lastOverlayReport.current === open) return;
+      lastOverlayReport.current = open;
+      onOverlayOpenChange(open);
+    },
+    [onOverlayOpenChange],
+  );
+  useLayoutEffect(() => {
+    let active = true;
+    const transitions = [
+      ...(sidebarPanel.current?.getAnimations() ?? []),
+      ...(sidebarSurface.current?.getAnimations() ?? []),
+    ];
+    // Native surfaces stay hidden until the canvas has settled after an exit or pin resize.
+    reportOverlay(pinResizePending || (!pinned && (visible || transitions.length > 0)));
+    if (!visible && transitions.length > 0) {
+      void Promise.allSettled(transitions.map((transition) => transition.finished)).then(() => {
+        if (active) reportOverlay(false);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [reportOverlay, pinned, pinResizePending, visible, sidebarPanel, sidebarSurface]);
+
+  useLayoutEffect(
+    () => () => {
+      lastOverlayReport.current = undefined;
+      onOverlayOpenChange(false);
+    },
+    [onOverlayOpenChange],
   );
 }

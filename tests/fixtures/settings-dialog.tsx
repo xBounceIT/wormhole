@@ -1176,6 +1176,23 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     Date.now = () => realDateNow() + timeOffset;
     try {
       await mountApp({ theme: 'dark', authConfigured: true, idleTimeoutMinutes: 1, pinned: true });
+      const api = window.wormhole!;
+      const cli = await api.readBitwardenCli();
+      api.readBitwardenCli = async () => ({
+        ...cli,
+        enabled: true,
+        installed: { version: 'test', path: 'bw' },
+      });
+      const pendingVaultStatuses: Array<(status: WormholeBitwardenCliStatus) => void> = [];
+      let currentUnlock = false;
+      api.refreshBitwardenCliStatus = () =>
+        currentUnlock
+          ? Promise.resolve({
+              status: 'Locked',
+              userEmail: 'current@example.test',
+              serverUrl: null,
+            })
+          : new Promise((resolve) => pendingVaultStatuses.push(resolve));
       await clickElement(query('nav[aria-label="Main navigation"] button[aria-label="Settings"]')!);
       await waitFor(() => dialog() !== null, 'Settings did not open before idle lock');
       const selectSettingsTab = (name: string) =>
@@ -1262,6 +1279,11 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
         '16px',
       );
 
+      assert.ok(
+        pendingVaultStatuses.length > 0,
+        'Expected an in-flight Bitwarden refresh from the old unlock',
+      );
+      currentUnlock = true;
       const lockInput = query<HTMLInputElement>('dialog[open] #auth-secret')!;
       await setInputValue(lockInput, '1234');
       await clickElement(
@@ -1293,6 +1315,17 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
         resolveToken('retired-test-token');
       });
       assert.ok(!document.body.textContent?.includes('retired-selection.json'));
+      await selectSettingsTab('Extensions');
+      await waitFor(
+        () => Boolean(dialog()?.textContent?.includes('current@example.test')),
+        'Fresh Bitwarden status missing after unlock',
+      );
+      await React.act(async () => {
+        for (const resolve of pendingVaultStatuses)
+          resolve({ status: 'Unlocked', userEmail: 'retired@example.test', serverUrl: null });
+      });
+      assert.ok(dialog()!.textContent!.includes('current@example.test'));
+      assert.ok(!dialog()!.textContent!.includes('retired@example.test'));
       await selectSettingsTab('MCP');
       assert.equal(query<HTMLInputElement>('#settings-mcp-token')!.value, '');
       assert.equal(discards, 0);

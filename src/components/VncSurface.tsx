@@ -1,11 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
   type PointerEvent,
 } from 'react';
 import { AlertCircle, KeyRound, Monitor, RefreshCcw } from 'lucide-react';
@@ -128,6 +130,12 @@ type VncSurfaceProps = {
   onStatusChange?: (status: VncStatus) => void;
 };
 
+function initialVncConnection(disconnected?: boolean): { status: VncStatus; message: string } {
+  if (!window.wormhole) return { status: 'failed', message: 'The VNC service is unavailable.' };
+  if (disconnected) return { status: 'disconnected', message: 'The session was disconnected.' };
+  return { status: 'connecting', message: '' };
+}
+
 export function VncSurface({
   connectionGeneration,
   isAuthorized,
@@ -138,37 +146,18 @@ export function VncSurface({
   onReconnect,
   onStatusChange,
 }: VncSurfaceProps) {
-  const initialStatus = !window.wormhole ? 'failed' : disconnected ? 'disconnected' : 'connecting';
-  const initialMessage = !window.wormhole
-    ? 'The VNC service is unavailable.'
-    : disconnected
-      ? 'The session was disconnected.'
-      : '';
+  const { status: initialStatus, message: initialMessage } = initialVncConnection(disconnected);
   const [status, setStatus] = useState<VncStatus>(initialStatus);
   const [message, setMessage] = useState(initialMessage);
   const [passwordRequired, setPasswordRequired] = useState(false);
   const [bitwardenUnlockRequired, setBitwardenUnlockRequired] = useState(false);
-  const [hasPassword, setHasPassword] = useState(false);
-  const passwordInput = useRef<HTMLInputElement>(null);
-  const bindPasswordInput = useCallback((input: HTMLInputElement | null) => {
-    clearSecretInput(passwordInput.current);
-    passwordInput.current = input;
-    setHasPassword(false);
-  }, []);
   const [tunnelProgress, setTunnelProgress] = useState<TunnelProgress | null>(null);
   const [frame, setFrame] = useState<string>();
   const [hasLoadedFrame, setHasLoadedFrame] = useState(false);
-  const frameSize = useRef({ width: 0, height: 0 });
-  const imageRef = useRef<HTMLImageElement>(null);
-  const surfaceRef = useRef<HTMLDivElement>(null);
-  const pressedKeys = useRef(new Map<string, number>());
-  const lastPointer = useRef<{ x: number; y: number } | null>(null);
-  const pointerMoveGeneration = useRef(0);
+  const input = useVncInput(session.id);
+  const { frameSize, resetInput, releaseInput } = input;
   const connectAttempt = useRef(0);
   const [authLifetime, setAuthLifetime] = useState({ isAuthorized });
-  const pendingPointerMove = useRef<PendingPointerMove | null>(null);
-  const pointerMoveSending = useRef<number | null>(null);
-  const buttons = useRef(0);
   const connectRef = useRef<(providedPassword?: string) => Promise<void>>(() => Promise.resolve());
   const onStatusChangeRef = useRef(onStatusChange);
   const bitwardenUnlockRequestRef = useRef({ authLifetime, onBitwardenUnlockRequired });
@@ -238,12 +227,7 @@ export function VncSurface({
       const attempt = connectAttempt.current + 1;
       connectAttempt.current = attempt;
       onStatusChangeRef.current?.('connecting');
-      frameSize.current = { width: 0, height: 0 };
-      lastPointer.current = null;
-      pointerMoveGeneration.current += 1;
-      pendingPointerMove.current = null;
-      pressedKeys.current.clear();
-      buttons.current = 0;
+      resetInput();
       return sendCommand({
         action: 'vnc.connect',
         ...target,
@@ -259,7 +243,7 @@ export function VncSurface({
         setPasswordRequired(!unlockRequired && isAuthenticationMessage(response.error));
       });
     },
-    [applyBitwardenUnlockRequirement, updateStatus, target],
+    [applyBitwardenUnlockRequirement, resetInput, updateStatus, target],
   );
 
   const resetConnectionView = useCallback((nextStatus: VncStatus, nextMessage: string) => {
@@ -304,40 +288,11 @@ export function VncSurface({
     };
   }, [retryConnection, connectionGeneration, disconnected]);
 
-  const queuePointerMove = useCallback(
-    (command: PointerCommand) => {
-      const generation = pointerMoveGeneration.current;
-      pendingPointerMove.current = { generation, command };
-      if (pointerMoveSending.current === generation) return;
-
-      pointerMoveSending.current = generation;
-      void (async () => {
-        try {
-          while (pendingPointerMove.current?.generation === generation) {
-            const next = pendingPointerMove.current.command;
-            pendingPointerMove.current = null;
-            await sendCommand({
-              action: 'vnc.pointer',
-              sessionId: session.id,
-              x: next.x,
-              y: next.y,
-              buttons: next.buttons,
-            });
-          }
-        } finally {
-          if (pointerMoveSending.current === generation) {
-            pointerMoveSending.current = null;
-          }
-        }
-      })();
-    },
-    [session.id],
-  );
-
+  const reportMissingService = useEffectEvent(() => onStatusChange?.('failed'));
   useEffect(() => {
     const api = window.wormhole;
     if (!api) {
-      onStatusChangeRef.current?.('failed');
+      reportMissingService();
       return;
     }
 
@@ -364,27 +319,277 @@ export function VncSurface({
     });
 
     if (!disconnected) void connect();
-    const pressedKeysForCleanup = pressedKeys.current;
     return () => {
       mounted = false;
       unsubscribe();
-      for (const keySym of pressedKeysForCleanup.values()) {
-        void sendCommand({ action: 'vnc.key', sessionId: session.id, down: false, keysym: keySym });
-      }
-      pressedKeysForCleanup.clear();
-      pointerMoveGeneration.current += 1;
+      releaseInput();
       connectAttempt.current += 1;
-      pendingPointerMove.current = null;
-      buttons.current = 0;
     };
   }, [
     connect,
     connectionGeneration,
     disconnected,
+    releaseInput,
+    frameSize,
     applyBitwardenUnlockRequirement,
     session.id,
     updateStatus,
   ]);
+
+  async function submitPassword(value: string) {
+    if (!isAuthorized || disconnected) return;
+    if (bitwardenUnlockRequired) {
+      if (!value) return;
+      const attempt = connectAttempt.current;
+      const isCurrent = () =>
+        attempt === connectAttempt.current &&
+        authLifetime === bitwardenUnlockRequestRef.current.authLifetime;
+      try {
+        await window.wormhole?.unlockBitwardenCli(value);
+        if (!isCurrent()) return;
+        await connectRef.current();
+      } catch (error: unknown) {
+        if (!isCurrent()) return;
+        const message = formatBitwardenAuthenticationError(error, 'unlock');
+        updateStatus('failed');
+        setMessage(message);
+        setBitwardenUnlockRequired(true);
+        notifyBitwardenUnlockRequired(message);
+      }
+      return;
+    }
+    await retryConnection(value);
+  }
+
+  const globalBitwardenUnlockPending =
+    isAuthorized && bitwardenUnlockRequired && bitwardenUnlockPending;
+  const showPasswordPrompt =
+    isAuthorized &&
+    status === 'failed' &&
+    (passwordRequired || (bitwardenUnlockRequired && !globalBitwardenUnlockPending));
+  const displayHost = session.host || 'inherited target';
+
+  return (
+    <ConnectionTransition
+      connected={status === 'connected'}
+      pending={
+        isVncLoading(status, hasLoadedFrame) ? (
+          <VncConnectionProgress
+            session={session}
+            status={status}
+            tunnelProgress={tunnelProgress}
+          />
+        ) : null
+      }
+    >
+      {(covered) => {
+        const interactive = status === 'connected' && isAuthorized && !covered;
+        return (
+          <VncDesktop
+            input={input}
+            displayHost={displayHost}
+            interactive={interactive}
+            frame={frame}
+            onFrameLoad={hasLoadedFrame ? undefined : () => setHasLoadedFrame(true)}
+          >
+            {status === 'failed' || status === 'disconnected' ? (
+              <VncConnectionNotice status={status} message={message}>
+                {globalBitwardenUnlockPending ? (
+                  <p className="text-xs text-muted-foreground">
+                    Unlock Bitwarden in the shared prompt to continue this session.
+                  </p>
+                ) : showPasswordPrompt ? (
+                  <VncPasswordForm
+                    sessionId={session.id}
+                    bitwardenUnlockRequired={bitwardenUnlockRequired}
+                    onSubmit={submitPassword}
+                  />
+                ) : (
+                  <Button
+                    onClick={() => (disconnected ? onReconnect?.() : void retryConnection())}
+                    variant="outline"
+                  >
+                    <RefreshCcw data-icon="inline-start" />
+                    Reconnect
+                  </Button>
+                )}
+              </VncConnectionNotice>
+            ) : null}
+          </VncDesktop>
+        );
+      }}
+    </ConnectionTransition>
+  );
+}
+
+function isVncLoading(status: VncStatus, hasLoadedFrame: boolean) {
+  return (
+    status === 'idle' || status === 'connecting' || (status === 'connected' && !hasLoadedFrame)
+  );
+}
+
+function VncConnectionProgress({
+  session,
+  status,
+  tunnelProgress,
+}: {
+  session: VncSurfaceSession;
+  status: VncStatus;
+  tunnelProgress: TunnelProgress | null;
+}) {
+  return (
+    <ConnectionLoading
+      destination={session.host}
+      inheritedTarget={Boolean(session.nodeId)}
+      name={session.title}
+      port={session.port ?? (session.nodeId ? undefined : 5900)}
+      protocol="VNC"
+      status={status === 'connected' ? 'Waiting for the remote desktop…' : 'Connecting to VNC…'}
+      tunnelProgress={status === 'connecting' ? tunnelProgress : undefined}
+      waitingForDesktop={status === 'connected'}
+    />
+  );
+}
+
+function VncConnectionNotice({
+  status,
+  message,
+  children,
+}: {
+  status: 'failed' | 'disconnected';
+  message: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="absolute inset-0 grid place-items-center overflow-auto bg-canvas p-6 text-center text-foreground">
+      <div className="grid w-full max-w-sm justify-items-center gap-3">
+        {status === 'failed' ? (
+          <AlertCircle className="size-8 text-destructive" />
+        ) : (
+          <Monitor className="size-8 text-muted-foreground" />
+        )}
+        <div>
+          <p className="text-sm font-medium text-foreground">
+            {status === 'failed' ? 'VNC connection failed' : 'VNC disconnected'}
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            {message ||
+              (status === 'failed'
+                ? 'The remote desktop could not be opened.'
+                : 'The remote host closed the connection.')}
+          </p>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function VncPasswordForm({
+  sessionId,
+  bitwardenUnlockRequired,
+  onSubmit,
+}: {
+  sessionId: string;
+  bitwardenUnlockRequired: boolean;
+  onSubmit: (value: string) => Promise<void>;
+}) {
+  const [hasPassword, setHasPassword] = useState(false);
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const bindPasswordInput = useCallback((input: HTMLInputElement | null) => {
+    clearSecretInput(passwordInput.current);
+    passwordInput.current = input;
+    setHasPassword(false);
+  }, []);
+
+  function submitPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!passwordInput.current) return;
+    const value = takeOneShotSecret(passwordInput.current);
+    setHasPassword(false);
+    void onSubmit(value);
+  }
+  return (
+    <form className="grid w-full gap-2 text-left" onSubmit={submitPassword}>
+      <label className="text-xs font-medium" htmlFor={`vnc-password-${sessionId}`}>
+        {bitwardenUnlockRequired ? 'Bitwarden master password' : 'VNC password'}
+      </label>
+      <div className="flex gap-2">
+        <PasswordInput
+          autoFocus
+          key={bitwardenUnlockRequired ? 'bitwarden' : sessionId}
+          id={`vnc-password-${sessionId}`}
+          onChange={(event) => setHasPassword(Boolean(event.currentTarget.value))}
+          placeholder={bitwardenUnlockRequired ? 'Unlock the Bitwarden vault' : 'Enter password'}
+          ref={bindPasswordInput}
+        />
+        <Button disabled={bitwardenUnlockRequired && !hasPassword} type="submit">
+          <KeyRound data-icon="inline-start" />
+          {bitwardenUnlockRequired ? 'Unlock and connect' : 'Connect'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function useVncInput(sessionId: string) {
+  const frameSize = useRef({ width: 0, height: 0 });
+  const imageRef = useRef<HTMLImageElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const pressedKeys = useRef(new Map<string, number>());
+  const lastPointer = useRef<{ x: number; y: number } | null>(null);
+  const pointerMoveGeneration = useRef(0);
+  const pendingPointerMove = useRef<PendingPointerMove | null>(null);
+  const pointerMoveSending = useRef<number | null>(null);
+  const buttons = useRef(0);
+
+  const resetInput = useCallback(() => {
+    frameSize.current = { width: 0, height: 0 };
+    lastPointer.current = null;
+    pointerMoveGeneration.current += 1;
+    pendingPointerMove.current = null;
+    pressedKeys.current.clear();
+    buttons.current = 0;
+  }, []);
+  const releaseInput = useCallback(() => {
+    for (const keySym of pressedKeys.current.values()) {
+      void sendCommand({ action: 'vnc.key', sessionId, down: false, keysym: keySym });
+    }
+    pressedKeys.current.clear();
+    pointerMoveGeneration.current += 1;
+    pendingPointerMove.current = null;
+    buttons.current = 0;
+  }, [sessionId]);
+
+  const queuePointerMove = useCallback(
+    (command: PointerCommand) => {
+      const generation = pointerMoveGeneration.current;
+      pendingPointerMove.current = { generation, command };
+      if (pointerMoveSending.current === generation) return;
+
+      pointerMoveSending.current = generation;
+      void (async () => {
+        try {
+          while (pendingPointerMove.current?.generation === generation) {
+            const next = pendingPointerMove.current.command;
+            pendingPointerMove.current = null;
+            await sendCommand({
+              action: 'vnc.pointer',
+              sessionId,
+              x: next.x,
+              y: next.y,
+              buttons: next.buttons,
+            });
+          }
+        } finally {
+          if (pointerMoveSending.current === generation) {
+            pointerMoveSending.current = null;
+          }
+        }
+      })();
+    },
+    [sessionId],
+  );
 
   function mapPointer(event: PointerLocation): { x: number; y: number } | undefined {
     const image = imageRef.current;
@@ -429,7 +634,7 @@ export function VncSurface({
     if (!point) return;
     const command = {
       action: 'vnc.pointer',
-      sessionId: session.id,
+      sessionId,
       x: point.x,
       y: point.y,
       buttons: nextButtons,
@@ -483,14 +688,14 @@ export function VncSurface({
     pendingPointerMove.current = null;
     void sendCommand({
       action: 'vnc.pointer',
-      sessionId: session.id,
+      sessionId,
       x: point.x,
       y: point.y,
       buttons: buttons.current | wheelMask,
     });
     void sendCommand({
       action: 'vnc.pointer',
-      sessionId: session.id,
+      sessionId,
       x: point.x,
       y: point.y,
       buttons: buttons.current,
@@ -503,7 +708,7 @@ export function VncSurface({
     if (keySym === undefined) return;
     event.preventDefault();
     if (!event.repeat) pressedKeys.current.set(event.code, keySym);
-    void sendCommand({ action: 'vnc.key', sessionId: session.id, down: true, keysym: keySym });
+    void sendCommand({ action: 'vnc.key', sessionId, down: true, keysym: keySym });
   }
 
   function onKeyUp(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -512,165 +717,90 @@ export function VncSurface({
     if (keySym === undefined) return;
     event.preventDefault();
     pressedKeys.current.delete(event.code);
-    void sendCommand({ action: 'vnc.key', sessionId: session.id, down: false, keysym: keySym });
+    void sendCommand({ action: 'vnc.key', sessionId, down: false, keysym: keySym });
   }
 
   function releaseKeys() {
     for (const keySym of pressedKeys.current.values()) {
-      void sendCommand({ action: 'vnc.key', sessionId: session.id, down: false, keysym: keySym });
+      void sendCommand({ action: 'vnc.key', sessionId, down: false, keysym: keySym });
     }
     pressedKeys.current.clear();
   }
 
-  async function submitPassword(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!isAuthorized || disconnected || !passwordInput.current) return;
-    const value = takeOneShotSecret(passwordInput.current);
-    setHasPassword(false);
-    if (bitwardenUnlockRequired) {
-      if (!value) return;
-      const attempt = connectAttempt.current;
-      const isCurrent = () =>
-        attempt === connectAttempt.current &&
-        authLifetime === bitwardenUnlockRequestRef.current.authLifetime;
-      try {
-        await window.wormhole?.unlockBitwardenCli(value);
-        if (!isCurrent()) return;
-        await connectRef.current();
-      } catch (error: unknown) {
-        if (!isCurrent()) return;
-        const message = formatBitwardenAuthenticationError(error, 'unlock');
-        updateStatus('failed');
-        setMessage(message);
-        setBitwardenUnlockRequired(true);
-        notifyBitwardenUnlockRequired(message);
-      }
-      return;
-    }
-    await retryConnection(value);
-  }
+  return {
+    frameSize,
+    imageRef,
+    surfaceRef,
+    resetInput,
+    releaseInput,
+    onKeyDown,
+    onKeyUp,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onWheel,
+    releaseKeys,
+  };
+}
 
-  const globalBitwardenUnlockPending =
-    isAuthorized && bitwardenUnlockRequired && bitwardenUnlockPending;
-  const showPasswordPrompt =
-    isAuthorized &&
-    status === 'failed' &&
-    (passwordRequired || (bitwardenUnlockRequired && !globalBitwardenUnlockPending));
-  const displayHost = session.host || 'inherited target';
-  const loading =
-    status === 'idle' || status === 'connecting' || (status === 'connected' && !hasLoadedFrame);
-
+function VncDesktop({
+  input,
+  displayHost,
+  interactive,
+  frame,
+  onFrameLoad,
+  children,
+}: {
+  input: ReturnType<typeof useVncInput>;
+  displayHost: string;
+  interactive: boolean;
+  frame?: string;
+  onFrameLoad?: () => void;
+  children: ReactNode;
+}) {
+  const {
+    surfaceRef,
+    imageRef,
+    releaseKeys,
+    onKeyDown,
+    onKeyUp,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onWheel,
+  } = input;
   return (
-    <ConnectionTransition
-      connected={status === 'connected'}
-      pending={
-        loading ? (
-          <ConnectionLoading
-            destination={session.host}
-            inheritedTarget={Boolean(session.nodeId)}
-            name={session.title}
-            port={session.port ?? (session.nodeId ? undefined : 5900)}
-            protocol="VNC"
-            status={
-              status === 'connected' ? 'Waiting for the remote desktop…' : 'Connecting to VNC…'
-            }
-            tunnelProgress={status === 'connecting' ? tunnelProgress : undefined}
-            waitingForDesktop={status === 'connected'}
-          />
-        ) : null
-      }
+    <div
+      ref={surfaceRef}
+      aria-label={`VNC session for ${displayHost}`}
+      className="relative flex h-full min-h-0 items-center justify-center overflow-hidden bg-[#0c0c0c] outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      onBlur={releaseKeys}
+      {...(interactive
+        ? {
+            onKeyDown,
+            onKeyUp,
+            onPointerCancel: onPointerUp,
+            onPointerDown,
+            onPointerMove,
+            onPointerUp,
+            onWheel,
+          }
+        : {})}
+      role="application"
+      tabIndex={interactive ? 0 : -1}
     >
-      {(covered) => {
-        const interactive = status === 'connected' && isAuthorized && !covered;
-        return (
-          <div
-            ref={surfaceRef}
-            aria-label={`VNC session for ${displayHost}`}
-            className="relative flex h-full min-h-0 items-center justify-center overflow-hidden bg-[#0c0c0c] outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            onBlur={releaseKeys}
-            onKeyDown={interactive ? onKeyDown : undefined}
-            onKeyUp={interactive ? onKeyUp : undefined}
-            onPointerCancel={interactive ? onPointerUp : undefined}
-            onPointerDown={interactive ? onPointerDown : undefined}
-            onPointerMove={interactive ? onPointerMove : undefined}
-            onPointerUp={interactive ? onPointerUp : undefined}
-            onWheel={interactive ? onWheel : undefined}
-            role="application"
-            tabIndex={interactive ? 0 : -1}
-          >
-            {frame ? (
-              <img
-                ref={imageRef}
-                alt={`Remote desktop from ${displayHost}`}
-                className="max-h-full max-w-full select-none object-contain"
-                draggable={false}
-                onLoad={hasLoadedFrame ? undefined : () => setHasLoadedFrame(true)}
-                src={frame}
-              />
-            ) : null}
+      {frame ? (
+        <img
+          ref={imageRef}
+          alt={`Remote desktop from ${displayHost}`}
+          className="max-h-full max-w-full select-none object-contain"
+          draggable={false}
+          onLoad={onFrameLoad}
+          src={frame}
+        />
+      ) : null}
 
-            {status === 'failed' || status === 'disconnected' ? (
-              <div className="absolute inset-0 grid place-items-center overflow-auto bg-canvas p-6 text-center text-foreground">
-                <div className="grid w-full max-w-sm justify-items-center gap-3">
-                  {status === 'failed' ? (
-                    <AlertCircle className="size-8 text-destructive" />
-                  ) : (
-                    <Monitor className="size-8 text-muted-foreground" />
-                  )}
-                  <div>
-                    <p className="text-sm font-medium text-foreground">
-                      {status === 'failed' ? 'VNC connection failed' : 'VNC disconnected'}
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                      {message ||
-                        (status === 'failed'
-                          ? 'The remote desktop could not be opened.'
-                          : 'The remote host closed the connection.')}
-                    </p>
-                  </div>
-                  {globalBitwardenUnlockPending ? (
-                    <p className="text-xs text-muted-foreground">
-                      Unlock Bitwarden in the shared prompt to continue this session.
-                    </p>
-                  ) : showPasswordPrompt ? (
-                    <form className="grid w-full gap-2 text-left" onSubmit={submitPassword}>
-                      <label className="text-xs font-medium" htmlFor={`vnc-password-${session.id}`}>
-                        {bitwardenUnlockRequired ? 'Bitwarden master password' : 'VNC password'}
-                      </label>
-                      <div className="flex gap-2">
-                        <PasswordInput
-                          autoFocus
-                          key={bitwardenUnlockRequired ? 'bitwarden' : session.id}
-                          id={`vnc-password-${session.id}`}
-                          onChange={(event) => setHasPassword(Boolean(event.currentTarget.value))}
-                          placeholder={
-                            bitwardenUnlockRequired
-                              ? 'Unlock the Bitwarden vault'
-                              : 'Enter password'
-                          }
-                          ref={bindPasswordInput}
-                        />
-                        <Button disabled={bitwardenUnlockRequired && !hasPassword} type="submit">
-                          <KeyRound data-icon="inline-start" />
-                          {bitwardenUnlockRequired ? 'Unlock and connect' : 'Connect'}
-                        </Button>
-                      </div>
-                    </form>
-                  ) : (
-                    <Button
-                      onClick={() => (disconnected ? onReconnect?.() : void retryConnection())}
-                      variant="outline"
-                    >
-                      <RefreshCcw data-icon="inline-start" />
-                      Reconnect
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        );
-      }}
-    </ConnectionTransition>
+      {children}
+    </div>
   );
 }

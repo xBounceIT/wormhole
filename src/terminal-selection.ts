@@ -1,3 +1,5 @@
+const terminalWordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
+
 // Resolve the actual glyph under the pointer instead of Chromium's nearest caret,
 // which can map empty space to the last word of an inline-block run.
 export function selectTerminalDoubleClick(event: {
@@ -44,7 +46,7 @@ export function selectTerminalDoubleClick(event: {
   // Empty terminal cells use ASCII spaces; other whitespace belongs to the output.
   while (end > 0 && text[end - 1] === ' ') end--;
   if (hit >= 0 && !/\s/u.test(text[hit])) {
-    const segments = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text);
+    const segments = terminalWordSegments.segment(text);
     const segment = segments.containing(hit)!;
     start = segment.index;
     end = start + segment.segment.length;

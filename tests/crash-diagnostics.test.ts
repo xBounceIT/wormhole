@@ -454,6 +454,7 @@ test('a reparse point at the diagnostics data directory degrades without touchin
   try {
     const harness = createHarness(root);
     const outside = path.join(root, 'outside-data');
+    mkdirSync(path.dirname(harness.paths.dataDirectory), { recursive: true });
     mkdirSync(outside);
     writeFileSync(path.join(outside, 'keep.txt'), 'keep');
     symlinkSync(
