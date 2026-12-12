@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -210,7 +211,7 @@ func TestRunBackendCLIDispatchesSemanticallyInvalidRequests(t *testing.T) {
 		[]string{"-database", databasePath, "-operation", "migrate", "-credential-reader", missingPath},
 		strings.NewReader(""), &stdout, &stderr,
 	)
-	if isWindowsRuntime() {
+	if runtime.GOOS == "windows" {
 		if code != 1 || strings.TrimSpace(stderr.String()) == "" {
 			t.Fatalf("missing migration reader: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
@@ -498,7 +499,7 @@ func TestLoadStartupSnapshotReturnsUnlockedWorkspaceAndSettings(t *testing.T) {
 		t.Fatalf("unexpected default startup theme: %q", startup.Settings.Theme)
 	}
 	wantMigration := migrationResult{Status: "already-completed"}
-	if !isWindowsRuntime() {
+	if runtime.GOOS != "windows" {
 		wantMigration.Status = "skipped-non-windows"
 	}
 	if startup.Migration != wantMigration || startup.MigrationFailed {

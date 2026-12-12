@@ -153,6 +153,7 @@ after(async () => {
 function browserHarness({
   socks = '127.0.0.1:1080',
   active = true,
+  proxySet = Promise.resolve(),
   reloadProxy = async () => {},
 } = {}) {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
@@ -174,6 +175,7 @@ function browserHarness({
     if (!sessions.has(partition))
       sessions.set(partition, {
         setProxy: async (proxy: unknown) => {
+          await proxySet;
           sessions.get(partition)!.proxy = proxy;
         },
         forceReloadProxyConfig: reloadProxy,
@@ -1303,22 +1305,33 @@ test('overlay captures bound image dimensions and IPC payloads and tolerate empt
 });
 
 test('a VPN browser waits for Chromium proxy activation and releases its lease on failure', async () => {
+  const configured = Promise.withResolvers<void>();
   const activation = Promise.withResolvers<void>();
   let reloads = 0;
   const h = browserHarness({
+    proxySet: configured.promise,
     reloadProxy: async () => {
       if (++reloads === 1) await activation.promise;
     },
   });
   const opening = h.open();
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 0);
+  assert.equal(h.children.size, 0);
+  configured.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(reloads, 1);
+  const browser = [...h.sessions.values()].find((session) => session.proxy);
+  assert.ok(browser);
   assert.equal(h.children.size, 0);
   assert.equal(h.manager.surfaces.size, 0);
   activation.reject(new Error('Proxy activation failed'));
   await assert.rejects(opening, /Proxy activation failed/);
   assert.equal(h.children.size, 0);
   assert.equal(h.releases.length, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 2);
+  assert.deepEqual(browser.proxy, blockedWebTunnelProxy);
 });
 
 test('each browser owns its profile and one VPN lease shared by all its tabs', async () => {
@@ -2079,13 +2092,20 @@ test('a VPN reconnect rejects a direct route and a late acquisition after closin
   };
   const reconnecting = h.command('reconnect-vpn');
   await acquisitionStarted;
+  const cleanup = Promise.withResolvers<void>();
+  record.vpn.session.closeAllConnections = () => cleanup.promise;
   h.manager.close('browser-1');
+  assert.equal(record.vpn.endpoint.upstream, undefined);
   finish();
   assert.equal(await reconnecting, false);
-  assert.equal(record.vpn.endpoint.closed, true);
   assert.equal(record.vpn.endpoint.upstream, undefined);
   assert.equal(h.manager.surfaces.size, 0);
   assert.equal(h.releases.length, 3);
+  // Port retirement waits for Chromium cleanup independently of the cancelled reconnect.
+  assert.equal(record.vpn.endpoint.closed, false);
+  cleanup.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(record.vpn.endpoint.closed, true);
 });
 
 test('an old VPN exit cannot disconnect a replacement browser', async () => {
