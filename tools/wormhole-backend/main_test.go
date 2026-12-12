@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -210,8 +211,16 @@ func TestRunBackendCLIDispatchesSemanticallyInvalidRequests(t *testing.T) {
 		[]string{"-database", databasePath, "-operation", "migrate", "-credential-reader", missingPath},
 		strings.NewReader(""), &stdout, &stderr,
 	)
-	if code != 1 || strings.TrimSpace(stderr.String()) == "" {
-		t.Fatalf("missing migration reader: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	if runtime.GOOS == "windows" {
+		if code != 1 || strings.TrimSpace(stderr.String()) == "" {
+			t.Fatalf("missing migration reader: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	} else {
+		var result migrationResult
+		if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &result) != nil ||
+			result != (migrationResult{Status: "skipped-non-windows"}) {
+			t.Fatalf("unexpected non-Windows migration response: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
 	}
 }
 
@@ -489,7 +498,11 @@ func TestLoadStartupSnapshotReturnsUnlockedWorkspaceAndSettings(t *testing.T) {
 	if startup.Settings.Theme != applicationThemeSystem {
 		t.Fatalf("unexpected default startup theme: %q", startup.Settings.Theme)
 	}
-	if startup.Migration.Status != "already-completed" || startup.MigrationFailed {
+	wantMigration := migrationResult{Status: "already-completed"}
+	if runtime.GOOS != "windows" {
+		wantMigration.Status = "skipped-non-windows"
+	}
+	if startup.Migration != wantMigration || startup.MigrationFailed {
 		t.Fatalf("unexpected migration result: %#v, failed=%v", startup.Migration, startup.MigrationFailed)
 	}
 }

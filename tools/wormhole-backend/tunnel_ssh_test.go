@@ -80,11 +80,16 @@ func jumpFixture(t *testing.T, host string, port int) (string, tunnelDetails) {
 			t.Fatal(err)
 		}
 	}
-	secret, encoding, err := storeCredentialSecret(path, jumpCredentialID, "secret")
+	secret, encoding, err := storeCredentialSecret(jumpCredentialID, "", "secret")
 	if err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := deleteStoredCredentialSecret(jumpCredentialID, secret, encoding); err != nil {
+			t.Error(err)
+		}
+	})
 	if _, err := db.Exec("INSERT INTO CredentialSecrets (Id,Secret,Encoding,UpdatedAt) VALUES (?,?,?,'now');", jumpCredentialID, secret, encoding); err != nil {
 		db.Close()
 		t.Fatal(err)

@@ -128,6 +128,7 @@ import { readBitwardenStartupState } from './bitwarden-startup.js';
 import { readDarwinHardwareModel, shouldDisableHardwareAcceleration } from './gpu-compatibility.js';
 import { KeyedSingleFlight } from './keyed-single-flight.js';
 import {
+  applyWebTunnelProxy,
   blockedWebTunnelProxy,
   parseWebTunnelSocksPort,
   type WebTunnelEndpoint,
@@ -5297,7 +5298,8 @@ class WebSurfaceManager {
           routedVaultSession ? [browserSession] : [],
         );
         // An origin-specific forwarder cannot carry vault traffic without widening the route.
-        if (routedOrigin && vaultSession) await vaultSession.setProxy(blockedWebTunnelProxy);
+        if (routedOrigin && vaultSession)
+          await applyWebTunnelProxy(vaultSession, blockedWebTunnelProxy);
       }
       if (install && bitwardenPartition) {
         // Chromium derives the unpacked extension id from its folder path; the popup URL can only
@@ -8375,7 +8377,7 @@ class WebSurfaceManager {
         );
       if (!stillBlocked()) return false;
     }
-    await session.setProxy(proxy);
+    await applyWebTunnelProxy(session, proxy);
     if (!stillBlocked() || this.browserNavigationUrl(record, warning.url) !== warning.url)
       return false;
 

@@ -20,6 +20,7 @@ type forcepointMutationFixture struct {
 	Kind     int64
 	Original json.RawMessage
 	Next     json.RawMessage
+	FileKey  string `json:",omitempty"`
 }
 
 // Run a real second backend process: a package-level mutex cannot protect this boundary.
@@ -31,6 +32,7 @@ func TestForcepointMutationProcessHelper(t *testing.T) {
 	if err := json.NewDecoder(os.Stdin).Decode(&fixture); err != nil {
 		os.Exit(2)
 	}
+	installTestFileKey(t, legacyTunnelSecretPath(fixture.Database, fixture.ID), fixture.FileKey)
 	encoder := json.NewEncoder(os.Stdout)
 	_ = encoder.Encode(map[string]bool{"started": true})
 	var err error
@@ -94,7 +96,14 @@ func TestForcepointTrustAndProfileMutationsSerializeAcrossProcesses(t *testing.T
 			defer cancel()
 			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestForcepointMutationProcessHelper$")
 			command.Env = append(os.Environ(), "WORMHOLE_FORCEPOINT_MUTATION_HELPER=1")
-			payload, _ := json.Marshal(forcepointMutationFixture{Mode: mode, Database: path, ID: created.ID, Kind: kind, Original: created.Settings, Next: next})
+			// The child has its own mock keyring. Share only this fixture's key via stdin.
+			payload, err := json.Marshal(forcepointMutationFixture{
+				Mode: mode, Database: path, ID: created.ID, Kind: kind, Original: created.Settings, Next: next,
+				FileKey: testFileKey(t, legacyTunnelSecretPath(path, created.ID)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer clearBytes(payload)
 			command.Stdin = bytes.NewReader(payload)
 			output, err := command.StdoutPipe()

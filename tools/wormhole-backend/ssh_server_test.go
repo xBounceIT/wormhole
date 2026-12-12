@@ -1844,6 +1844,10 @@ func TestSftpTransferValidationSeparatesLocalAndRemotePaths(t *testing.T) {
 		t.Fatalf("valid remote-to-local transfer was rejected: %v", err)
 	}
 	command.Items[0].Name = "bad:name.txt"
+	if err := validateSftpTransferCommand(command); (err != nil) != (runtime.GOOS == "windows") {
+		t.Fatalf("unexpected local colon validation on %s: %v", runtime.GOOS, err)
+	}
+	command.Items[0].Name = "nested/file.txt"
 	if err := validateSftpTransferCommand(command); err == nil {
 		t.Fatal("unsafe transfer name was accepted")
 	}
@@ -2814,7 +2818,7 @@ func newSftpTestClient(t *testing.T) *sftp.Client {
 }
 
 func sftpTestPath(localPath string) string {
-	return "/" + filepath.ToSlash(localPath)
+	return pathpkg.Join("/", filepath.ToSlash(localPath))
 }
 
 func writeSftpTestFile(client *sftp.Client, path string, contents []byte) error {

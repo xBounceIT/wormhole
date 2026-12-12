@@ -17,6 +17,22 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func testFileKey(t *testing.T, path string) string {
+	t.Helper()
+	key, err := keyring.Get(fileKeyringService, protectedFileKeyringAccount(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func installTestFileKey(t *testing.T, path, key string) {
+	t.Helper()
+	if err := keyring.Set(fileKeyringService, protectedFileKeyringAccount(path), key); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProtectedFileUsesSystemKeyringKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tunnel.secret")
 	want := []byte("private tunnel payload")

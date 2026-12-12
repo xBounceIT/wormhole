@@ -358,7 +358,7 @@ func TestWorkspaceInlineRdpSecretSetPreserveClearAndNoRendererLeak(t *testing.T)
 	}
 	if profile.Password != "inline-secret" || profile.Username != "inline-user" {
 		database.Close()
-		t.Fatalf("inline credential was not resolved: %#v", profile)
+		t.Fatal("inline credential was not resolved")
 	}
 	database.Close()
 	externalSettings := settings
@@ -379,8 +379,12 @@ func TestWorkspaceInlineRdpSecretSetPreserveClearAndNoRendererLeak(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if external.Password != "" || !external.UseExternalClient {
-		t.Fatalf("external RDP profile unnecessarily exposed a password: %#v", external)
+	if runtime.GOOS == "windows" {
+		if !external.UseExternalClient || external.Username != "" || external.Domain != "" || external.Password != "" {
+			t.Fatal("mstsc must use its own credential UI")
+		}
+	} else if external.UseExternalClient || external.Username != "inline-user" || external.Password != "inline-secret" {
+		t.Fatal("a roaming mstsc preference must not change the native FreeRDP profile")
 	}
 	settings = externalSettings
 	settings.UseExternalClient = false
@@ -401,16 +405,16 @@ func TestWorkspaceInlineRdpSecretSetPreserveClearAndNoRendererLeak(t *testing.T)
 		t.Fatal(err)
 	}
 	if systemProfile.Username != "" || systemProfile.Domain != "" || systemProfile.Password != "" {
-		t.Fatalf("system RDP profile crossed the Go boundary with credentials: %#v", systemProfile)
+		t.Fatal("system RDP profile crossed the Go boundary with credentials")
 	}
 
 	workspace, err := loadWorkspace(databasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, _ := json.Marshal(workspace)
-	if strings.Contains(string(encoded), "inline-secret") || !workspace.Tree[0].HasInlineCredential {
-		t.Fatalf("safe workspace projection is invalid: %s", encoded)
+	encoded, err := json.Marshal(workspace)
+	if err != nil || len(workspace.Tree) != 1 || !workspace.Tree[0].HasInlineCredential || strings.Contains(string(encoded), "inline-secret") {
+		t.Fatal("safe workspace projection is invalid")
 	}
 	if err := updateWorkspaceNode(databasePath, workspaceNodeWriteRequest{
 		ID: nodeID, Name: "Renamed", Kind: "connection", Protocol: "rdp", Host: "inline.example",
