@@ -231,6 +231,17 @@ async function runTerminalScrollTests() {
     assert.equal(document.activeElement, surface());
     assert.equal(sizes.at(-1)?.id, 'new-serial');
     const terminal = surface();
+    // Output can grow again before Chromium delivers the previous automatic scroll.
+    const extraOutput = document.createElement('div');
+    terminal.append(extraOutput);
+    for (const height of [180, 360]) {
+      extraOutput.style.height = height + 'px';
+      assert.ok(gap() > 18);
+      terminal.dispatchEvent(new Event('scroll'));
+      atBottom();
+    }
+    extraOutput.remove();
+    await settle();
     terminal.style.width = '6400px';
     terminal.style.height = '10000px';
     await settle();
