@@ -246,6 +246,14 @@ test('middle-click closes tabs without waiting for native teardown or restoring 
       key: 'ArrowRight', altKey: true, shiftKey: true, bubbles: true, cancelable: true,
     })));
     assert.equal(document.querySelectorAll('[role="tablist"]').length, 2);
+    for (const list of document.querySelectorAll('[role="tablist"]')) {
+      const tabs = list.closest('[data-session-tab-bar]').querySelectorAll('[role="tab"]');
+      const ids = Array.from(tabs, tab => tab.id);
+      assert.ok(tabs.length > 0);
+      assert.ok([...tabs].every(tab => tab.id && document.getElementById(tab.id) === tab));
+      assert.equal(list.getAttribute('aria-owns'), ids.join(' '));
+      assert.ok(!list.querySelector('button'));
+    }
     assert.equal(document.querySelector('[data-surface="b"]'), surface, 'moving panes remounted the live session');
     const keypress = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true });
     surface.dispatchEvent(keypress);

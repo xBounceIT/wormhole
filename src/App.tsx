@@ -291,7 +291,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { getTreeRowStyles } from './tree-layout';
+import { getTreeRowStyles, treeIndentStep } from './tree-layout';
 import { keepHorizontalItemVisible, revealHorizontalItem } from './horizontal-scroll';
 import { findParentFolderId } from './tree-parent';
 import { WorkspaceRefreshCoordinator } from './workspace-refresh';
@@ -1502,10 +1502,12 @@ function NodeTooltip({ node, children }: { node: TreeNode; children: ReactNode }
 function TreeSelectionCheckbox({
   checked,
   label,
+  left,
   onCheckedChange,
 }: {
   checked: boolean;
   label: string;
+  left: string;
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
@@ -1513,7 +1515,7 @@ function TreeSelectionCheckbox({
       aria-checked={checked}
       aria-label={label}
       className={[
-        'relative z-30 grid size-4 shrink-0 cursor-pointer place-items-center rounded-[4px] border transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50',
+        'absolute top-1/2 z-30 ml-px grid size-4 -translate-y-1/2 cursor-pointer place-items-center rounded-[4px] border transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50',
         checked
           ? 'border-primary bg-primary text-primary-foreground'
           : 'border-input bg-sidebar text-transparent hover:border-ring group-hover/button:bg-sidebar-accent',
@@ -1537,6 +1539,7 @@ function TreeSelectionCheckbox({
       }}
       onPointerDown={(event) => event.stopPropagation()}
       role="checkbox"
+      style={{ left }}
       tabIndex={0}
     >
       {checked ? <Check className="size-3.5" /> : null}
@@ -6972,14 +6975,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
             className="pointer-events-none absolute inset-x-2 bottom-0 z-30 h-0.5 rounded-full bg-primary"
           />
         ) : null;
-      const treeCheckbox = (
-        <TreeSelectionCheckbox
-          checked={isTreeNodeSelected}
-          label={`Select ${node.name}`}
-          onCheckedChange={(checked) => toggleTreeNodeSelection(node.id, checked)}
-        />
-      );
-      const row = (
+      const rowButton = (
         <Button
           aria-current={isSelected ? 'true' : undefined}
           aria-keyshortcuts={
@@ -7002,11 +6998,9 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           onDragEnd={handleTreeDragEnd}
           onDragStart={(event) => handleTreeDragStart(event, node)}
           onDoubleClick={() => openConnection(node)}
-          onFocus={() => setSelectedNodeId(node.id)}
-          style={{ paddingLeft: treeGeometry.paddingLeft }}
+          style={{ paddingLeft: `calc(${treeGeometry.paddingLeft} + ${treeIndentStep}px)` }}
           variant="ghost"
         >
-          {treeCheckbox}
           {isFolder && hasChildren ? (
             <span className="grid size-4 shrink-0 place-items-center text-muted-foreground">
               {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -7025,6 +7019,23 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
           </span>
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
         </Button>
+      );
+      const row = (
+        <NodeTooltip node={node}>
+          <div className="group/button relative" onFocus={() => setSelectedNodeId(node.id)}>
+            {isFolder && hasChildren ? (
+              <CollapsibleTrigger asChild>{rowButton}</CollapsibleTrigger>
+            ) : (
+              rowButton
+            )}
+            <TreeSelectionCheckbox
+              checked={isTreeNodeSelected}
+              label={`Select ${node.name}`}
+              left={treeGeometry.paddingLeft}
+              onCheckedChange={(checked) => toggleTreeNodeSelection(node.id, checked)}
+            />
+          </div>
+        </NodeTooltip>
       );
       const treeVerticalGuide =
         branchGeometry && (!isFolder || !isLastSibling) ? (
@@ -7083,9 +7094,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               {dropIndicator}
               {treeVerticalGuide}
               {treeConnector}
-              <NodeTooltip node={node}>
-                <div>{row}</div>
-              </NodeTooltip>
+              {row}
             </div>
           </TreeContextMenu>
         );
@@ -7131,11 +7140,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
               {treeRowVerticalGuide}
               {dropIndicator}
               {treeConnector}
-              <NodeTooltip node={node}>
-                <div>
-                  {hasChildren ? <CollapsibleTrigger asChild>{row}</CollapsibleTrigger> : row}
-                </div>
-              </NodeTooltip>
+              {row}
             </div>
           </TreeContextMenu>
           {shouldRenderConnectionTreeChildren(hasChildren, isExpanded) ? (
@@ -11516,6 +11521,7 @@ function SessionsPage({
       ) : null}
       {panes.map((pane, paneIndex) => {
         const rect = rectByPane.get(pane.id)!;
+        const tabIds = pane.tabs.map((id) => `session-tab-${encodeURIComponent(id)}`);
         return (
           <SessionPaneChrome
             dropEdge={dropPreview?.paneId === pane.id ? dropPreview.edge : undefined}
@@ -11525,6 +11531,13 @@ function SessionsPage({
             rect={rect}
             reserveSearchSpace={paneIndex === 0}
           >
+            {/* Only the tab triggers belong to the tablist. Keep the interleaved actions separate. */}
+            <div
+              aria-label="Pane tabs"
+              aria-owns={tabIds.join(' ')}
+              className="pointer-events-none absolute inset-0"
+              role="tablist"
+            />
             {pane.tabs.map((sessionId, tabIndex) => {
               const session = sessionById.get(sessionId);
               if (!session) return null;
@@ -11573,6 +11586,7 @@ function SessionsPage({
                         className="flex min-w-0 flex-1 cursor-grab items-center gap-2 rounded-full pl-3 pr-2 text-left !text-xs font-medium outline-none aria-selected:font-semibold focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         data-session-tab-id={session.id}
                         draggable
+                        id={tabIds[tabIndex]}
                         onClick={() => activateSession(pane.id, session.id)}
                         onDragEnd={() => {
                           setDraggedSessionId('');
@@ -11724,6 +11738,7 @@ function setSessionTabDragImage(event: DragEvent<HTMLButtonElement>) {
   const bounds = pill.getBoundingClientRect();
   const image = pill.cloneNode(true) as HTMLElement;
   image.inert = true;
+  image.querySelector('[data-session-tab-id]')?.removeAttribute('id');
   const { backgroundColor, color } = getComputedStyle(pill);
   Object.assign(image.style, {
     position: 'fixed',
@@ -11916,15 +11931,13 @@ function SessionPaneChrome({
         {dropEdge ? <SessionDropPreview edge={dropEdge} /> : null}
       </div>
       <div
-        aria-label="Pane tabs"
         className={`compact-scroll-strip session-tab-strip pointer-events-auto absolute inset-x-[var(--workspace-canvas-gutter)] top-0 z-30 max-h-full min-w-0 rounded-lg ${reserveSearchSpace ? 'ml-9' : ''} ${dropTarget ? 'bg-primary/20 ring-2 ring-inset ring-primary' : ''}`}
         data-session-tab-bar=""
         onFocusCapture={onActivate}
         onPointerDown={onActivate}
         ref={stripRef}
-        role="tablist"
       >
-        <div className="session-tab-list flex shrink-0" ref={listRef} role="presentation">
+        <div className="session-tab-list flex shrink-0" ref={listRef}>
           {children}
         </div>
       </div>

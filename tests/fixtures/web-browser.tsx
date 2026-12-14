@@ -121,7 +121,10 @@ async function runWebBrowserTests() {
   };
   const assertNewTabPosition = () => {
     const list = document.querySelector('[role="tablist"]')!;
-    const last = [...list.querySelectorAll('[role="tab"]')].at(-1)!.parentElement!;
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    assert.equal(list.getAttribute('aria-owns'), tabs.map((tab) => tab.id).join(' '));
+    assert.ok(!list.querySelector('button'), 'Close buttons must stay outside the tablist');
+    const last = tabs.at(-1)!.parentElement!;
     const add = document.querySelector<HTMLButtonElement>('[aria-label="New tab"]')!;
     const tab = last.getBoundingClientRect();
     const control = add.getBoundingClientRect();
@@ -674,7 +677,7 @@ async function runWebBrowserTests() {
   );
   assert.equal(loadingOverlay(), null);
   assert.equal(nativeVisible, true, 'the live browser is revealed after the fade');
-  const crowdedList = document.querySelector('[role="tablist"]')!;
+  const crowdedList = document.querySelector('.browser-tab-list')!;
   assert.ok(crowdedList.scrollWidth > crowdedList.clientWidth);
   const assertSelectedTabVisible = () => {
     const activeTab = crowdedList.querySelector('[aria-selected="true"]')!.parentElement!;
