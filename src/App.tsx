@@ -2157,8 +2157,15 @@ function useConnectionCredentials(
     connectionAuthentication,
     connectionInheritsAuthentication,
   ]);
+  const manualSshCredentialsRequired =
+    connectionEditorMode === 'quick' &&
+    connectionSupportsSshAuthentication &&
+    connectionAuthentication === 'password' &&
+    !newConnectionForm.useSavedCredentials;
   const connectionEditorCredentialSelectionComplete =
     connectionAuthenticationSelectionComplete &&
+    (!manualSshCredentialsRequired ||
+      Boolean(newConnectionForm.username.trim() && newConnectionForm.inlinePassword)) &&
     connectionEditorCredentialSelectionIsComplete(
       connectionEditorMode,
       connectionProtocolSupportsSavedCredentials,
@@ -2176,7 +2183,7 @@ function useConnectionCredentials(
     connectionAuthentication,
     connectionInheritsAuthentication,
     connectionRequiresSshKey,
-    connectionAuthenticationSelectionComplete,
+    manualSshCredentialsRequired,
     connectionCredentialSelectionOptions,
     connectionEditorCredentialSelectionComplete,
     connectionAuthenticationSelectionError,
@@ -2568,7 +2575,6 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
     credentialOptions,
   );
   const {
-    connectionAuthenticationSelectionComplete,
     connectionEditorCredentialSelectionComplete,
     connectionAuthenticationSelectionError,
     canConfigureConnectionSshAutoSudo,
@@ -6378,11 +6384,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
 
   function submitQuickConnect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!connectionAuthenticationSelectionComplete) {
-      setEditorError(connectionAuthenticationSelectionError);
-      return;
-    }
-    if (quickConnectSubmitInFlight.current) return;
+    if (!connectionEditorCredentialSelectionComplete || quickConnectSubmitInFlight.current) return;
     quickConnectSubmitInFlight.current = true;
     const name = newConnectionForm.name.trim() || newConnectionForm.host.trim() || 'New connection';
     const host = newConnectionForm.host.trim() || 'localhost';
@@ -8800,10 +8802,12 @@ function ConnectionCredentialPicker({
 }
 
 function ConnectionInlineCredentials({
+  required,
   setNewConnectionForm,
   newConnectionForm,
   editingConnectionHasInlineCredential,
 }: {
+  required: boolean;
   setNewConnectionForm: Dispatch<SetStateAction<ConnectionForm>>;
   newConnectionForm: ConnectionForm;
   editingConnectionHasInlineCredential: boolean;
@@ -8812,7 +8816,7 @@ function ConnectionInlineCredentials({
     <div className="grid gap-4 sm:grid-cols-2">
       <div className="grid gap-2">
         <div className="flex h-6 items-center">
-          <Label htmlFor="connection-username">Username</Label>
+          <Label htmlFor="connection-username">Username{required && ' (required)'}</Label>
         </div>
         <Input
           id="connection-username"
@@ -8822,13 +8826,14 @@ function ConnectionInlineCredentials({
               username: event.target.value,
             }))
           }
-          placeholder="(optional)"
+          placeholder={required ? undefined : '(optional)'}
+          required={required}
           value={newConnectionForm.username}
         />
       </div>
       <div className="grid gap-2">
         <div className="flex h-6 items-center justify-between gap-2">
-          <Label htmlFor="connection-inline-password">Password</Label>
+          <Label htmlFor="connection-inline-password">Password{required && ' (required)'}</Label>
           {editingConnectionHasInlineCredential ? (
             <Button
               aria-pressed={newConnectionForm.removeInlinePassword}
@@ -8860,8 +8865,11 @@ function ConnectionInlineCredentials({
           placeholder={
             newConnectionForm.removeInlinePassword
               ? 'Stored password will be removed'
-              : connectionInlinePasswordPlaceholder(editingConnectionHasInlineCredential)
+              : required
+                ? undefined
+                : connectionInlinePasswordPlaceholder(editingConnectionHasInlineCredential)
           }
+          required={required}
           value={newConnectionForm.inlinePassword}
         />
       </div>
@@ -10323,6 +10331,7 @@ function ConnectionAuthenticationFields({
         isFileBrowserProtocol(newConnectionForm.protocol) ||
         newConnectionForm.protocol === 'rdp') ? (
         <ConnectionInlineCredentials
+          required={connectionCredentials.manualSshCredentialsRequired}
           setNewConnectionForm={setNewConnectionForm}
           newConnectionForm={newConnectionForm}
           editingConnectionHasInlineCredential={editingConnectionHasInlineCredential}
