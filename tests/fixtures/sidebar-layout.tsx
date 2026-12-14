@@ -1605,6 +1605,25 @@ async function runAppIntegrationTests(handleOnly = false) {
       };
 
       const rowNamed = (name: string) => rows.find((row) => row.textContent?.trim() === name)!;
+      const selectionFor = (name: string) =>
+        query(`[role="checkbox"][aria-label="Select ${name}"]`);
+      for (const name of ['Root folder', 'Browser demo']) {
+        const row = rowNamed(name);
+        const checkbox = selectionFor(name);
+        assert.ok(!checkbox.closest('button'), 'Selection must be separate from opening');
+        await React.act(async () => row.focus());
+        await keypress('Tab');
+        assert.ok(document.activeElement === checkbox, 'Tab must focus the row selection control');
+        await keypress('Space');
+        assert.equal(checkbox.getAttribute('aria-checked'), 'true');
+        await keypress('Enter');
+        assert.equal(checkbox.getAttribute('aria-checked'), 'false');
+        assert.equal(rowNamed('Root folder').getAttribute('aria-expanded'), 'true');
+        assert.ok(
+          !document.querySelector('[data-session-tab-id]'),
+          'Selection must not open a session',
+        );
+      }
       const folderActions = ['New subfolder', 'New connection here', 'Edit', 'Delete'];
       const backgroundActions = ['New folder', 'New connection'];
       const connectionActions = [
@@ -1619,6 +1638,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         [rowNamed('Nested folder'), folderActions],
         [rowNamed('SSH demo'), connectionActions],
         [rowNamed('Browser demo'), connectionActions],
+        [selectionFor('Browser demo'), connectionActions],
         [query('[data-connection-tree]'), backgroundActions],
       ];
       for (const [target, actions] of cases) {
@@ -1644,7 +1664,8 @@ async function runAppIntegrationTests(handleOnly = false) {
         await waitFor(
           () =>
             !menu() &&
-            (!target.matches('[data-connection-tree-row]') || document.activeElement === target) &&
+            (!target.matches('[data-connection-tree-row], [role="checkbox"]') ||
+              document.activeElement === target) &&
             Boolean(query('[data-native-overlay-open="false"]')),
           'Escape must restore row focus and release shared surface occlusion',
         );
@@ -1899,7 +1920,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         'Browser must mount',
       );
       const browser = query('[aria-label="Connection browser"]');
-      const tablist = query('[aria-label="Pane tabs"]');
+      const tablist = query('.session-tab-strip');
       const titlebarStyle = getComputedStyle(titlebar);
       const canvasStyle = getComputedStyle(canvas);
       assert.equal(titlebarStyle.backgroundColor, getComputedStyle(sidebar).backgroundColor);
@@ -1923,6 +1944,12 @@ async function runAppIntegrationTests(handleOnly = false) {
       );
       assertCanvasAlignedWithSearch();
       assert.ok(tablist.contains(tab));
+      assert.equal(
+        query('[role="tablist"][aria-label="Pane tabs"]').getAttribute('aria-owns'),
+        tab.id,
+      );
+      assert.ok(tab.id);
+      assert.ok(!tablist.querySelector('[role="tablist"] button'));
       assert.ok(!canvas.contains(tab));
       assert.ok(tablist.getBoundingClientRect().bottom < bounds.top);
       await move(1000, 400);
@@ -2024,6 +2051,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       assert.equal(image.textContent, pill.textContent);
       assert.equal(image.querySelectorAll('button').length, pill.querySelectorAll('button').length);
       assert.ok(image.inert && !tablist.contains(image));
+      assert.equal(image.querySelector('[data-session-tab-id]')!.id, '');
       assert.deepEqual(hotspot, [
         Math.round(clientX - pillBounds.left),
         Math.round(clientY - pillBounds.top),
@@ -2273,8 +2301,8 @@ async function runAppIntegrationTests(handleOnly = false) {
           'Clicking a result must focus the tab in the other pane',
         );
       }
-      const connectionSelector = `${rowSelector}:has([aria-label="Select Another server"])`;
-      const folderSelector = `${rowSelector}:has([aria-label="Select Servers"])`;
+      const connectionSelector = `${rowSelector}:has(+ [aria-label="Select Another server"])`;
+      const folderSelector = `${rowSelector}:has(+ [aria-label="Select Servers"])`;
       await React.act(async () => connectionActions()[1].click());
       await waitFor(
         () => Boolean(query(`${rowSelector}[aria-expanded="false"]`)),
@@ -2287,7 +2315,7 @@ async function runAppIntegrationTests(handleOnly = false) {
           [...document.querySelectorAll(`${rowSelector}[aria-current="true"]`)],
           [row],
         );
-        assert.equal(row.querySelector('[role="checkbox"]')?.getAttribute('aria-checked'), 'false');
+        assert.equal(row.nextElementSibling?.getAttribute('aria-checked'), 'false');
       }
     }
   };
@@ -2308,7 +2336,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         connection.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
       );
     }
-    const strip = query('[aria-label="Pane tabs"]');
+    const strip = query('.session-tab-strip');
     assert.ok(strip.scrollWidth > strip.clientWidth, 'Fixture must overflow the tab strip');
     assert.equal(strip.querySelectorAll('[role="tab"]').length, connections.length);
     const visible = (tab: Element) => {
@@ -2736,10 +2764,8 @@ async function runAppIntegrationTests(handleOnly = false) {
           const connector = wrapper
             .querySelector<HTMLElement>(':scope > span.h-px')!
             .getBoundingClientRect();
-          const parentCheckbox = rows[index - 1]
-            .querySelector('[role="checkbox"]')!
-            .getBoundingClientRect();
-          const checkbox = row.querySelector('[role="checkbox"]')!.getBoundingClientRect();
+          const parentCheckbox = rows[index - 1].nextElementSibling!.getBoundingClientRect();
+          const checkbox = row.nextElementSibling!.getBoundingClientRect();
           assert.ok(
             Math.abs(rail.left - (parentCheckbox.left + parentCheckbox.width / 2)) <= 1,
             'Branch must stay aligned with the parent selection slot',

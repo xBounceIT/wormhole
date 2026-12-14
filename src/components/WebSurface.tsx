@@ -667,14 +667,21 @@ function BrowserTabs({
   panelId: string;
   command: BrowserCommand;
 }) {
+  const tabIds = tabs.map((item) => `web-tab-${item.id}`);
   return (
     <>
       <div
-        aria-label="Browser tabs"
-        className="browser-tab-list flex min-w-0 items-start self-stretch overflow-x-auto overflow-y-hidden pt-1"
+        className="browser-tab-list relative flex min-w-0 items-start self-stretch overflow-x-auto overflow-y-hidden pt-1"
         ref={tabListRef}
-        role="tablist"
       >
+        {tabIds.length > 0 ? (
+          <div
+            aria-label="Browser tabs"
+            aria-owns={tabIds.join(' ')}
+            className="pointer-events-none absolute inset-0"
+            role="tablist"
+          />
+        ) : null}
         {tabs.map((item, index) => (
           <div
             className={`flex h-8 w-[clamp(4rem,30cqw,11rem)] shrink-0 items-center rounded-t-[9px] border-t ${item.id === tab?.id ? 'browser-tab-active relative border-t-foreground/20 bg-[var(--browser-toolbar)] text-foreground' : 'border-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground motion-safe:transition-colors'}`}
@@ -686,7 +693,7 @@ function BrowserTabs({
                 aria-selected={item.id === tab?.id}
                 className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-t-lg pr-1 pl-3 text-xs font-medium outline-none aria-selected:font-semibold focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
                 disabled={!ready}
-                id={`web-tab-${item.id}`}
+                id={tabIds[index]}
                 onClick={() => command('select-tab', { tabId: item.id })}
                 onKeyDown={(event) => {
                   const next =
@@ -702,7 +709,7 @@ function BrowserTabs({
                   if (next < 0) return;
                   event.preventDefault();
                   command('select-tab', { tabId: tabs[next].id });
-                  document.getElementById(`web-tab-${tabs[next].id}`)?.focus();
+                  document.getElementById(tabIds[next])?.focus();
                 }}
                 role="tab"
                 tabIndex={item.id === tab?.id ? 0 : -1}
