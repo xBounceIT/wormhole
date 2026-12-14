@@ -92,6 +92,7 @@ after(async () => {
       'openExtensionTabInSession',
       'ensureChromeExtensionApis',
       'retireBitwardenProfile',
+      'retireTemporarySession',
       'isBitwardenProfileUnused',
       'describeWebNavigationError',
       'describeWebLoadFailure',
@@ -180,8 +181,15 @@ function browserHarness({
         },
         forceReloadProxyConfig: reloadProxy,
         closeAllConnections: async () => {},
-        setPermissionRequestHandler() {},
-        setPermissionCheckHandler() {},
+        isPersistent: () => partition.startsWith('persist:'),
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+        setPermissionRequestHandler(handler: unknown) {
+          sessions.get(partition)!.permissionRequest = handler;
+        },
+        setPermissionCheckHandler(handler: unknown) {
+          sessions.get(partition)!.permissionCheck = handler;
+        },
         fetch: async () => new Response(null, { status: 404 }),
         webRequest: {
           onBeforeSendHeaders(handler: unknown) {
@@ -1325,12 +1333,17 @@ test('a VPN browser waits for Chromium proxy activation and releases its lease o
   assert.ok(browser);
   assert.equal(h.children.size, 0);
   assert.equal(h.manager.surfaces.size, 0);
+  let storageCleared = false;
+  browser.clearStorageData = async () => {
+    storageCleared = true;
+  };
   activation.reject(new Error('Proxy activation failed'));
   await assert.rejects(opening, /Proxy activation failed/);
   assert.equal(h.children.size, 0);
   assert.equal(h.releases.length, 1);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(reloads, 2);
+  assert.equal(storageCleared, true);
   assert.deepEqual(browser.proxy, blockedWebTunnelProxy);
 });
 
@@ -1383,6 +1396,48 @@ test('each browser owns its profile and one VPN lease shared by all its tabs', a
   assert.equal(first.webContents.destroyed, true);
   assert.equal(h.releases.length, 1);
   h.manager.close('browser-2');
+});
+
+test('only retiring the temporary browser releases its session hooks, storage and cache', async () => {
+  const h = browserHarness();
+  await h.open();
+  const record = h.manager.surfaces.get('browser-1');
+  const session = record.view.webContents.session;
+  const cleared: string[] = [];
+  session.clearStorageData = async () => {
+    cleared.push('storage');
+    throw new Error('fixture failure');
+  };
+  session.clearCache = async () => cleared.push('cache');
+  await h.command('new-tab');
+  await h.command('close-tab', { tabId: record.tabs.activeId });
+  h.manager.backendStopped();
+  assert.equal(await h.command('reconnect-vpn'), true);
+  assert.deepEqual(cleared, []);
+  assert.equal(typeof session.responseObserver, 'function');
+
+  h.manager.close('browser-1');
+  h.manager.close('browser-1');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(cleared.sort(), ['cache', 'storage']);
+  assert.equal(session.requestHeaders, null);
+  assert.equal(session.responseObserver, null);
+  assert.equal(session.networkObserver, null);
+  let cancelled = false;
+  session.requestFilter({}, (reply: { cancel: boolean }) => (cancelled = reply.cancel));
+  assert.equal(cancelled, true);
+  let granted = true;
+  session.permissionRequest(null, 'clipboard-read', (allowed: boolean) => (granted = allowed));
+  assert.equal(granted, false);
+  assert.equal(session.permissionCheck(null, 'clipboard-read'), false);
+  assert.equal(h.manager.diagnosticGuests.size, 0);
+  assert.equal(h.manager.tunnelLeases.keys().length, 0);
+  assert.ok(
+    h.diagnostics.some(
+      ([level, message]) =>
+        level === 'WRN' && message === 'Could not clear a temporary browser session.',
+    ),
+  );
 });
 
 test('zoom commands target the selected tab and ignore a tab switch during popup dismissal', async () => {
@@ -1450,7 +1505,18 @@ test('Bitwarden-enabled browser opens keep appliance cookie seed identities isol
     h.manager.surfaces.get('browser-one').partition,
     h.manager.surfaces.get('browser-two').partition,
   );
+  h.manager.loadBitwardenExtension = async () => undefined;
+  await h.open('browser-fallback');
+  assert.equal(h.manager.surfaces.get('browser-fallback').bitwarden, undefined);
+  let cleared = false;
+  for (const session of h.sessions.values()) {
+    session.clearStorageData = session.clearCache = async () => {
+      cleared = true;
+    };
+  }
   h.manager.closeForWindow(h.owner);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cleared, false, 'Persistent extension profiles retain their storage and cache');
   assert.equal(h.manager.bitwardenExtensionMutation.canAutoMutate, true);
 });
 

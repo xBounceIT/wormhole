@@ -201,6 +201,11 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               response.end('fixture-secret response body');
               return;
             }
+            if (request.url === '/cacheable') {
+              response.writeHead(200, { 'Cache-Control': 'public, max-age=3600' });
+              response.end(Buffer.alloc(64 * 1024, 65));
+              return;
+            }
             if (request.url === '/multi-icon') {
               response.setHeader('Content-Type', 'text/html');
               response.end('<title>Two icons</title><link rel="icon" type="image/svg+xml" href="/icon.svg?probe=alternate"><link rel="icon" type="image/svg+xml" href="/aa-missing-icon.svg">');
@@ -438,7 +443,30 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             await waitFor(() => guest.getTitle() === 'Help');
             assert.equal(unloadPrompts.length, initialPrompts + 3);
             assert.equal(browser.tunnelLeaseId, originalLease);
-            manager.close(sessionId);
+            const temporary = guest.session;
+            // Only loopback HTTP is a secure context for the Cache API. A hidden observer
+            // lets us check its storage after the managed WebContents has been destroyed.
+            let observer;
+            try {
+              if (route === 'direct') {
+                observer = new BrowserWindow({ show: false, webPreferences: { session: temporary } });
+                await observer.loadURL(address + '/help');
+                await guest.executeJavaScript("caches.open('assets').then(cache => cache.add('/cacheable'))");
+                assert.equal(await observer.webContents.executeJavaScript("caches.has('assets')"), true);
+              } else {
+                await guest.executeJavaScript("fetch('/cacheable').then(r => r.arrayBuffer()).then(b => b.byteLength)");
+              }
+              await waitFor(async () => (await temporary.getCacheSize()) >= 64 * 1024, 'Populated HTTP cache');
+              assert.ok((await temporary.cookies.get({ name: 'iconAuth' })).length);
+              manager.close(sessionId);
+              await waitFor(async () => (await temporary.getCacheSize()) === 0 &&
+                !(await temporary.cookies.get({ name: 'iconAuth' })).length, 'Retired browser data');
+              if (observer) {
+                await waitFor(async () => !(await observer.webContents.executeJavaScript("caches.has('assets')")), 'Retired page CacheStorage');
+              }
+            } finally {
+              observer?.destroy();
+            }
           }
           await manager.open(owner, { sessionId: 'multi-icon', attempt: 1, address: 'http://gateway.internal:' + targetPort + '/multi-icon', protocol: 'http', tunnelConfigId: 'vpn-route' });
           const multi = manager.surfaces.get('multi-icon');
