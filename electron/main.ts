@@ -4831,6 +4831,7 @@ type WebSurfaceRecord = {
   displayedTabId: string;
   target: WebTargetResponse;
   partition: string;
+  temporarySession?: Electron.Session;
   bounds?: WebBoundsRequest;
   preview?: {
     id: string;
@@ -5087,6 +5088,7 @@ class WebSurfaceManager {
     let openingLeaseId: string | undefined;
     let openingEndpoint: WebTunnelEndpoint | undefined;
     let openingProxySession: Electron.Session | undefined;
+    let temporarySession: Electron.Session | undefined;
     let openingTunnelBackend: NativeBackendProcess | undefined;
     let bitwardenUseRelease: (() => void) | undefined;
     let openingRecord: WebSurfaceRecord | undefined;
@@ -5274,6 +5276,8 @@ class WebSurfaceManager {
       const browserSession = electronSession.fromPartition(partition, {
         cache: true,
       });
+      // A persistent partition stays persistent even if extension setup subsequently fails.
+      if (!browserSession.isPersistent()) temporarySession = browserSession;
       const vaultSession = vaultPartition
         ? electronSession.fromPartition(vaultPartition)
         : undefined;
@@ -5394,6 +5398,7 @@ class WebSurfaceManager {
         displayedTabId: initialTabId,
         target,
         partition,
+        temporarySession,
         route: resolvedTunnelRoute === 'direct' ? 'direct' : 'vpn',
         tunnel,
         vpn: openingEndpoint
@@ -5417,6 +5422,7 @@ class WebSurfaceManager {
       };
       this.surfaces.set(request.sessionId, record);
       openingRecord = record;
+      temporarySession = undefined;
       openingEndpoint = undefined;
       bitwardenUseRelease = undefined;
       this.pendingOpens.delete(request.sessionId);
@@ -5458,6 +5464,7 @@ class WebSurfaceManager {
         if (openingProxySession) this.detachTunnelProxy(openingProxySession, openingEndpoint);
         else await openingEndpoint.close();
       }
+      if (temporarySession) void this.retireTemporarySession(temporarySession);
       bitwardenUseRelease?.();
       if (openingRecord && this.surfaces.get(request.sessionId) === openingRecord) {
         this.dispose(request.sessionId);
@@ -7221,6 +7228,23 @@ class WebSurfaceManager {
     }
   }
 
+  private async retireTemporarySession(session: Electron.Session): Promise<void> {
+    // Electron keeps named in-memory partitions alive after their last WebContents closes.
+    // Drop callbacks capturing the old browser and deny any late background requests.
+    try {
+      session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }));
+      session.webRequest.onBeforeSendHeaders(null);
+      session.webRequest.onCompleted(null);
+      session.webRequest.onErrorOccurred(null);
+      session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      session.setPermissionCheckHandler(() => false);
+      // Page CacheStorage and the network service's HTTP cache are separate stores.
+      await Promise.all([session.clearStorageData(), session.clearCache()]);
+    } catch (error) {
+      reportWarning('Could not clear a temporary browser session.', error);
+    }
+  }
+
   private dispose(sessionId: string, bitwardenAlreadyFlushed = false): void {
     const record = this.surfaces.get(sessionId);
     if (!record) return;
@@ -7274,6 +7298,7 @@ class WebSurfaceManager {
       });
     }
     for (const view of record.tabs.all()) this.destroyBrowserTab(record, view);
+    if (record.temporarySession) void this.retireTemporarySession(record.temporarySession);
     if (record.bitwarden) {
       void this.retireBitwardenProfile(record.bitwarden.partition).catch(() => {
         reportWarning('Bitwarden profile remains loaded until its storage can be saved.');
