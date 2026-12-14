@@ -573,7 +573,7 @@ async function run(setZoomFactor: (zoom: number) => void) {
   assert.ok(mounted.querySelector('.xterm'));
   const assertTerminalFitsPane = (topLeftRadius: string) => {
     const canvas = mounted.querySelector('[data-session-canvas]')!.getBoundingClientRect();
-    const tabStrip = mounted.querySelector('[role="tablist"]')!;
+    const tabStrip = mounted.querySelector('.session-tab-strip')!;
     const tabs = tabStrip.getBoundingClientRect();
     const surface = mounted.querySelector('[aria-label="Live SSH terminal"]')!;
     const host = surface.firstElementChild!;
