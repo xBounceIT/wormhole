@@ -144,6 +144,45 @@ async function run(setZoomFactor: (zoom: number) => void) {
       startupReplies.push(atob(data));
     },
   } as typeof window.wormhole;
+  // Hold the parser callback while a full batch, padded packets and a reset
+  // arrive. No credit can be returned for bytes the parser has not consumed.
+  const paused = new XtermSession('paused');
+  const writes: Uint8Array[] = [];
+  const callbacks: (() => void)[] = [];
+  paused.terminal.write = (data, callback) => {
+    assert.ok(data instanceof Uint8Array && callback);
+    writes.push(data);
+    callbacks.push(callback);
+  };
+  const chunks = ['A', ...['B', 'C', 'D', 'E'].map((c) => c.repeat(16384)), 'F', 'GH', 'IJK', ''];
+  for (const [index, chunk] of chunks.entries()) {
+    const reset = index === chunks.length - 1;
+    paused.receive({
+      type: 'terminal-output',
+      sessionId: 'paused',
+      sequence: index + 1,
+      data: btoa(chunk),
+      reset,
+      columns: reset ? 80 : 0,
+      rows: reset ? 24 : 0,
+    });
+  }
+  assert.equal(writes.length, 1);
+  assert.deepEqual(acknowledgments, []);
+  callbacks.shift()!();
+  assert.deepEqual(acknowledgments, [1]);
+  callbacks.shift()!();
+  assert.deepEqual(acknowledgments, [1, 2, 3, 4, 5]);
+  callbacks.shift()!();
+  callbacks.shift()!();
+  assert.deepEqual(acknowledgments, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(
+    writes.map((b) => b.length),
+    [1, 65536, 6, 0],
+  );
+  assert.equal(writes.map((b) => new TextDecoder().decode(b)).join(''), chunks.join(''));
+  paused.dispose();
+  acknowledgments.length = 0;
   let sequence = 0;
   const send = async (runtime: XtermSession, text: string | Uint8Array, reset = false) => {
     const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text;

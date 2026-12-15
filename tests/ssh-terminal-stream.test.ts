@@ -9,12 +9,13 @@ const wire = { session_id: 'session-1', data: 'eA==', sequence: 1 };
 test('fatal input cleanup releases terminal ownership before forwarding the final error', () => {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const methodStart = source.indexOf('  private handleLine(line: string): void {');
-  const bodyStart = source.indexOf('    const event = parseSshBackendEvent(line);', methodStart);
+  const bodyStart = source.indexOf('    let message: unknown;', methodStart);
   const bodyEnd = source.indexOf('  private broadcast(event: SshBackendEvent): void {', bodyStart);
   assert.ok(methodStart > 0 && bodyStart > methodStart && bodyEnd > bodyStart);
   const Harness = new Function(
     'SshTerminalDelivery',
     'parseSshBackendEvent',
+    'parseMcpBackendMessage',
     stripTypeScriptTypes(`class Harness {
       terminalDelivery = new SshTerminalDelivery();
       terminalOwners = new Map([['session-1', {}]]);
@@ -26,8 +27,13 @@ test('fatal input cleanup releases terminal ownership before forwarding the fina
       broadcast(event) { this.events.push(event); }
       handleLine(line) { ${source.slice(bodyStart, bodyEnd)}
     }`) + '; return Harness;',
-  )(SshTerminalDelivery, JSON.parse);
+  )(
+    SshTerminalDelivery,
+    (event: unknown) => event,
+    () => undefined,
+  );
   const backend = new Harness();
+  backend.handleLine('{');
   backend.terminalDelivery.receive(parseSshTerminalOutput(wire)!);
   backend.handleLine(JSON.stringify({ type: 'closed', sessionId: 'session-1' }));
   backend.handleLine(
@@ -35,6 +41,7 @@ test('fatal input cleanup releases terminal ownership before forwarding the fina
   );
   assert.equal(backend.activeSessions.has('session-1'), false);
   assert.equal(backend.terminalOwners.has('session-1'), false);
+  backend.handleLine(JSON.stringify(parseSshTerminalOutput(wire)));
   assert.deepEqual(backend.terminalDelivery.pending(), []);
   assert.deepEqual(backend.releases, ['session-1', 'session-1']);
   assert.deepEqual(backend.events, [
@@ -187,7 +194,7 @@ test('locked delivery retains exact packets, bounds queues, rejects duplicate ac
   assert.deepEqual(delivery.pending(), []);
 });
 
-test('a rejected duplicate SSH open cannot replace the terminal owner', async () => {
+test('SSH opens release failed attempts and preserve duplicate and trust ownership', async () => {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const methodsStart = source.indexOf('  private terminalDelivery = new SshTerminalDelivery();');
   const methodsEnd = source.indexOf('  private child:', methodsStart);
@@ -199,7 +206,13 @@ test('a rejected duplicate SSH open cannot replace the terminal owner', async ()
     stripTypeScriptTypes(`class Harness {
       ${source.slice(methodsStart, methodsEnd)}
       pendingConnections = new Map(); openWaiters = new Map(); activeSessions = new Set();
-      connectionAttempts = { begin: () => 1, isCurrent: () => true };
+      retainedMismatchSessions = new Set();
+      attempts = new Set();
+      connectionAttempts = {
+        begin: id => this.attempts.add(id),
+        isCurrent: id => this.attempts.has(id),
+        cancel: id => this.attempts.delete(id),
+      };
       closingConnections = { waitForIdle: async () => {} };
       async openCurrent() { return {}; }
       ${source.slice(openStart, openEnd)}
@@ -241,4 +254,22 @@ test('a rejected duplicate SSH open cannot replace the terminal owner', async ()
     assert.equal(backend.terminalOwners.get('session-1'), owner);
     busy.delete('session-1');
   }
+
+  // A failed open may never produce a 'closed' event (e.g. tunnel setup
+  // failed before Go even saw the SSH open request).
+  const failed = new Harness();
+  failed.openCurrent = async () => {
+    throw new Error('route unavailable');
+  };
+  for (let i = 0; i < 100; i++) {
+    await assert.rejects(failed.open({ sessionId: 'failed-' + i }, 1, owner), /route unavailable/);
+  }
+  assert.equal(failed.pendingConnections.size, 0);
+  assert.equal(failed.terminalOwners.size, 0);
+  assert.equal(failed.attempts.size, 0);
+
+  failed.retainedMismatchSessions.add('trust');
+  await assert.rejects(failed.open({ sessionId: 'trust' }, 1, owner), /route unavailable/);
+  assert.equal(failed.terminalOwners.get('trust'), owner);
+  assert.equal(failed.attempts.size, 0);
 });

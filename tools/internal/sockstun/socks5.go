@@ -200,27 +200,29 @@ func handle(ctx context.Context, c net.Conn, dial Dialer, log Logger) {
 	pump(ctx, c, upstream)
 }
 
-// pump bidirectionally copies between client and upstream. When one direction's Copy returns
-// (EOF or error), half-close the corresponding peer write so the other Copy unblocks at EOF —
-// avoids leaking a goroutine until the OS finally tears down a half-open connection. The
-// 2-channel pattern (no WaitGroup, no bridge goroutine) keeps per-connection overhead at
-// 2 goroutines instead of 3 — material under RDP-through-tunnel load with many sub-streams.
+// Keep the reply path open after an orderly half-close. A failed copy,
+// however, leaves no reliable stream to drain. Interrupt the opposite copy
+// even if its peer is idle and other clients are keeping the tunnel alive.
 func pump(ctx context.Context, client, upstream net.Conn) {
 	type closeWriter interface{ CloseWrite() error }
-	done := make(chan struct{}, 2)
-	copy1 := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
+	stop := context.AfterFunc(ctx, func() { upstream.Close() })
+	defer stop()
+	forward := func(dst, src net.Conn) {
+		if _, err := io.Copy(dst, src); err != nil {
+			_ = src.Close()
+			_ = dst.Close()
+			return
+		}
 		if cw, ok := dst.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		}
-		done <- struct{}{}
 	}
-	go copy1(upstream, client)
-	go copy1(client, upstream)
-
-	stop := context.AfterFunc(ctx, func() { upstream.Close() })
-	defer stop()
-	<-done
+	done := make(chan struct{})
+	go func() {
+		forward(upstream, client)
+		close(done)
+	}()
+	forward(client, upstream)
 	<-done
 }
 

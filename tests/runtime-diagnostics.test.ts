@@ -17,6 +17,7 @@ import test from 'node:test';
 import {
   backendErrorText,
   createRuntimeDiagnostics,
+  startMemoryDiagnostics,
   expectBackendExit,
   observeBackendProcess,
   withIpcDiagnostics,
@@ -187,4 +188,51 @@ test('backend exit diagnostics do not depend on pipes closing or an intended shu
   expectBackendExit(forcedStop);
   forcedStop.emit('exit', null, 'SIGTERM');
   assert.doesNotMatch(readFileSync(day, 'utf8'), /serial/);
+});
+
+test('memory sampling is opt-in, bounded, numeric only and cancellable', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root } = setup(t);
+  const file = path.join(root, 'sample.ndjson');
+  const sensitive = 'private context';
+  const values = {
+    privateKiB: 42,
+    browserSessions: 1,
+    browserGuests: 2,
+    tunnelEndpoints: 1,
+    sshOwners: 1,
+    pendingOpens: 0,
+    rendererKiB: 4,
+    gpuKiB: 5,
+    url: sensitive,
+  };
+  let calls = 0;
+  const collect = async () => {
+    calls++;
+    if (calls === 1) throw Error(sensitive);
+    return values;
+  };
+  const stopDisabled = startMemoryDiagnostics(false, file, collect);
+  t.mock.timers.tick(60_000);
+  assert.equal(calls, 0);
+  stopDisabled();
+  writeFileSync(file, 'x'.repeat(512 * 1024));
+  const stop = startMemoryDiagnostics(true, file, collect);
+  t.mock.timers.tick(5000);
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.equal(readFileSync(file + '.previous').length, 512 * 1024);
+  const line = readFileSync(file, 'utf8');
+  assert.ok(!line.includes(sensitive));
+  const sample = JSON.parse(line);
+  assert.equal(sample.privateKiB, 42);
+  assert.ok(Object.values(sample).every(Number.isSafeInteger));
+  t.mock.timers.tick(60_000);
+  stop();
+  await Promise.resolve();
+  t.mock.timers.tick(60_000);
+  assert.equal(calls, 3);
+  assert.equal(readFileSync(file, 'utf8'), line);
 });

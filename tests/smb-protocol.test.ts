@@ -195,7 +195,7 @@ test('an SMB wire connection settles the open request and starts the file browse
   );
   const body = between(
     main,
-    '    const event = parseSshBackendEvent(line);',
+    '    const event = parseSshBackendEvent(message);',
     '  private broadcast(event: SshBackendEvent): void {',
   );
   const backend = runInNewContext(
@@ -206,7 +206,7 @@ test('an SMB wire connection settles the open request and starts the file browse
     releases = [];
     releaseTunnel(id) { this.releases.push(id); return Promise.resolve(); }
     broadcast(event) { listener(event); }
-    handleLine(line) { ${body}
+    handleLine(line) { const message = JSON.parse(line); ${body}
   })()`),
     { parseSshBackendEvent: parser, listener, clearTimeout },
   );

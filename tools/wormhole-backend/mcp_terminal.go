@@ -59,9 +59,8 @@ func newMcpReplayBuffer(capacity int) *mcpReplayBuffer {
 		capacity = mcpReplayCapacity
 	}
 	return &mcpReplayBuffer{
-		bytes:    make([]byte, 0, capacity),
+		bytes:    make([]byte, capacity),
 		capacity: capacity,
-		notify:   make(chan struct{}),
 	}
 }
 
@@ -72,13 +71,31 @@ func (buffer *mcpReplayBuffer) append(data []byte) {
 
 	buffer.mu.Lock()
 	defer buffer.mu.Unlock()
-	buffer.bytes = append(buffer.bytes, data...)
-	if len(buffer.bytes) > buffer.capacity {
-		buffer.bytes = append([]byte(nil), buffer.bytes[len(buffer.bytes)-buffer.capacity:]...)
-	}
+	// The SSH reader updates two histories per packet. Keep absolute offsets
+	// so appending to a full history never copies the preceding megabyte.
 	buffer.total += uint64(len(data))
-	close(buffer.notify)
-	buffer.notify = make(chan struct{})
+	if len(data) > buffer.capacity {
+		data = data[len(data)-buffer.capacity:]
+	}
+	offset := (buffer.total - uint64(len(data))) % uint64(buffer.capacity)
+	n := copy(buffer.bytes[offset:], data)
+	copy(buffer.bytes, data[n:])
+	if buffer.notify != nil {
+		close(buffer.notify)
+		buffer.notify = nil
+	}
+}
+
+// tailLocked returns an independent copy in stream order, including across wrap.
+func (buffer *mcpReplayBuffer) tailLocked(count int) []byte {
+	if count == 0 {
+		return nil
+	}
+	result := make([]byte, count)
+	offset := (buffer.total - uint64(count)) % uint64(buffer.capacity)
+	n := copy(result, buffer.bytes[offset:])
+	copy(result[n:], buffer.bytes)
+	return result
 }
 
 func (buffer *mcpReplayBuffer) position() uint64 {
@@ -96,14 +113,12 @@ func (buffer *mcpReplayBuffer) since(position uint64) ([]byte, uint64, <-chan st
 	}
 	buffer.mu.Lock()
 	defer buffer.mu.Unlock()
-	start := buffer.total - uint64(len(buffer.bytes))
-	dropped := position < start
-	if position < start {
-		position = start
+	available := buffer.total - min(position, buffer.total)
+	count := min(available, uint64(buffer.capacity))
+	if buffer.notify == nil {
+		buffer.notify = make(chan struct{})
 	}
-	index := int(position - start)
-	result := append([]byte(nil), buffer.bytes[index:]...)
-	return result, buffer.total, buffer.notify, dropped
+	return buffer.tailLocked(int(count)), buffer.total, buffer.notify, available > count
 }
 
 func (buffer *mcpReplayBuffer) snapshotTail(maxBytes int) []byte {
@@ -112,10 +127,8 @@ func (buffer *mcpReplayBuffer) snapshotTail(maxBytes int) []byte {
 	}
 	buffer.mu.Lock()
 	defer buffer.mu.Unlock()
-	if maxBytes > len(buffer.bytes) {
-		maxBytes = len(buffer.bytes)
-	}
-	result := append([]byte(nil), buffer.bytes[len(buffer.bytes)-maxBytes:]...)
+	count := min(uint64(maxBytes), uint64(buffer.capacity), buffer.total)
+	result := buffer.tailLocked(int(count))
 	for len(result) > 0 && result[0]&0xc0 == 0x80 {
 		result = result[1:]
 	}

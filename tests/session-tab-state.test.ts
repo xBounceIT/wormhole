@@ -70,7 +70,7 @@ test('Electron validates MCP access metadata before forwarding it', () => {
     ),
     extract('function isSshSessionId(', 'function isUuid('),
     extract('function parseSshBackendEvent(', 'function parseMcpBackendMessage('),
-    'parseSshBackendEvent;',
+    '(line) => parseSshBackendEvent(JSON.parse(line));',
   ].join('\n');
   const parse = runInNewContext(stripTypeScriptTypes(parserSource)) as (
     line: string,

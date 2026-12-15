@@ -1,3 +1,4 @@
+/// <reference lib="esnext.typedarrays" />
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -20,6 +21,11 @@ export interface TerminalActions {
   openLink: (url: string) => void;
   active: boolean;
   autoCopy: boolean;
+}
+
+// Electron validates padded Base64 and the 16 KiB packet limit before delivery.
+function decodedLength(data: string): number {
+  return (data.length * 3) / 4 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
 }
 
 const terminals = new Map<string, XtermSession>();
@@ -232,22 +238,19 @@ export class XtermSession {
         this.actions.resize(this.terminal.cols, this.terminal.rows);
     }
     const batch = [packet];
-    let encoded = packet.data;
-    let bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-    // Parse queued chunks together, without delaying a keystroke-sized first packet.
-    while (
-      this.queue.length &&
-      !this.queue[0].reset &&
-      bytes.length + (this.queue[0].data.length * 3) / 4 <= 65536
-    ) {
-      const next = this.queue.shift()!;
-      batch.push(next);
-      encoded = next.data;
-      const added = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-      const merged = new Uint8Array(bytes.length + added.length);
-      merged.set(bytes);
-      merged.set(added, bytes.length);
-      bytes = merged;
+    let length = decodedLength(packet.data);
+    // Decode directly into a single bounded write, even when xterm is behind.
+    // Do not merge across a reset or delay a keystroke waiting for more data.
+    while (this.queue.length && !this.queue[0].reset) {
+      const nextLength = decodedLength(this.queue[0].data);
+      if (length + nextLength > 65536) break;
+      batch.push(this.queue.shift()!);
+      length += nextLength;
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const item of batch) {
+      offset += bytes.subarray(offset).setFromBase64(item.data).written;
     }
     this.parsing = true;
     this.terminal.write(bytes, () => {

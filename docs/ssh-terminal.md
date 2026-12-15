@@ -104,3 +104,19 @@ coverage measures their delegated stream module directly.
 Build and static gates remain `npm run build`, `npm run typecheck`, `npm run lint`
 and `npm run format:check`. Responsiveness against a particular remote server or
 PuTTY still requires measurement using the same server and network path.
+
+## Investigating memory growth
+
+Set `WORMHOLE_MEMORY_DIAGNOSTICS=1` for one app launch to capture numeric
+counters in `memory-samples.ndjson` under Electron's user data directory.
+The first sample runs after five seconds, then once a minute for up to 1,440
+samples. The file rolls at 512 KiB with one previous file. Removing the variable
+and restarting stops collection. Both files can be deleted after exit.
+
+Each row contains a Unix timestamp in milliseconds, main RSS and V8 memory
+in bytes, private memory in KiB, combined renderer and GPU working sets in KiB
+and counts of Node resources, browser sessions and guests, tunnel endpoints,
+SSH owners and pending opens. The sampler records no session identifiers, URLs,
+credentials, terminal content or errors and performs no upload. The sidecar's
+memory is outside Electron's process metrics. The [loopback fixtures](../scripts/soak/README.md)
+sample those processes separately on Linux.
