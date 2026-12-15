@@ -64,6 +64,7 @@ import { initializeLocalCrashDiagnostics } from './crash-diagnostics.js';
 import {
   backendErrorText,
   createRuntimeDiagnostics,
+  startMemoryDiagnostics,
   diagnosticErrorCode,
   expectBackendExit,
   observeBackendProcess,
@@ -2320,13 +2321,7 @@ function parseSshTerminalFrame(value: unknown): SshTerminalFrame | undefined {
   };
 }
 
-function parseSshBackendEvent(line: string): SshBackendEvent | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
+function parseSshBackendEvent(value: unknown): SshBackendEvent | undefined {
   if (!isRecord(value) || typeof value.type !== 'string' || !isSshSessionId(value.session_id)) {
     return undefined;
   }
@@ -2664,14 +2659,8 @@ function isMcpApprovalMode(value: unknown): value is McpApprovalMode {
 }
 
 function parseMcpBackendMessage(
-  line: string,
+  value: unknown,
 ): McpControlResponse | McpApprovalEvent | McpApprovalCancelledEvent | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
   if (!isRecord(value) || typeof value.type !== 'string') return undefined;
 
   if (value.type === 'mcp.response' && isMcpRequestId(value.request_id)) {
@@ -5078,6 +5067,14 @@ class WebSurfaceManager {
   private bitwardenStoragePaused = false;
   private bitwardenCheckpointTimer: NodeJS.Timeout | undefined;
   private isolatedPartitionSequence = 0;
+
+  memoryCounters() {
+    return {
+      browserSessions: this.surfaces.size,
+      browserGuests: this.diagnosticGuests.size,
+      tunnelEndpoints: this.tunnelEndpoints.size,
+    };
+  }
 
   async open(owner: BrowserWindow, request: WebOpenRequest): Promise<WebTargetResponse> {
     const authorizationEpoch = authSession.authorizationEpoch;
@@ -8785,6 +8782,11 @@ class NativeSshBackend {
   private readonly connectionAttempts = new WebSessionAttemptTracker();
   private readonly closingConnections = new KeyedSingleFlight<string, void>();
   private readonly pendingConnections = new Map<string, number>();
+
+  memoryCounters() {
+    return { sshOwners: this.terminalOwners.size, pendingOpens: this.pendingConnections.size };
+  }
+
   private readonly openWaiters = new Map<
     string,
     {
@@ -8823,7 +8825,21 @@ class NativeSshBackend {
       }
       this.terminalOwners.set(request.sessionId, owner);
       return await this.openCurrent(request, authorizationEpoch, generation);
+    } catch (error) {
+      // A failed route or credential lookup may never reach the SSH process.
+      // Only a host-key challenge still needs this owner for the trust retry.
+      if (
+        this.connectionAttempts.isCurrent(request.sessionId, generation) &&
+        !this.retainedMismatchSessions.has(request.sessionId)
+      ) {
+        this.terminalOwners.delete(request.sessionId);
+        this.terminalDelivery.remove(request.sessionId);
+      }
+      throw error;
     } finally {
+      if (this.connectionAttempts.isCurrent(request.sessionId, generation)) {
+        this.connectionAttempts.cancel(request.sessionId);
+      }
       if (this.pendingConnections.get(request.sessionId) === generation) {
         this.pendingConnections.delete(request.sessionId);
       }
@@ -9422,7 +9438,14 @@ class NativeSshBackend {
   }
 
   private handleLine(line: string): void {
-    const mcpMessage = parseMcpBackendMessage(line);
+    // MCP and SSH share stdout. Parse a terminal packet only once.
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const mcpMessage = parseMcpBackendMessage(message);
     if (mcpMessage?.type === 'mcp.response') {
       const waiter = this.controlWaiters.get(mcpMessage.requestId);
       if (!waiter) return;
@@ -9471,11 +9494,14 @@ class NativeSshBackend {
       });
       return;
     }
-    const event = parseSshBackendEvent(line);
+    const event = parseSshBackendEvent(message);
     if (!event) return;
 
     if (event.type === 'terminal-output') {
-      if (this.terminalDelivery.receive(event)) this.deliverTerminal(event);
+      // A packet already in the stdout pipe can arrive after close removed its owner.
+      if (this.terminalOwners.has(event.sessionId) && this.terminalDelivery.receive(event)) {
+        this.deliverTerminal(event);
+      }
       return;
     }
     if (event.type === 'connected') {
@@ -13258,7 +13284,30 @@ authSession.onUnlocked(() => {
   scheduleUnlockedBackgroundWork();
 });
 
+async function collectMemoryCounters() {
+  const { private: privateKiB } = await process.getProcessMemoryInfo();
+  let rendererKiB = 0;
+  let gpuKiB = 0;
+  for (const { type, memory } of app.getAppMetrics()) {
+    if (type === 'Tab') rendererKiB += memory.workingSetSize;
+    if (type === 'GPU') gpuKiB += memory.workingSetSize;
+  }
+  return {
+    privateKiB,
+    rendererKiB,
+    gpuKiB,
+    ...webSurfaces.memoryCounters(),
+    ...sshBackend.memoryCounters(),
+  };
+}
+
 app.whenReady().then(() => {
+  const stopSampling = startMemoryDiagnostics(
+    process.env.WORMHOLE_MEMORY_DIAGNOSTICS === '1',
+    path.join(app.getPath('userData'), 'memory-samples.ndjson'),
+    collectMemoryCounters,
+  );
+  app.once('will-quit', stopSampling);
   recordDiagnostic('INF', 'Application started', {
     version: app.getVersion(),
     platform: process.platform,

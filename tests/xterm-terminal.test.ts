@@ -151,8 +151,8 @@ test('xterm SSH presentation works in Chromium with WebGL and software fallback'
         const coverage = await window.webContents.debugger.sendCommand('Profiler.takePreciseCoverage');
         const script = coverage.result.find(item => item.url === 'wormhole-xterm.js');
         const source = ${JSON.stringify(renderer)};
-        const moduleStart = source.indexOf('function sshTerminal('), moduleEnd = source.indexOf('async function run(', moduleStart);
-        const names = ['sshTerminal', 'setSshTerminalTheme', 'retainSshTerminals', 'XtermSession', 'setTheme', 'configure', 'attach', 'detach', 'fit', 'focus', 'receive', 'acknowledge', 'drain', 'copy', 'paste', 'key', 'dispose', 'SshXtermSurface'];
+        const moduleStart = source.indexOf('function decodedLength('), moduleEnd = source.indexOf('async function run(', moduleStart);
+        const names = ['decodedLength', 'sshTerminal', 'setSshTerminalTheme', 'retainSshTerminals', 'XtermSession', 'setTheme', 'configure', 'attach', 'detach', 'fit', 'focus', 'receive', 'acknowledge', 'drain', 'copy', 'paste', 'key', 'dispose', 'SshXtermSurface'];
         let covered = 0, total = 0;
         for (const name of names) {
           const parent = script.functions.find(item => item.functionName === name && item.ranges[0].startOffset >= moduleStart && item.ranges[0].endOffset <= moduleEnd);

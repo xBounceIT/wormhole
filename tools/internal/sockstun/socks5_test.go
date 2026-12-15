@@ -318,3 +318,79 @@ func TestShutdownClosesPartialHandshakeAndHalfClosedStream(t *testing.T) {
 		upstream.Close()
 	}
 }
+
+// A tunnel can outlive an aborted HTTP or SSH connection. Its other socket
+// may remain idle indefinitely, so the relay must not wait for tunnel shutdown.
+type brokenReader struct{ net.Conn }
+
+func (brokenReader) Read([]byte) (int, error) { return 0, net.ErrClosed }
+
+func TestPumpReleasesIdlePeerAfterCopyFailure(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		client, server := net.Pipe()
+		upstream, peer := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		defer upstream.Close()
+		defer peer.Close()
+		if reverse {
+			upstream = brokenReader{upstream}
+		} else {
+			server = brokenReader{server}
+		}
+		done := make(chan struct{})
+		go func() {
+			pump(context.Background(), server, upstream)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Errorf("copy failure left the other direction blocked (reverse=%v)", reverse)
+		}
+	}
+}
+
+func TestPumpPreservesReplyAfterRequestEOF(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	pair := func() (*net.TCPConn, *net.TCPConn) {
+		client, err := net.Dial("tcp4", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Close() })
+		server, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { server.Close() })
+		client.SetDeadline(time.Now().Add(3 * time.Second))
+		return client.(*net.TCPConn), server.(*net.TCPConn)
+	}
+	client, server := pair()
+	peer, upstream := pair()
+	done := make(chan struct{})
+	go func() { pump(context.Background(), server, upstream); close(done) }()
+	send := func(from, to *net.TCPConn, data string) {
+		if _, err := io.WriteString(from, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := from.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(to); err != nil || string(got) != data {
+			t.Fatalf("read %d bytes, want %d: %v", len(got), len(data), err)
+		}
+	}
+	send(client, peer, "request")
+	send(peer, client, strings.Repeat("reply", 16384))
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("pump did not complete after both EOFs")
+	}
+}

@@ -272,3 +272,59 @@ export function observeBackendProcess(
 export function expectBackendExit(child: object): void {
   expectedBackendExits.add(child);
 }
+
+// Dedicated, bounded local file. Never serialize process records, URLs, IDs, or
+// error objects. This stays separate from the normal application log.
+export function startMemoryDiagnostics(
+  enabled: boolean,
+  file: string,
+  collect: () => Promise<{
+    privateKiB: number;
+    browserSessions: number;
+    browserGuests: number;
+    tunnelEndpoints: number;
+    sshOwners: number;
+    pendingOpens: number;
+    rendererKiB: number;
+    gpuKiB: number;
+  }>,
+): () => void {
+  if (!enabled) return () => {};
+  let remaining = 1440;
+  let timer: NodeJS.Timeout | undefined;
+  const stop = () => {
+    remaining = 0;
+    clearTimeout(timer);
+  };
+  const sample = async () => {
+    try {
+      const values = await collect();
+      if (!remaining) return;
+      const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+      const counters = {
+        at: Date.now(),
+        rss,
+        heapUsed,
+        external,
+        arrayBuffers,
+        resources: process.getActiveResourcesInfo().length,
+        privateKiB: values.privateKiB,
+        browserSessions: values.browserSessions,
+        browserGuests: values.browserGuests,
+        tunnelEndpoints: values.tunnelEndpoints,
+        sshOwners: values.sshOwners,
+        pendingOpens: values.pendingOpens,
+        rendererKiB: values.rendererKiB,
+        gpuKiB: values.gpuKiB,
+      };
+      if (Object.values(counters).every(Number.isSafeInteger)) {
+        safeAppend(file, JSON.stringify(counters) + '\n', 512 * 1024);
+      }
+    } catch {
+      // Diagnostics must not affect session availability or log private errors.
+    }
+    if (remaining > 0 && --remaining > 0) timer = setTimeout(sample, 60_000).unref();
+  };
+  timer = setTimeout(sample, 5_000).unref();
+  return stop;
+}

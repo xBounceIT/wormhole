@@ -37,7 +37,7 @@ export function parseSshTerminalOutput(
     (reset ? columns < 1 || rows < 1 : columns !== 0 || rows !== 0) ||
     columns > 500 ||
     rows > 500 ||
-    Buffer.from(data, 'base64').length > 16384
+    Buffer.byteLength(data, 'base64') > 16384
   )
     return undefined;
   return {
