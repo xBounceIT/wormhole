@@ -67,7 +67,9 @@ Browser HTTP checks run every 250 ms while the page is active.
 
 JSON output includes samples by PID every 200 ms plus phase boundaries. RSS is
 in KiB. CPU is cumulative user + system milliseconds sampled from Linux procfs.
-Short-lived children can start or stop between samples. `guests` groups Chromium
+Short-lived children can start or stop between samples. If Linux revokes
+access to a child's descriptor directory during exit, the sample retains its RSS
+and CPU with `fds: null`. The run counts these in `unreadableFdSamples`. `guests` groups Chromium
 renderers other than the app's primary renderer. `renderer` is the app UI. Role
 peaks sum concurrent RSS within a role and can include shared pages. The main
 process also reports private KiB, V8 heap and external bytes and a count of active

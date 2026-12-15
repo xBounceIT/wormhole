@@ -88,9 +88,9 @@ async function main() {
         probeDone = true;
         return res.end('done');
       }
-      return res.writeHead(200, { 'Content-Type': 'text/html' }).end(probePage);
+      return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(probePage);
     }
-    res.setHeader('Content-Type', 'text/html');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(
       '<html><head><title>Loopback</title></head><body style="font:20px sans-serif;background:#162637;color:white;padding:3em"><h1>Browser loopback</h1><p>Wormhole QA · HTTP 200 · synthetic traffic</p><p id="count"></p><script>let i=0;setInterval(async()=>{await (await fetch("/ping")).text();document.querySelector("#count").textContent=++i+" local checks"},250)</script></body></html>',
     );
@@ -213,6 +213,7 @@ async function main() {
 
     let phase = 'start',
       i = 0;
+    let unreadableFdSamples = 0;
     function snapshot() {
       const live = {};
       for (const file of fs.readdirSync('/proc')) {
@@ -255,7 +256,16 @@ async function main() {
 
           const rss = Number(stat[23]) * pageKiB,
             cpu = ((Number(stat[13]) + Number(stat[14])) * 1000) / ticks;
-          const fds = fs.readdirSync('/proc/' + file + '/fd').length;
+          // Linux can revoke access to /proc/<pid>/fd before a child becomes
+          // a zombie. Keep the CPU and RSS sample and identify the missing
+          // descriptor count explicitly, without reporting a false zero.
+          let fds = null;
+          try {
+            fds = fs.readdirSync('/proc/' + file + '/fd').length;
+          } catch (error) {
+            if (!['EACCES', 'ENOENT', 'ESRCH'].includes(error.code)) throw error;
+            unreadableFdSamples++;
+          }
           live[pid] = { role, rss, cpu, fds };
           const entry = (stats[role] ??= { rss: 0, cpu: 0, byPid: {} });
           entry.byPid[pid] ??= samples.length ? 0 : cpu;
@@ -532,6 +542,7 @@ async function main() {
           stats,
           passes,
           samples,
+          unreadableFdSamples,
         }),
       );
     } finally {
