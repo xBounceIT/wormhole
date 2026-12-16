@@ -1570,3 +1570,67 @@ func clearBackupPassword(database *sql.DB, id string) error {
 	mutation.deletePreviousSecret()
 	return nil
 }
+
+func TestBackupBrowserBookmarksValidateBeforeImport(t *testing.T) {
+	const owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	const bookmarkID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	payload := func(bookmarks any) *backupPayload {
+		node := backupTestObject(map[string]any{
+			"id": owner, "name": "Browser", "kind": 1, "sortOrder": 0, "protocol": 4,
+			"host": "example.test", "browserBookmarks": bookmarks,
+		})
+		return &backupPayload{Nodes: []*backupObject{&node}}
+	}
+	bookmark := savedBrowserBookmark{ID: bookmarkID, Name: "Bookmark", URL: "https://example.test:443/page"}
+	encode := func(bookmarks ...savedBrowserBookmark) string {
+		t.Helper()
+		raw, err := json.Marshal(bookmarks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, test := range []struct {
+		name      string
+		bookmarks any
+	}{
+		{"malformed", "invalid bookmark JSON"},
+		{"wrong type", []savedBrowserBookmark{bookmark}},
+		{"duplicate", encode(bookmark, bookmark)},
+		{"initial bookmark ID", encode(savedBrowserBookmark{ID: owner, Name: bookmark.Name, URL: bookmark.URL})},
+		{"query", encode(savedBrowserBookmark{ID: bookmarkID, Name: bookmark.Name, URL: bookmark.URL + "?fixture=query"})},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			destination := filepath.Join(t.TempDir(), "workspace.db")
+			_, err := importBackup(destination, backupRequest{Path: writeBackupTestPayload(t, payload(test.bookmarks))})
+			if err == nil || !strings.Contains(err.Error(), "invalid Browser bookmarks") {
+				t.Fatalf("expected the bookmark validation error, got %v", err)
+			}
+			if _, err := os.Stat(destination); !os.IsNotExist(err) {
+				t.Fatalf("invalid bookmarks caused a database write: %v", err)
+			}
+		})
+	}
+
+	source := filepath.Join(t.TempDir(), "workspace.db")
+	_, err := importBackup(source, backupRequest{Path: writeBackupTestPayload(t, payload(encode(bookmark)))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported := filepath.Join(t.TempDir(), "exported.json")
+	if _, err := exportBackup(source, backupRequest{Path: exported}); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "workspace.db")
+	if _, err := importBackup(destination, backupRequest{Path: exported}); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := loadWorkspace(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workspace.Tree) != 1 || len(workspace.Tree[0].BrowserBookmarks) != 1 ||
+		workspace.Tree[0].BrowserBookmarks[0] != bookmark {
+		t.Fatalf("round-trip did not preserve the connection-local bookmark: %+v", workspace.Tree)
+	}
+}

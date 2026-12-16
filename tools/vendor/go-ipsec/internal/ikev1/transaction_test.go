@@ -154,3 +154,20 @@ func TestCfgReplyOmitsWhatWasNotAssigned(t *testing.T) {
 		}
 	}
 }
+
+func TestPackedUnityBrowserSubnets(t *testing.T) {
+	first := encodeSplitInclude(&net.IPNet{IP: net.IPv4(8, 8, 8, 0), Mask: net.CIDRMask(24, 32)})
+	second := encodeSplitInclude(&net.IPNet{IP: net.IPv4(10, 0, 0, 0), Mask: net.CIDRMask(8, 32)})
+	parse := func(data []byte) ModeCfgReply {
+		return parseCfgReply(cfgPayload{attrs: []attr{varAttr(unitySplitInclude, data)}})
+	}
+	valid := parse(append(first, second...))
+	if valid.InvalidSplitInclude || len(valid.SplitInclude) != 2 {
+		t.Fatalf("packed split routes %v", valid)
+	}
+	for _, bad := range [][]byte{append(first, byte(0)), nil, append(first, append(second[:9:9], 1, 2, 3, 4, 5)...)} {
+		if !parse(bad).InvalidSplitInclude {
+			t.Fatal("partial or port-qualified policy accepted")
+		}
+	}
+}

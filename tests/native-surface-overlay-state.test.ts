@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { treeContextMenuItems } from '../electron/tree-context-menu.ts';
 import { hasOpenOverlay, updateOpenOverlayIds } from '../src/native-surface-overlay-state.ts';
 
 test('native surfaces stay hidden until every renderer overlay closes', () => {
@@ -26,4 +27,23 @@ test('duplicate overlay notifications are idempotent and do not mutate prior sta
   assert.deepEqual([...reopened], ['connection-menu']);
   assert.deepEqual([...missingClosed], ['connection-menu']);
   assert.notEqual(reopened, initial);
+});
+
+test('workspace tree menu actions are specific to each surface', () => {
+  assert.deepEqual(
+    treeContextMenuItems('connection').flatMap((item) => item?.action ?? []),
+    ['new-folder', 'new-connection', 'show-credentials', 'duplicate', 'edit', 'delete'],
+  );
+  assert.deepEqual(
+    treeContextMenuItems('folder').flatMap((item) => item?.action ?? []),
+    ['new-folder', 'new-connection', 'edit', 'delete'],
+  );
+  assert.deepEqual(
+    treeContextMenuItems('background').flatMap((item) => item?.action ?? []),
+    ['new-folder', 'new-connection'],
+  );
+  assert.deepEqual(
+    treeContextMenuItems('bookmark').flatMap((item) => (item ? [item.label] : [])),
+    ['New folder', 'New connection', 'Edit bookmark', 'Remove bookmark'],
+  );
 });

@@ -17,6 +17,14 @@ func main() {
 			fixtureUpgrade(w, r)
 			return
 		}
+		if r.URL.Path == "/dashboard-icon.svg" {
+			// Require the page's authenticated request even if Chromium has cached TLS trust.
+			cookie, err := r.Cookie("fixture")
+			if err != nil || cookie.Value != "console-session" || r.Header.Get("Sec-Fetch-Mode") != "same-origin" {
+				http.Error(w, "Missing document session", http.StatusForbidden)
+				return
+			}
+		}
 		if r.URL.Path == "/brand.svg" || r.URL.Path == "/dashboard-icon.svg" {
 			w.Header().Set("Content-Type", "image/svg+xml")
 			fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="green"/></svg>`)

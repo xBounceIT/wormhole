@@ -244,31 +244,7 @@ export function MRemoteImportDialog({
             </p>
           </section>
 
-          <div className="flex items-center gap-3 rounded-md border border-border/70 p-3">
-            <FileSearch className="size-5 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">
-                {inspection?.fileName ?? 'No file selected'}
-              </p>
-              {inspection ? (
-                <p className="text-xs text-muted-foreground">
-                  mRemoteNG {inspection.confVersion || 'unknown version'} ·{' '}
-                  {(inspection.fileSize / 1024).toFixed(1)} KiB
-                </p>
-              ) : null}
-            </div>
-            <Button
-              disabled={busy}
-              onClick={() => void chooseFile()}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              {phase === 'selecting' ? <LoaderCircle className="animate-spin" /> : <Upload />}
-              {inspection ? 'Choose another…' : 'Choose file…'}
-            </Button>
-          </div>
-
+          <ImportFileSelector inspection={inspection} phase={phase} chooseFile={chooseFile} />
           {inspection?.passwordRequired ? (
             <div className="grid gap-2">
               <Label htmlFor="mremote-import-password">mRemoteNG encryption password</Label>
@@ -301,118 +277,31 @@ export function MRemoteImportDialog({
           ) : null}
 
           {inspection && !result ? (
-            <label className="flex items-start gap-2 text-xs text-muted-foreground">
-              <Checkbox
-                checked={reuseExisting}
-                disabled={busy || structureOnly}
-                onCheckedChange={(checked) => {
-                  setReuseExisting(checked === true);
-                  changeOptions();
-                }}
+            <>
+              <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                <Checkbox
+                  checked={reuseExisting}
+                  disabled={busy || structureOnly}
+                  onCheckedChange={(checked) => {
+                    setReuseExisting(checked === true);
+                    changeOptions();
+                  }}
+                />
+                <span>Reuse matching saved credentials</span>
+              </label>
+              <ImportProgress
+                phase={phase}
+                percent={percent}
+                commitProgress={commitProgress}
+                commitCancelling={commitCancelling}
+                plan={plan}
               />
-              <span>Reuse matching saved credentials</span>
-            </label>
+            </>
           ) : null}
 
-          {inspection && !result ? (
-            <div aria-live="polite" className="grid gap-1">
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>
-                  {phase === 'analyzing'
-                    ? 'Analyzing and decrypting…'
-                    : phase === 'committing'
-                      ? commitCancelling
-                        ? 'Cancelling import…'
-                        : (commitProgress?.detail ?? 'Saving the verified plan…')
-                      : plan
-                        ? 'Analysis complete'
-                        : 'Ready to analyze'}
-                </span>
-                <span>{percent}%</span>
-              </div>
-              <progress
-                aria-label="Import progress"
-                className="h-2 w-full"
-                max={100}
-                value={percent}
-              />
-            </div>
-          ) : null}
+          {plan ? <ImportPlanPreview plan={plan} /> : null}
 
-          {plan ? (
-            <div className="grid gap-3 rounded-md border border-border/70 p-3">
-              <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-                <ImportCount label="Folders" value={plan.folders} />
-                <ImportCount label="Connections" value={plan.connections} />
-                <ImportCount label="New credentials" value={plan.credentials} />
-                <ImportCount label="Skipped" value={plan.skippedUnsupported} />
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Credentials: {plan.credentials} new ({plan.sharedCredentials} shared by{' '}
-                {plan.sharedCredentialConnections} connections), {plan.credentialsReused} reused.
-              </p>
-              <div>
-                <p className="mb-2 text-xs font-medium">Plan preview</p>
-                <ScrollArea className="h-44 rounded border border-border/60 bg-background/40">
-                  <ul className="py-1 text-xs">
-                    {keyedPreviewNodes(plan.preview).map(({ key, node }) => (
-                      <li
-                        className="flex items-center gap-2 px-2 py-1"
-                        key={key}
-                        style={{ paddingLeft: `${Math.min(node.depth, 12) * 12}px` }}
-                      >
-                        <span className="text-muted-foreground">
-                          {node.kind === 'folder'
-                            ? 'Folder'
-                            : (node.protocol?.toUpperCase() ?? 'Connection')}
-                        </span>
-                        <span className="truncate">{node.name}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </ScrollArea>
-                {plan.previewTruncated ? (
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Preview truncated; all validated items will still be imported.
-                  </p>
-                ) : null}
-              </div>
-              {plan.warnings.length > 0 || plan.skippedUnsupportedSamples.length > 0 ? (
-                <Alert>
-                  <AlertCircle />
-                  <AlertTitle>Review warnings</AlertTitle>
-                  <AlertDescription>
-                    {[
-                      ...plan.warnings.slice(0, 3),
-                      ...plan.skippedUnsupportedSamples.map((item) => `Unsupported: ${item}`),
-                    ]
-                      .slice(0, 5)
-                      .join(' ')}
-                    {plan.droppedWarnings > 0
-                      ? ` ${plan.droppedWarnings} additional warnings were omitted.`
-                      : ''}
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-            </div>
-          ) : null}
-
-          {result ? (
-            <Alert>
-              <CheckCircle2 />
-              <AlertTitle>Import complete</AlertTitle>
-              <AlertDescription>
-                Created {result.foldersCreated} folders, {result.connectionsCreated} connections,
-                and {result.credentialsCreated} protected credentials. Reused{' '}
-                {result.credentialsReused} saved credentials. Skipped {result.skippedUnsupported}{' '}
-                unsupported connections.
-                {result.warnings.length > 0 ? ` ${result.warnings.slice(0, 3).join(' ')}` : ''}
-                {result.warnings.length > 3 || result.droppedWarnings > 0
-                  ? ` ${Math.max(0, result.warnings.length - 3) + result.droppedWarnings} additional warnings were omitted.`
-                  : ''}
-              </AlertDescription>
-            </Alert>
-          ) : null}
+          {result ? <ImportResult result={result} /> : null}
 
           {error ? (
             <Alert variant="destructive">
@@ -423,48 +312,19 @@ export function MRemoteImportDialog({
           ) : null}
         </div>
 
-        <DialogFooter>
-          {phase === 'analyzing' ? (
-            <Button
-              onClick={() => window.wormhole?.cancelMRemoteImportAnalysis()}
-              type="button"
-              variant="outline"
-            >
-              <X />
-              Cancel analysis
-            </Button>
-          ) : null}
-          {phase === 'committing' ? (
-            <Button
-              disabled={commitCancelling}
-              onClick={() => void cancelCommit()}
-              type="button"
-              variant="outline"
-            >
-              {commitCancelling ? <LoaderCircle className="animate-spin" /> : <X />}
-              {commitCancelling ? 'Cancelling…' : 'Cancel import'}
-            </Button>
-          ) : null}
-          {phase !== 'committing' ? (
-            <Button onClick={() => close(false)} type="button" variant="ghost">
-              {result ? 'Close' : 'Cancel'}
-            </Button>
-          ) : null}
-          {!result && inspection ? (
-            <Button
-              disabled={
-                plan
-                  ? busy
-                  : !canAnalyzeMRemoteImport(inspection, phase, passwordProvided, structureOnly)
-              }
-              onClick={() => void (plan ? commit() : analyze())}
-              type="button"
-            >
-              {busy ? <LoaderCircle className="animate-spin" /> : null}
-              {plan ? 'Import plan' : 'Analyze file'}
-            </Button>
-          ) : null}
-        </DialogFooter>
+        <ImportActions
+          phase={phase}
+          commitCancelling={commitCancelling}
+          result={result}
+          inspection={inspection}
+          plan={plan}
+          passwordProvided={passwordProvided}
+          structureOnly={structureOnly}
+          close={close}
+          cancelCommit={cancelCommit}
+          commit={commit}
+          analyze={analyze}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -476,5 +336,251 @@ function ImportCount({ label, value }: { label: string; value: number }) {
       <p className="text-lg font-semibold">{value}</p>
       <p className="text-xs text-muted-foreground">{label}</p>
     </div>
+  );
+}
+
+function ImportPlanPreview({ plan }: { plan: WormholeMRemoteImportPlan }) {
+  return (
+    <div className="grid gap-3 rounded-md border border-border/70 p-3">
+      <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+        <ImportCount label="Folders" value={plan.folders} />
+        <ImportCount label="Connections" value={plan.connections} />
+        <ImportCount label="New credentials" value={plan.credentials} />
+        <ImportCount label="Skipped" value={plan.skippedUnsupported} />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Credentials: {plan.credentials} new ({plan.sharedCredentials} shared by{' '}
+        {plan.sharedCredentialConnections} connections), {plan.credentialsReused} reused.
+      </p>
+      <div>
+        <p className="mb-2 text-xs font-medium">Plan preview</p>
+        <ScrollArea className="h-44 rounded border border-border/60 bg-background/40">
+          <ul className="py-1 text-xs">
+            {keyedPreviewNodes(plan.preview).map(({ key, node }) => (
+              <li
+                className="flex items-center gap-2 px-2 py-1"
+                key={key}
+                style={{ paddingLeft: `${Math.min(node.depth, 12) * 12}px` }}
+              >
+                <span className="text-muted-foreground">
+                  {node.kind === 'folder'
+                    ? 'Folder'
+                    : (node.protocol?.toUpperCase() ?? 'Connection')}
+                </span>
+                <span className="truncate">{node.name}</span>
+              </li>
+            ))}
+          </ul>
+        </ScrollArea>
+        {plan.previewTruncated ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Preview truncated; all validated items will still be imported.
+          </p>
+        ) : null}
+      </div>
+      {plan.warnings.length > 0 || plan.skippedUnsupportedSamples.length > 0 ? (
+        <Alert>
+          <AlertCircle />
+          <AlertTitle>Review warnings</AlertTitle>
+          <AlertDescription>
+            {[
+              ...plan.warnings.slice(0, 3),
+              ...plan.skippedUnsupportedSamples.map((item) => `Unsupported: ${item}`),
+            ]
+              .slice(0, 5)
+              .join(' ')}
+            {plan.droppedWarnings > 0
+              ? ` ${plan.droppedWarnings} additional warnings were omitted.`
+              : ''}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+    </div>
+  );
+}
+
+function ImportResult({ result }: { result: WormholeMRemoteImportResult }) {
+  return (
+    <Alert>
+      <CheckCircle2 />
+      <AlertTitle>Import complete</AlertTitle>
+      <AlertDescription>
+        Created {result.foldersCreated} folders, {result.connectionsCreated} connections, and{' '}
+        {result.credentialsCreated} protected credentials. Reused {result.credentialsReused} saved
+        credentials. Skipped {result.skippedUnsupported} unsupported connections.
+        {result.warnings.length > 0 ? ` ${result.warnings.slice(0, 3).join(' ')}` : ''}
+        {result.warnings.length > 3 || result.droppedWarnings > 0
+          ? ` ${Math.max(0, result.warnings.length - 3) + result.droppedWarnings} additional warnings were omitted.`
+          : ''}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function ImportProgress({
+  phase,
+  percent,
+  commitProgress,
+  commitCancelling,
+  plan,
+}: {
+  phase: MRemoteImportPhase;
+  percent: number;
+  commitProgress: WormholeOperationProgress | null;
+  commitCancelling: boolean;
+  plan: WormholeMRemoteImportPlan | null;
+}) {
+  return (
+    <div aria-live="polite" className="grid gap-1">
+      <div className="flex justify-between text-xs text-muted-foreground">
+        <span>
+          {phase === 'analyzing'
+            ? 'Analyzing and decrypting…'
+            : phase === 'committing'
+              ? commitCancelling
+                ? 'Cancelling import…'
+                : (commitProgress?.detail ?? 'Saving the verified plan…')
+              : plan
+                ? 'Analysis complete'
+                : 'Ready to analyze'}
+        </span>
+        <span>{percent}%</span>
+      </div>
+      <progress aria-label="Import progress" className="h-2 w-full" max={100} value={percent} />
+    </div>
+  );
+}
+
+function ImportFileSelector({
+  inspection,
+  phase,
+  chooseFile,
+}: {
+  inspection: WormholeMRemoteImportInspection | null;
+  phase: MRemoteImportPhase;
+  chooseFile: () => Promise<void>;
+}) {
+  const busy = phase !== 'idle';
+  return (
+    <div className="flex items-center gap-3 rounded-md border border-border/70 p-3">
+      <FileSearch className="size-5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{inspection?.fileName ?? 'No file selected'}</p>
+        {inspection ? (
+          <p className="text-xs text-muted-foreground">
+            mRemoteNG {inspection.confVersion || 'unknown version'} ·{' '}
+            {(inspection.fileSize / 1024).toFixed(1)} KiB
+          </p>
+        ) : null}
+      </div>
+      <Button
+        disabled={busy}
+        onClick={() => void chooseFile()}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        {phase === 'selecting' ? <LoaderCircle className="animate-spin" /> : <Upload />}
+        {inspection ? 'Choose another…' : 'Choose file…'}
+      </Button>
+    </div>
+  );
+}
+
+function ImportActions({
+  phase,
+  commitCancelling,
+  result,
+  inspection,
+  plan,
+  passwordProvided,
+  structureOnly,
+  close,
+  cancelCommit,
+  commit,
+  analyze,
+}: {
+  phase: MRemoteImportPhase;
+  commitCancelling: boolean;
+  result: WormholeMRemoteImportResult | null;
+  inspection: WormholeMRemoteImportInspection | null;
+  plan: WormholeMRemoteImportPlan | null;
+  passwordProvided: boolean;
+  structureOnly: boolean;
+  close: (open: boolean) => void;
+  cancelCommit: () => Promise<void>;
+  commit: () => Promise<void>;
+  analyze: () => Promise<void>;
+}) {
+  const busy = phase !== 'idle';
+  return (
+    <DialogFooter>
+      <ImportCancelAction
+        phase={phase}
+        cancelling={commitCancelling}
+        cancelCommit={cancelCommit}
+        onClose={() => close(false)}
+        completed={Boolean(result)}
+      />
+      {!result && inspection ? (
+        <Button
+          disabled={
+            plan
+              ? busy
+              : !canAnalyzeMRemoteImport(inspection, phase, passwordProvided, structureOnly)
+          }
+          onClick={() => void (plan ? commit() : analyze())}
+          type="button"
+        >
+          {busy ? <LoaderCircle className="animate-spin" /> : null}
+          {plan ? 'Import plan' : 'Analyze file'}
+        </Button>
+      ) : null}
+    </DialogFooter>
+  );
+}
+
+function ImportCancelAction({
+  phase,
+  cancelling,
+  cancelCommit,
+  onClose,
+  completed,
+}: {
+  phase: MRemoteImportPhase;
+  cancelling: boolean;
+  cancelCommit: () => Promise<void>;
+  onClose: () => void;
+  completed: boolean;
+}) {
+  return (
+    <>
+      {phase === 'analyzing' ? (
+        <Button
+          onClick={() => window.wormhole?.cancelMRemoteImportAnalysis()}
+          type="button"
+          variant="outline"
+        >
+          <X />
+          Cancel analysis
+        </Button>
+      ) : null}
+      {phase === 'committing' ? (
+        <Button
+          disabled={cancelling}
+          onClick={() => void cancelCommit()}
+          type="button"
+          variant="outline"
+        >
+          {cancelling ? <LoaderCircle className="animate-spin" /> : <X />}
+          {cancelling ? 'Cancelling…' : 'Cancel import'}
+        </Button>
+      ) : null}
+      {phase !== 'committing' ? (
+        <Button onClick={onClose} type="button" variant="ghost">
+          {completed ? 'Close' : 'Cancel'}
+        </Button>
+      ) : null}
+    </>
   );
 }

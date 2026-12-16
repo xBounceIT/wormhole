@@ -25,7 +25,7 @@ const parser = runInNewContext(
       extract(main, 'function isRecord(', '\n}').concat('\n}'),
       extract(main, 'function isSshSessionId(', 'function isUuid('),
       extract(main, 'function isMcpRequestId(', 'type TunnelBrowserEvent'),
-      'parseMcpBackendMessage;',
+      '(line) => parseMcpBackendMessage(JSON.parse(line));',
     ].join('\n'),
   ),
 ) as (line: string) => Record<string, unknown> | undefined;
@@ -275,7 +275,7 @@ test('Electron routes automatic opens to one main window without presenting an a
   const handle = runInNewContext(
     stripTypeScriptTypes(`
     (function(mcpMessage) {
-      ${extract(main, "if (mcpMessage?.type === 'mcp.approval')", 'const event = parseSshBackendEvent(line);')}
+      ${extract(main, "if (mcpMessage?.type === 'mcp.approval')", 'const event = parseSshBackendEvent(message);')}
     })
   `),
     {

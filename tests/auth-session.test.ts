@@ -505,6 +505,11 @@ test('idle lock cancels an earlier Hello before draining security mutations and 
     const session = new AuthSession();
     session.remember({ configured: true }, true);
     const sender = new EventEmitter();
+    const owner = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      focus: () => {},
+    };
     const handlers = new Map<string, IpcHandler>();
     let helloCalls = 0;
     let firstSignal: AbortSignal | undefined;
@@ -557,11 +562,8 @@ test('idle lock cancels an earlier Hello before draining security mutations and 
           }
         },
         BrowserWindow: {
-          fromWebContents: () => ({
-            isDestroyed: () => false,
-            isVisible: () => true,
-            focus: () => {},
-          }),
+          fromWebContents: () => owner,
+          getAllWindows: () => [owner],
         },
         nativeWindowHandle: () => '123',
         backendTimeoutMs: 30_000,

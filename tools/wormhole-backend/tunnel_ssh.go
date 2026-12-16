@@ -303,7 +303,7 @@ func prepareSSHJump(ctx context.Context, snapshot tunnelConfigSnapshot) (json.Ra
 	if keepalive == 0 {
 		keepalive = 30
 	}
-	payload, err := json.Marshal(map[string]any{"host": target.host, "port": target.port, "username": target.username, "password": target.password, "private_key": string(target.privateKey), "certificate": string(target.certificate), "key_passphrase": target.keyPassphrase, "host_key_sha256": pin, "keepalive_s": keepalive, "upstream_socks": upstream.socksEndpoint()})
+	payload, err := json.Marshal(map[string]any{"host": target.host, "port": target.port, "username": target.username, "password": target.password, "private_key": string(target.privateKey), "certificate": string(target.certificate), "key_passphrase": target.keyPassphrase, "host_key_sha256": pin, "keepalive_s": keepalive, "upstream_socks": upstream.socksEndpoint(false)})
 	succeeded = err == nil
 	return payload, upstream, identity, err
 }
@@ -464,7 +464,7 @@ func persistSSHJumpNodePin(ctx context.Context, databasePath string, target sshT
 	return transaction.Commit()
 }
 
-func readSSHJumpReady(ctx context.Context, reader *bufio.Reader, stdin io.Writer, ready chan<- string, failures chan<- error) {
+func readSSHJumpReady(ctx context.Context, reader *bufio.Reader, stdin io.Writer, ready chan<- tunnelPorts, failures chan<- error) {
 	for count := 0; count < 65; count++ {
 		line, err := reader.ReadSlice('\n')
 		if err != nil {
@@ -472,7 +472,7 @@ func readSSHJumpReady(ctx context.Context, reader *bufio.Reader, stdin io.Writer
 			return
 		}
 		if strings.HasPrefix(string(line), "READY ") {
-			readTunnelReady(bufio.NewReader(strings.NewReader(string(line))), ready, failures)
+			readTunnelReady(bufio.NewReader(strings.NewReader(string(line))), ready, failures, false)
 			return
 		}
 		var prompt struct {

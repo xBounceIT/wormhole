@@ -120,6 +120,7 @@ export function sftpTreeRows(
   state: SftpTreeState,
   sortColumn: SftpSortColumn = 'name',
   ascending = true,
+  rootEntries?: SftpTreeEntry[],
 ): {
   path: string;
   name: string;
@@ -134,7 +135,10 @@ export function sftpTreeRows(
   function visit(path: string, name: string, depth: number, lastModifiedUtc?: string) {
     if (rows.length >= 4096 || depth >= 256 || visited.has(path)) return;
     visited.add(path);
-    const node = state.nodes[path];
+    const node =
+      depth === 0 && rootEntries
+        ? { status: 'ready' as const, children: rootEntries.filter((entry) => entry.isDirectory) }
+        : state.nodes[path];
     const expanded = state.expanded.includes(path);
     rows.push({
       path,

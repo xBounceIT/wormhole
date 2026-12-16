@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/pquerna/otp v1.5.0
+	github.com/xBounceIT/wormhole/tools/internal/sockstun v0.0.0
 	golang.org/x/net v0.62.0
 	gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c
 )
@@ -19,3 +20,5 @@ require (
 // reason — gvisor's `master` `pkg/tcpip/stack/bridge_test.go` doesn't satisfy Go's
 // package-per-directory rule and breaks `go build` outside their bazel setup.
 replace gvisor.dev/gvisor => gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c
+
+replace github.com/xBounceIT/wormhole/tools/internal/sockstun => ../internal/sockstun

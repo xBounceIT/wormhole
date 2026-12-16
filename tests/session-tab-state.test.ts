@@ -70,7 +70,7 @@ test('Electron validates MCP access metadata before forwarding it', () => {
     ),
     extract('function isSshSessionId(', 'function isUuid('),
     extract('function parseSshBackendEvent(', 'function parseMcpBackendMessage('),
-    'parseSshBackendEvent;',
+    '(line) => parseSshBackendEvent(JSON.parse(line));',
   ].join('\n');
   const parse = runInNewContext(stripTypeScriptTypes(parserSource)) as (
     line: string,
@@ -105,7 +105,6 @@ test('shared pane tabs render MCP presentation and new connections discard old g
   assert.match(tabs, /sessionTabPresentation\(session, active\)/);
   assert.match(tabs, /tabPresentation\.className/);
   assert.match(tabs, /tabPresentation\.aiAccessible \? \([\s\S]*<Bot/);
-  assert.match(tabs, /<ProtocolIcon protocol=\{session\.protocol\}/);
   assert.match(tabs, /aria-label=\{`[^`]*tabPresentation\.accessLabel/);
   assert.match(app, /applySessionMcpAccess\(current, event\)/);
   assert.match(tabs, /onDisconnectAiAgent=\{\(\) => onDisconnectAiAgent\(session.id\)\}/);

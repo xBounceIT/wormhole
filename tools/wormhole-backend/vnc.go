@@ -59,6 +59,7 @@ type backendCommand struct {
 	ManualCredentials bool   `json:"manualCredentials,omitempty"`
 	TunnelConfigID    string `json:"tunnelConfigId,omitempty"`
 	Dedicated         bool   `json:"dedicated,omitempty"`
+	BrowserRoute      bool   `json:"browserRoute,omitempty"`
 	PromptID          string `json:"promptId,omitempty"`
 	Value             string `json:"value,omitempty"`
 	Cancelled         bool   `json:"cancelled,omitempty"`
@@ -763,7 +764,7 @@ func (m *vncManager) finishTunnelAcquire(
 		response.TunnelActive = true
 		response.TunnelName = lease.name
 		response.TunnelKind = tunnelName(lease.kind)
-		response.SocksEndpoint = lease.socksEndpoint()
+		response.SocksEndpoint = lease.socksEndpoint(command.BrowserRoute)
 	}
 	_ = m.output.write(response)
 	if err == nil && lease != nil {

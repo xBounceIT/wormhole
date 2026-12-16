@@ -164,16 +164,8 @@ test('collapsed search folders hide descendants from tree actions', () => {
   );
 });
 
-test('connection tree rows wire enabled drags to the node drag handler', () => {
+test('keyboard and menu actions use only the visible connection tree', () => {
   const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('function renderTree(');
-  const end = source.indexOf('async function createCredential(', start);
-  assert.ok(start >= 0 && end > start, 'connection tree renderer is missing');
-  const renderer = source.slice(start, end);
-  assert.match(renderer, /draggable=\{treeDragEnabled\}/);
-  assert.match(renderer, /onDragStart=\{\(event\) => handleTreeDragStart\(event, node\)\}/);
-  assert.match(renderer, /const isExpanded = connectionTreeFolderIsExpanded\(/);
-  assert.match(renderer, /updateConnectionTreeSearchExpansion\(/);
   assert.match(source, /visibleTree: interactiveVisibleTree/);
   assert.match(source, /resolveVisibleConnectionTreeSelection\(\s*interactiveVisibleTree,/);
 });

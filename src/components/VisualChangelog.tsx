@@ -71,7 +71,7 @@ export function VisualChangelogCarousel({
         data-visual-changelog=""
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden bg-card p-0 text-card-foreground sm:max-w-[42rem]"
         onKeyDown={(event) => {
-          if (event.target instanceof HTMLVideoElement) return;
+          if (count === 1 || event.target instanceof HTMLVideoElement) return;
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
           event.preventDefault();
           move(event.key === 'ArrowLeft' ? -1 : 1);
@@ -86,15 +86,19 @@ export function VisualChangelogCarousel({
         <div className="min-h-0 overflow-y-auto px-5 pt-1 pb-5">
           <SlideMedia key={index} media={slide.media} />
           <div aria-live="polite" aria-atomic="true" className="mt-4 space-y-1.5">
-            <span className="sr-only">
-              {index + 1} of {count}
-            </span>
+            {count > 1 && (
+              <span className="sr-only">
+                {index + 1} of {count}
+              </span>
+            )}
             <h3 className="text-xl leading-tight font-semibold tracking-tight">{slide.title}</h3>
             <DialogDescription className="leading-relaxed">{slide.subtitle}</DialogDescription>
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t px-5 py-3.5">
+        <div
+          className={`flex items-center gap-3 border-t px-5 py-3.5 ${count > 1 ? 'justify-between' : 'justify-end'}`}
+        >
           {count > 1 && (
             <>
               <Button

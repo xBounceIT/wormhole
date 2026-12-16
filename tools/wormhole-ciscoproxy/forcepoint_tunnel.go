@@ -43,12 +43,17 @@ func startForcepoint(ctx context.Context, outerCancel context.CancelFunc, cfg co
 	netStack.SetRouteTable(routes)
 
 	loopCtx, cancel := context.WithCancel(ctx)
+	dial := newNetstackDialer(netStack, sess.network.address, sess.network.dns)
+	var result sockstun.Dialer = dial
+	if cfg.BrowserSplitTunnel {
+		result = dial.withBrowser(sess.network.browserRoutes(), sess.browserLifetime(loopCtx))
+	}
 	done, ready := make(chan struct{}), make(chan struct{})
 	var readyOnce, cleanupOnce sync.Once
 	arm := func() { readyOnce.Do(func() { close(ready) }) }
 	go func() {
 		defer close(done)
-		runForcepoint(loopCtx, sess, endpoint, 30*time.Second)
+		runForcepoint(loopCtx, cancel, sess, endpoint, 30*time.Second)
 	}()
 	go func() {
 		<-ready
@@ -64,7 +69,38 @@ func startForcepoint(ctx context.Context, outerCancel context.CancelFunc, cfg co
 			netStack.Close()
 		})
 	}
-	return newNetstackDialer(netStack, sess.network.address, sess.network.dns), arm, cleanup, nil
+	return result, arm, cleanup, nil
+}
+
+func (n forcepointNetwork) browserRoutes() *sockstun.BrowserRoutes {
+	if n.ambiguousMask {
+		return nil
+	}
+	routes := sockstun.RoutesFromPrefixes(n.routes, nil, append([]netip.Addr{n.address}, n.dns...))
+	if routes != nil && n.netmask.IsValid() {
+		subnet := sockstun.IPv4Route(n.address.String(), n.netmask.String())
+		if !subnet.IsValid() {
+			return nil
+		}
+		routes.Protect(subnet)
+	}
+	return routes
+}
+
+func (sess *forcepointSession) browserLifetime(loopCtx context.Context) func(context.Context) context.Context {
+	var authMu sync.Mutex
+	var gate sockstun.DirectGate
+	active := func(context.Context) context.Context {
+		authMu.Lock()
+		defer authMu.Unlock()
+		var expiry time.Time
+		if ts := sess.expires.Load(); ts != 0 {
+			expiry = time.Unix(0, ts)
+		}
+		return gate.SetUntil(loopCtx, !sess.paused.Load(), expiry)
+	}
+	sess.revokeBrowser = func() { authMu.Lock(); defer authMu.Unlock(); gate.Set(loopCtx, false) }
+	return active
 }
 
 func forcepointRoute(prefix netip.Prefix) tcpip.Route {
@@ -74,8 +110,7 @@ func forcepointRoute(prefix netip.Prefix) tcpip.Route {
 	return tcpip.Route{Destination: address.Subnet(), NIC: 1}
 }
 
-func runForcepoint(ctx context.Context, sess *forcepointSession, endpoint *channel.Endpoint, interval time.Duration) {
-	ctx, cancel := context.WithCancel(ctx)
+func runForcepoint(ctx context.Context, cancel context.CancelFunc, sess *forcepointSession, endpoint *channel.Endpoint, interval time.Duration) {
 	defer cancel()
 	var workers sync.WaitGroup
 	workers.Add(3)

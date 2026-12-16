@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 	"golang.org/x/net/dns/dnsmessage"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -592,4 +593,19 @@ func queryAOneTCP(ctx context.Context, s *stack.Stack, server netip.Addr, query 
 	}
 
 	return answerOrResponseErr(parseDNSResponse(respBuf, txid))
+}
+
+func (d netstackDialer) withBrowser(routes *sockstun.BrowserRoutes, active func(context.Context) context.Context) sockstun.Dialer {
+	dns := sockstun.DialFunc(func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network == "tcp" {
+			return d.DialContext(ctx, network, address)
+		}
+		server, err := netip.ParseAddrPort(address)
+		if network != "udp" || err != nil || !server.Addr().Is4() || server.Port() != 53 {
+			return nil, errors.New("invalid VPN DNS endpoint")
+		}
+		remote := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFromSlice(server.Addr().AsSlice()), Port: 53}
+		return gonet.DialUDP(d.stack, nil, &remote, ipv4.ProtocolNumber)
+	})
+	return sockstun.WithBrowserRoutes(d, routes, sockstun.LookupBrowserDNS(dns, d.dnsServers, true, false), active)
 }

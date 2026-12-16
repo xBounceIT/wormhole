@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -70,29 +71,29 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
     [onOpenChange],
   );
 
-  useEffect(() => {
-    function handleShortcut(event: KeyboardEvent) {
-      if (
-        event.defaultPrevented ||
-        event.repeat ||
-        event.isComposing ||
-        event.altKey ||
-        !event.shiftKey ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.key.toLowerCase() !== 'a' ||
-        isWormholeShortcutSuppressed(event)
-      ) {
-        return;
-      }
-      if (!open && document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) {
-        return;
-      }
-      event.preventDefault();
-      changeOpen(!open);
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      event.altKey ||
+      !event.shiftKey ||
+      !(event.ctrlKey || event.metaKey) ||
+      event.key.toLowerCase() !== 'a' ||
+      isWormholeShortcutSuppressed(event)
+    ) {
+      return;
     }
+    if (!open && document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) {
+      return;
+    }
+    event.preventDefault();
+    changeOpen(!open);
+  });
+  useEffect(() => {
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [changeOpen, open]);
+  }, []);
 
   useLayoutEffect(() => {
     if (open) highlightedOption.current?.scrollIntoView({ block: 'nearest' });
@@ -100,16 +101,16 @@ export function SessionTabSearch<T extends { id: string; title: string }>({
 
   useEffect(() => () => onOpenChange(false), [onOpenChange]);
 
+  const closeOnBlur = useEffectEvent(() => {
+    closedOnBlur.current = true;
+    changeOpen(false);
+  });
   useEffect(() => {
     if (!open || !clipNativeRdp) return;
     // An outside click on the native desktop does not reach Radix's pointer listener.
-    const closeOnBlur = () => {
-      closedOnBlur.current = true;
-      changeOpen(false);
-    };
     window.addEventListener('blur', closeOnBlur);
     return () => window.removeEventListener('blur', closeOnBlur);
-  }, [changeOpen, clipNativeRdp, open]);
+  }, [clipNativeRdp, open]);
 
   function choose(id: string) {
     selectedTab.current = id;

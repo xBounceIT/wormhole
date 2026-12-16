@@ -3,6 +3,12 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import { type SftpSortColumn } from '../sftp-state';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
+const columns = {
+  name: { label: 'Name', alignment: 'shrink-0 text-left' },
+  size: { label: 'Size', alignment: 'w-full justify-end text-right' },
+  modified: { label: 'Modified', alignment: 'w-full text-left' },
+} satisfies Record<SftpSortColumn, { label: string; alignment: string }>;
+
 export function SftpColumnHeader({
   column,
   columnIndex,
@@ -20,20 +26,15 @@ export function SftpColumnHeader({
   className?: string;
   children?: ReactNode;
 }) {
-  const label = column === 'name' ? 'Name' : column === 'size' ? 'Size' : 'Modified';
+  const { label, alignment } = columns[column];
   const active = !!onSort && sortColumn === column;
-  const controlClassName = `flex h-6 items-center gap-1 font-mono text-[9px] font-medium uppercase leading-4 tracking-[0.12em] text-muted-foreground ${column === 'name' ? 'shrink-0 text-left' : column === 'size' ? 'w-full justify-end text-right' : 'w-full text-left'}`;
+  const controlClassName = `flex h-6 items-center gap-1 font-mono text-[9px] font-medium uppercase leading-4 tracking-[0.12em] text-muted-foreground ${alignment}`;
+  const SortIcon = ascending ? ChevronUp : ChevronDown;
   const content = (
     <>
       <span>{label}</span>
       <span aria-hidden="true" className="grid size-3 shrink-0 place-items-center">
-        {active ? (
-          ascending ? (
-            <ChevronUp className="size-3" />
-          ) : (
-            <ChevronDown className="size-3" />
-          )
-        ) : null}
+        {active ? <SortIcon className="size-3" /> : null}
       </span>
     </>
   );

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"reflect"
@@ -836,3 +837,24 @@ func TestHTTPHelpersSurfaceTransportStatusAndBodyErrors(t *testing.T) {
 type errorReader struct{}
 
 func (errorReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestBrowserFortinetAdvertisedRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		block string
+		split bool
+	}{
+		{`<split-tunnel-info><addr ip="10.0.0.0" mask="255.0.0.0"/></split-tunnel-info>`, true},
+		{`<split-tunnel-info negate="1"><addr ip="1.1.1.0" mask="255.255.255.0"/></split-tunnel-info>`, true},
+		{`<split-tunnel-info><addr ip="0.0.0.0" mask="0.0.0.0"/></split-tunnel-info>`, false},
+		{`<split-tunnel-info><addr ip="10.0.0.0" mask="255.0.0.0"/><addr ip="1.2.3.4" mask="bad"/></split-tunnel-info>`, false},
+		{`<split-tunnel-info negate="unrecognized"><addr ip="10.0.0.0" mask="255.0.0.0"/></split-tunnel-info>`, false},
+	} {
+		conf, err := parseTunnelConfigXML([]byte(`<sslvpn-tunnel><ipv4 assigned-addr="10.0.0.2"><dns ip="8.8.8.8"/>` + tc.block + "</ipv4></sslvpn-tunnel>"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (conf.browserRoutes != nil) != tc.split || tc.split && (!conf.browserRoutes.Direct(netip.MustParseAddr("1.1.1.1")) || conf.browserRoutes.Direct(netip.MustParseAddr("8.8.8.8"))) {
+			t.Fatalf("wrong policy for %s", tc.block)
+		}
+	}
+}

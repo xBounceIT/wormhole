@@ -29,7 +29,7 @@ test('MCP parser validates bounded execution previews and forwards only display 
         extract('function isRecord(', '\n}') + '\n}',
         extract('function isSshSessionId(', 'function isUuid('),
         extract('function isMcpRequestId(', 'type TunnelBrowserEvent'),
-        'parseMcpBackendMessage;',
+        '(line) => parseMcpBackendMessage(JSON.parse(line));',
       ].join('\n'),
     ),
   ) as (line: string) => { executionPreview?: unknown; approvalKind: string } | undefined;

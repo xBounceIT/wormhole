@@ -210,13 +210,16 @@ func TestRunBackendCLIDispatchesSemanticallyInvalidRequests(t *testing.T) {
 		[]string{"-database", databasePath, "-operation", "migrate", "-credential-reader", missingPath},
 		strings.NewReader(""), &stdout, &stderr,
 	)
-	if !isWindowsRuntime() {
-		var result migrationResult
-		if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "skipped-non-windows" {
-			t.Fatal("non-Windows migration did not acknowledge the unused credential reader")
+	if isWindowsRuntime() {
+		if code != 1 || strings.TrimSpace(stderr.String()) == "" {
+			t.Fatalf("missing migration reader: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
-	} else if code != 1 || strings.TrimSpace(stderr.String()) == "" {
-		t.Fatalf("missing migration reader: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	} else {
+		var result migrationResult
+		if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &result) != nil ||
+			result != (migrationResult{Status: "skipped-non-windows"}) {
+			t.Fatalf("unexpected non-Windows migration response: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
 	}
 }
 
@@ -494,11 +497,11 @@ func TestLoadStartupSnapshotReturnsUnlockedWorkspaceAndSettings(t *testing.T) {
 	if startup.Settings.Theme != applicationThemeSystem {
 		t.Fatalf("unexpected default startup theme: %q", startup.Settings.Theme)
 	}
-	wantMigration := "already-completed"
+	wantMigration := migrationResult{Status: "already-completed"}
 	if !isWindowsRuntime() {
-		wantMigration = "skipped-non-windows"
+		wantMigration.Status = "skipped-non-windows"
 	}
-	if startup.Migration.Status != wantMigration || startup.MigrationFailed {
+	if startup.Migration != wantMigration || startup.MigrationFailed {
 		t.Fatalf("unexpected migration result: %#v, failed=%v", startup.Migration, startup.MigrationFailed)
 	}
 }

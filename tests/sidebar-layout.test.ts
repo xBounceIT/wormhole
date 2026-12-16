@@ -61,9 +61,17 @@ test('sidebar pin IPC validates input and requires workspace authentication', as
   const layout = app.slice(app.indexOf('<SidebarLayout'), app.indexOf('</SidebarLayout>'));
   assert.match(layout, /initialPinned=\{initialSettings.sidebarPinned !== false\}/);
   assert.match(layout, /await window.wormhole.setSidebarPinned\(pinned\)/);
-  assert.match(layout, /<AppTitlebar platform=\{window\.wormhole\?\.platform\} \/>/);
+  assert.match(layout, /<WorkspaceTitlebar/);
+  const titlebar = app.slice(
+    app.indexOf('function WorkspaceTitlebar('),
+    app.indexOf('function CloseConnectionDialog('),
+  );
+  assert.match(titlebar, /<AppTitlebar platform=\{window\.wormhole\?\.platform\} \/>/);
   assert.match(layout, /onOverlayOpenChange=\{setSidebarOverlayOpen\}/);
-  assert.match(layout, /isWebSurfaceVisible=\{[\s\S]*!sidebarOverlayOpen/);
+  assert.match(
+    layout,
+    /isWebSurfaceVisible=\{[\s\S]*?!\[\s*sidebarOverlayOpen,[\s\S]*?\]\.some\(Boolean\)/,
+  );
 });
 
 test('pinned and auto-hide sidebars preserve layout, focus, menus and saved preferences', async (context) => {
@@ -131,8 +139,11 @@ test('pinned and auto-hide sidebars preserve layout, focus, menus and saved pref
         };
         ipcMain.handle('test:input', async (_event, input) => {
           // Commit the hidden window's current hit-test regions before native hover input.
-          if (input.type === 'mouseMove') await captureCurrentSurface();
-          window.webContents.sendInputEvent(input);
+          const inputs = Array.isArray(input) ? input : [input];
+          for (const event of inputs) {
+            if (event.type === 'mouseMove') await captureCurrentSurface();
+            window.webContents.sendInputEvent(event);
+          }
         });
         ipcMain.handle('test:viewport', async (_event, width) => {
           const debuggerApi = window.webContents.debugger;

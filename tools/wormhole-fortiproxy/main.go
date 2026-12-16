@@ -27,9 +27,12 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 )
 
 type config struct {
+	BrowserSplitTunnel     bool    `json:"browser_split_tunnel"`
 	Host                   string  `json:"host"`
 	Port                   int     `json:"port"`
 	Username               string  `json:"username"`
@@ -125,26 +128,10 @@ func run(mock bool) error {
 	}
 	defer cleanup()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("socks5 listen: %w", err)
-	}
-	defer ln.Close()
+	return sockstun.ServeEndpoints(ctx, os.Stdout, dial, arm, serveFortinet)
+}
 
-	port := ln.Addr().(*net.TCPAddr).Port
-	fmt.Fprintf(os.Stdout, "READY %d\n", port)
-	_ = os.Stdout.Sync()
-	logf("socks5 listening on 127.0.0.1:%d", port)
-	// Arm the PPP-teardown watcher AFTER the listener is published. Until now, a fast PPP
-	// exit (gateway RST mid-login) only triggers cleanup() via our defer; armed, it also
-	// cancels the outer ctx so the SOCKS5 accept loop exits promptly.
-	arm()
-
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-
+func serveFortinet(ctx context.Context, ln net.Listener, dial sockstun.Dialer) error {
 	var wg sync.WaitGroup
 	for {
 		c, err := ln.Accept()
@@ -236,6 +223,17 @@ func startFortinet(ctx context.Context, outerCancel context.CancelFunc, cfg conf
 		return nil, nil, nil, fmt.Errorf("netstack: %w", err)
 	}
 
+	ipcpReady := make(chan struct{})
+	var link context.Context
+	session.onIPCPReady = func(ctx context.Context) { link = ctx; close(ipcpReady) }
+	active := func(context.Context) context.Context {
+		select {
+		case <-ipcpReady:
+			return link
+		default:
+			return nil
+		}
+	}
 	pppCtx, pppCancel := context.WithCancel(ctx)
 	pppDone := make(chan struct{})
 	ready := make(chan struct{})
@@ -310,5 +308,9 @@ func startFortinet(ctx context.Context, outerCancel context.CancelFunc, cfg conf
 	arm := closeReadyOnce
 
 	started = true
-	return newNetstackDialer(stack, session.AssignedIP, session.DNS), arm, cleanup, nil
+	dial := newNetstackDialer(stack, session.AssignedIP, session.DNS)
+	if cfg.BrowserSplitTunnel {
+		return dial.withBrowser(session.browserRoutes, active), arm, cleanup, nil
+	}
+	return dial, arm, cleanup, nil
 }

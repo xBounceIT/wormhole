@@ -12,16 +12,21 @@ func parseVisualChangelogVersion(raw string) (appVersion, bool) {
 	return version, valid && version.length == 3 && version.String() == raw
 }
 
+type launchVersionResult struct {
+	Claimed  bool `json:"claimed"`
+	Upgraded bool `json:"upgraded,omitempty"`
+}
+
 // Record stable launches without slides too, so even an unseen older release cannot
 // appear after a downgrade. Claims and the version record share one transaction.
-func claimVisualChangelog(databasePath, appVersion string, hasChangelog bool) (bool, error) {
+func claimVisualChangelog(databasePath, appVersion string, hasChangelog bool) (launchVersionResult, error) {
 	version, valid := parseVisualChangelogVersion(appVersion)
 	if !valid {
-		return false, nil
+		return launchVersionResult{}, nil
 	}
 
 	_, settingsPath := authPaths(databasePath)
-	claimed := false
+	var result launchVersionResult
 	err := updateSettingsDocumentWithOptions(settingsPath, settingsDocumentUpdateOptions{}, func(document map[string]json.RawMessage) (bool, error) {
 		if stored, exists := document[lastVisualChangelogVersionKey]; exists {
 			var lastVersion string
@@ -35,10 +40,14 @@ func claimVisualChangelog(databasePath, appVersion string, hasChangelog bool) (b
 			if !last.lessThan(version) {
 				return false, nil
 			}
+			result.Upgraded = true
 		}
 		document[lastVisualChangelogVersionKey], _ = json.Marshal(appVersion)
-		claimed = hasChangelog && version.components[2] == 0
+		result.Claimed = hasChangelog && version.components[2] == 0
 		return true, nil
 	})
-	return claimed && err == nil, err
+	if err != nil {
+		return launchVersionResult{}, err
+	}
+	return result, nil
 }

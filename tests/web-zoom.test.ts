@@ -114,6 +114,8 @@ function commandHarness(
   const surfaces = new Map([['session', record]]);
   Object.assign(manager, {
     surfaces,
+    certificateTabs: new WeakMap(),
+    bookmarkNavigation: new WeakMap([[record.view.webContents, {}]]),
     bitwardenPopups: new Map(),
     sendEvent: () => {},
   });

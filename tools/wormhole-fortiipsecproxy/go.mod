@@ -11,6 +11,7 @@ require (
 	github.com/google/btree v1.1.3 // indirect
 	github.com/n0madic/go-tun2net v0.0.0-20260607101155-baecdf85b64d // indirect
 	golang.org/x/crypto v0.58.0 // indirect
+	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 	golang.org/x/time v0.16.0 // indirect

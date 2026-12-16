@@ -29,7 +29,7 @@ func TestTunnelBrokerSharesSidecarAndReleasesLastLease(t *testing.T) {
 	_, err = database.Exec(`
 CREATE TABLE TunnelConfigs (Id TEXT PRIMARY KEY, Name TEXT, Kind INTEGER, CreatedAt TEXT, UpdatedAt TEXT);
 INSERT INTO TunnelConfigs (Id, Name, Kind, CreatedAt, UpdatedAt) VALUES
-    ('11111111-2222-3333-4444-555555555555', 'Shared', 0, 'one', 'one');`)
+    ('11111111-2222-3333-4444-555555555555', 'Shared', 1, 'one', 'one');`)
 	_ = database.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +37,7 @@ INSERT INTO TunnelConfigs (Id, Name, Kind, CreatedAt, UpdatedAt) VALUES
 
 	starts := 0
 	process := newTestTunnelProcess()
+	process.browserSocks = "127.0.0.1:1081"
 	previousPool := processTunnelPool
 	processTunnelPool = newTunnelRuntimePool(func(context.Context, tunnelConfigSnapshot) (*tunnelProcess, error) {
 		starts++
@@ -55,10 +56,15 @@ INSERT INTO TunnelConfigs (Id, Name, Kind, CreatedAt, UpdatedAt) VALUES
 	for index, leaseID := range []string{"web-one", "ssh-two"} {
 		manager.handle(backendCommand{
 			ID: "acquire-" + leaseID, Action: "tunnel.acquire", SessionID: leaseID,
+			BrowserRoute:   index == 0,
 			TunnelConfigID: "11111111-2222-3333-4444-555555555555",
 		})
 		response := readTunnelResponse(t, responses, "acquire-"+leaseID)
-		if !response.OK || response.SocksEndpoint != "127.0.0.1:1080" || response.LeaseID != leaseID {
+		wantEndpoint := process.socks
+		if index == 0 {
+			wantEndpoint = process.browserSocks
+		}
+		if !response.OK || response.SocksEndpoint != wantEndpoint || response.LeaseID != leaseID {
 			t.Fatalf("acquire response = %#v", response)
 		}
 		if starts != 1 {

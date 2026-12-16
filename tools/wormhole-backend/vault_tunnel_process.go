@@ -374,16 +374,16 @@ func launchSealedTunnel(ctx context.Context, command *exec.Cmd, config []byte) (
 		// borrowed configuration before joining this original process's exit.
 		return process, err
 	}
-	ready, failed := make(chan string, 1), make(chan error, 1)
+	ready, failed := make(chan tunnelPorts, 1), make(chan error, 1)
 	go func() {
 		reader := bufio.NewReaderSize(stdout, 1024)
-		readTunnelReady(reader, ready, failed)
+		readTunnelReady(reader, ready, failed, false)
 		_, _ = io.Copy(io.Discard, reader)
 	}()
 	select {
-	case port := <-ready:
+	case ports := <-ready:
 		if ctx.Err() == nil && process.alive() {
-			process.socks = net.JoinHostPort("127.0.0.1", port)
+			process.socks = net.JoinHostPort("127.0.0.1", ports.vpn)
 			return process, nil
 		}
 	case <-failed:

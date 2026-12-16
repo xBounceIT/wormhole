@@ -381,12 +381,15 @@ test('a failed page load after hiding is discarded before the next hover', async
   assert.equal(second.shown, 1);
 });
 
-test('quit confirmation blocks new tooltip windows and cancellation restores normal hover', () => {
+test('tooltips stay hidden during quit confirmation and cleanup', () => {
   const main = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const handler = main.slice(
     main.indexOf("  ipcMain.handle('tree-tooltip:show'"),
     main.indexOf("  ipcMain.handle('tree-tooltip:hide'"),
   );
+  const owner = { isDestroyed: () => false };
+  const event = { sender: {} };
+  const { request } = harness();
   let show!: (event: unknown, request: unknown) => void;
   let shows = 0;
   const state = {
@@ -398,7 +401,7 @@ test('quit confirmation blocks new tooltip windows and cancellation restores nor
       },
     },
     isTreeTooltipRequest: () => true,
-    BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+    BrowserWindow: { fromWebContents: () => owner },
     treeTooltips: {
       show: () => {
         shows += 1;
@@ -406,13 +409,13 @@ test('quit confirmation blocks new tooltip windows and cancellation restores nor
     },
   };
   runInNewContext(stripTypeScriptTypes(handler), state);
-  show({ sender: {} }, harness().request);
+  show(event, request);
   assert.equal(shows, 0);
   state.quitCleanupStarted = false;
-  show({ sender: {} }, harness().request);
+  show(event, request);
   assert.equal(shows, 1);
   state.isQuitting = true;
-  show({ sender: {} }, harness().request);
+  show(event, request);
   assert.equal(shows, 1);
 });
 

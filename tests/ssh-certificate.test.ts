@@ -118,13 +118,16 @@ test('SSH certificate failures carry only a validated credential ID to the rende
     main.indexOf('function parseSshBackendEvent('),
     main.indexOf('function isMcpRequestId('),
   );
-  const parse = runInNewContext(stripTypeScriptTypes(`${source}\nparseSshBackendEvent;`), {
-    isUuid,
-    isRecord: (value: unknown) => value !== null && typeof value === 'object',
-    isSshSessionId: (value: unknown) => typeof value === 'string' && value.length > 0,
-    isSshFingerprint: () => false,
-    isSshHostKeyMismatch: () => false,
-  });
+  const parse = runInNewContext(
+    stripTypeScriptTypes(`${source}\n(line) => parseSshBackendEvent(JSON.parse(line));`),
+    {
+      isUuid,
+      isRecord: (value: unknown) => value !== null && typeof value === 'object',
+      isSshSessionId: (value: unknown) => typeof value === 'string' && value.length > 0,
+      isSshFingerprint: () => false,
+      isSshHostKeyMismatch: () => false,
+    },
+  );
   for (const credentialId of [uuid, 'invalid', undefined, 123]) {
     const event = parse(
       JSON.stringify({

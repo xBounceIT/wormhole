@@ -17,7 +17,7 @@ type Confirmation = {
 };
 
 export function useConfirmationDialog(enabled = true, scope?: string) {
-  const [pending, setPending] = useState<Confirmation | null>(null);
+  const [pending, setPending] = useState<(Confirmation & { scope?: string }) | null>(null);
   const resolve = useRef<((accepted: boolean) => void) | null>(null);
   const current = useRef<{ enabled: boolean; scope?: string } | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
@@ -30,10 +30,17 @@ export function useConfirmationDialog(enabled = true, scope?: string) {
     complete?.(accepted);
   }, []);
 
+  // A confirmation belongs to the scope that opened it. A scope change dismisses it
+  // before paint and settles its promise with the same decision as cancellation.
+  if (pending && (!enabled || pending.scope !== scope)) setPending(null);
   useLayoutEffect(() => {
-    if (resolve.current && (!enabled || current.current?.scope !== scope)) finish(false);
+    if (resolve.current && (!enabled || current.current?.scope !== scope)) {
+      const complete = resolve.current;
+      resolve.current = null;
+      complete(false);
+    }
     current.current = { enabled, scope };
-  }, [enabled, finish, scope]);
+  }, [enabled, scope]);
 
   useLayoutEffect(
     () => () => {
@@ -54,7 +61,7 @@ export function useConfirmationDialog(enabled = true, scope?: string) {
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       return new Promise<boolean>((complete) => {
         resolve.current = complete;
-        setPending(options);
+        setPending({ ...options, scope });
       });
     },
     [scope],

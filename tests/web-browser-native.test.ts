@@ -2,6 +2,12 @@ import { tunnelClosedMessage } from '../electron/tunnel-failure.ts';
 import { coverageThreshold } from '../scripts/test-coverage.ts';
 import { parseVaultWebRequest } from '../electron/vault-web-open.ts';
 import assert from 'node:assert/strict';
+import {
+  BrowserBookmarkIcons,
+  bookmarkIconKey,
+  bookmarkIconPng,
+  bookmarkIconSrc,
+} from '../electron/browser-bookmark-icons.ts';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -9,22 +15,30 @@ import test, { before, after } from 'node:test';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
+import { rootCertificates } from 'node:tls';
 import {
   WebBrowserTabs,
   webBrowserTabLimit,
   resolveWebBrowserAddress,
+  bookmarkableBrowserURL,
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  fetchDocumentFavicon,
   browserHttpFailure,
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
 } from '../electron/web-browser-tabs.ts';
+import {
+  browserCertificateFailure,
+  browserCertificateURL,
+} from '../electron/web-browser-certificate.ts';
 import { WebSessionAttemptTracker } from '../electron/web-session-attempt.ts';
 import { adjustWebZoom } from '../electron/web-zoom.ts';
 import { TunnelLeaseRegistry } from '../electron/tunnel-lease-registry.ts';
 import { assertTunnelRouteUnchanged } from '../electron/tunnel-route-snapshot.ts';
 import {
+  applyWebTunnelProxy,
   blockedWebTunnelProxy,
   parseWebTunnelSocksPort,
   WebTunnelProxy,
@@ -74,6 +88,7 @@ after(async () => {
       'setBounds',
       'capturePreview',
       'command',
+      'bookmarkDraft',
       'browserNavigationUrl',
       'addBrowserTab',
       'showBrowserTab',
@@ -89,6 +104,7 @@ after(async () => {
       'openExtensionTabInSession',
       'ensureChromeExtensionApis',
       'retireBitwardenProfile',
+      'retireTemporarySession',
       'isBitwardenProfileUnused',
       'describeWebNavigationError',
       'describeWebLoadFailure',
@@ -176,6 +192,8 @@ function browserHarness({
   socks = '127.0.0.1:1080',
   active = true,
   vault = undefined as any,
+  proxySet = Promise.resolve(),
+  reloadProxy = async () => {},
 } = {}) {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const start = source.indexOf('class WebSurfaceManager');
@@ -196,21 +214,31 @@ function browserHarness({
     if (!sessions.has(partition))
       sessions.set(partition, {
         setProxy: async (proxy: unknown) => {
+          await proxySet;
           sessions.get(partition)!.proxy = proxy;
         },
+        forceReloadProxyConfig: reloadProxy,
         closeAllConnections: async () => {
           sessions.get(partition)!.connectionsClosed = true;
         },
+        isPersistent: () => partition.startsWith('persist:'),
         clearStorageData: async () => {
           sessions.get(partition)!.storageCleared = true;
         },
         clearCache: async () => {
           sessions.get(partition)!.cacheCleared = true;
         },
-        setPermissionRequestHandler() {},
-        setPermissionCheckHandler() {},
+        setPermissionRequestHandler(handler: unknown) {
+          sessions.get(partition)!.permissionRequest = handler;
+        },
+        setPermissionCheckHandler(handler: unknown) {
+          sessions.get(partition)!.permissionCheck = handler;
+        },
         fetch: async () => new Response(null, { status: 404 }),
         webRequest: {
+          onBeforeSendHeaders(handler: unknown) {
+            sessions.get(partition)!.requestHeaders = handler;
+          },
           onBeforeRequest(handler: unknown) {
             sessions.get(partition)!.requestFilter = handler;
           },
@@ -300,12 +328,13 @@ function browserHarness({
       this.zoomFactor = factor;
     }
     async loadURL(url: string) {
+      this.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
       this.loading = true;
       this.emit('did-start-loading');
       this.url = url;
       this.title = url === 'about:blank' ? '' : new URL(url).hostname;
       this.loading = false;
-      this.emit('did-navigate');
+      this.emit('did-navigate', {}, url, 200);
       this.emit('did-finish-load');
       this.emit('did-stop-loading');
     }
@@ -375,11 +404,18 @@ function browserHarness({
     bindTunnelForwarder: async () => ({ host: '127.0.0.1', port: 53001 }),
   };
   const sandbox = {
+    BrowserBookmarkIcons,
+    bookmarkIconKey,
+    bookmarkIconPng,
+    bookmarkIconSrc,
     WebBrowserTabs,
+    browserCertificateFailure,
+    browserCertificateURL,
     webBrowserTabLimit,
     WebSessionAttemptTracker,
     TunnelLeaseRegistry,
     assertTunnelRouteUnchanged,
+    applyWebTunnelProxy,
     blockedWebTunnelProxy,
     parseWebTunnelSocksPort,
     WebTunnelProxy,
@@ -413,13 +449,16 @@ function browserHarness({
     createBitwardenActiveTabContext,
     selectBitwardenTabRegistrationPartition,
     resolveWebBrowserAddress,
+    bookmarkableBrowserURL,
     isAbortedWebNavigation,
     isWebBrowserRouteRequestAllowed,
     fetchWebBrowserFavicon,
+    fetchDocumentFavicon,
     browserHttpFailure,
     browserNetworkFailure,
     webBrowserFaviconUrlLimit,
     AbortController,
+    AbortSignal,
     clipboard: { writeText: (text: string) => copiedLinks.push(text) },
     Menu: class {
       items: any[];
@@ -499,17 +538,26 @@ function browserHarness({
     vaultID: (value: unknown) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value),
     parseVaultWebRequest,
     validateWebTarget: (value: unknown) => value,
+    nativeImage: {
+      createFromBuffer: (bytes: Buffer) => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: 1, height: 1 }),
+        toPNG: () => bytes,
+      }),
+    },
     runBackend: async (action: string, request: any) =>
-      action === 'extension-read'
-        ? { enabled: false }
-        : {
-            url: request.nodeId ? 'https://saved.internal/' : request.address,
-            host: new URL(request.nodeId ? 'https://saved.internal/' : request.address).hostname,
-            port: 443,
-            protocol: 'https',
-            ignoreCertErrors: request.ignoreCertErrors ?? false,
-            tunnelConfigId: request.nodeId ? 'vpn-saved' : request.tunnelConfigId,
-          },
+      action === 'browser-bookmark-icons-read'
+        ? null
+        : action === 'extension-read'
+          ? { enabled: false }
+          : {
+              url: request.nodeId ? 'https://saved.internal/' : request.address,
+              host: new URL(request.nodeId ? 'https://saved.internal/' : request.address).hostname,
+              port: 443,
+              protocol: 'https',
+              ignoreCertErrors: request.ignoreCertErrors ?? false,
+              tunnelConfigId: request.nodeId ? 'vpn-saved' : request.tunnelConfigId,
+            },
     getNativeBackend: () => backend,
     releaseNativeTunnelLease: async (lease: string, beforeRelease?: Promise<void>) => {
       if (beforeRelease) await beforeRelease;
@@ -570,6 +618,26 @@ function browserHarness({
     diagnostics,
   };
 }
+
+test('blank browser launch has no saved target, route, or certificate exception', async () => {
+  const h = browserHarness();
+  h.sandbox.runBackend = async () => {
+    throw new Error('Blank launch must not call Go.');
+  };
+  const result = await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const tabId = result.browser.activeTabId;
+  assert.equal(result.url, 'about:blank');
+  assert.equal(result.browser.route, 'direct');
+  assert.equal(h.acquisitions.length, 0);
+  assert.equal([...h.children][0].webContents.listenerCount('certificate-error'), 1);
+  assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId));
+  await h.command('navigate', { url: 'http://site.test:8080/a?code=fixture#fragment' });
+  const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', tabId);
+  assert.equal(draft.url, 'http://site.test:8080/a');
+  assert.equal(draft.tunnelConfigId, undefined);
+  await h.command('new-tab');
+  assert.throws(() => h.manager.bookmarkDraft(h.owner, 'browser-1', tabId), /tab changed/);
+});
 
 test('saved web connections request their VPN route before resolving a slow target', async () => {
   const h = browserHarness();
@@ -796,9 +864,18 @@ test('browser favicons use the owning session, reject route escapes and cancel s
     });
   };
   icon(['https://router.internal/old.png']);
+  const oldRequest = requests.at(-1);
+  const finishFailed = finish;
+  contents.emit('did-fail-load', {}, -105, 'name resolution failed', contents.getURL(), true);
+  assert.equal(oldRequest.signal.aborted, true);
+  finishFailed(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  await settle();
+  icon(['https://router.internal/old.png']);
+  const retried = requests.at(-1);
+  const finishOld = finish;
   await h.command('navigate', { url: 'https://router.internal/new-page' });
-  assert.equal(requests.at(-1).signal.aborted, true);
-  finish(new Response('old', { headers: { 'content-type': 'image/png' } }));
+  assert.equal(retried.signal.aborted, true);
+  finishOld(new Response('old', { headers: { 'content-type': 'image/png' } }));
   await settle();
   assert.equal(record.tabs.snapshot('vpn').tabs[0].favicon, undefined);
   icon(['https://router.internal/before-lock.png']);
@@ -813,6 +890,45 @@ test('browser favicons use the owning session, reject route escapes and cancel s
   assert.equal(requests.at(-1).signal.aborted, true);
   finishing(new Response(null));
   await settle();
+});
+
+test('bookmark cache follows successful explicit visits and leaves automatic navigation uncached', async () => {
+  const h = browserHarness();
+  await h.open('browser-1', undefined, { blank: true, tunnelConfigId: undefined });
+  const contents = h.manager.surfaces.get('browser-1').view.webContents;
+  const bytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6p0AAAAASUVORK5CYII=',
+    'base64',
+  );
+  contents.session.fetch = async () =>
+    new Response(bytes, { headers: { 'content-type': 'image/png' } });
+  const explicit = 'http://router.internal/visited';
+  const automatic = 'http://router.internal/background';
+  const clicked = 'http://router.internal/clicked';
+  const lookups = [explicit, automatic, clicked].map((url) => ({ id: 'bookmark', url }));
+  await h.command('navigate', { url: explicit });
+  await new Promise((resolve) => setImmediate(resolve));
+  await contents.loadURL(automatic);
+  await new Promise((resolve) => setImmediate(resolve));
+  contents.emit('did-start-navigation', {
+    isMainFrame: true,
+    isSameDocument: false,
+    initiator: {},
+  });
+  contents.session.requestHeaders(
+    {
+      resourceType: 'mainFrame',
+      webContentsId: contents.id,
+      requestHeaders: { 'Sec-Fetch-User': '?1' },
+    },
+    () => {},
+  );
+  contents.url = clicked;
+  contents.emit('did-navigate', {}, clicked, 200);
+  contents.emit('did-finish-load');
+  await new Promise((resolve) => setImmediate(resolve));
+  const icon = bookmarkIconSrc(bytes.toString('base64'));
+  assert.deepEqual([...(await h.manager.readBookmarkIcons(h.owner, lookups))], [icon, null, icon]);
 });
 
 test('favicon credentials stay on their page origin rather than following arbitrary icon hosts', async () => {
@@ -1243,6 +1359,41 @@ test('overlay captures bound image dimensions and IPC payloads and tolerate empt
   h.manager.close('browser-1');
 });
 
+test('a VPN browser waits for Chromium proxy activation and releases its lease on failure', async () => {
+  const configured = Promise.withResolvers<void>();
+  const activation = Promise.withResolvers<void>();
+  let reloads = 0;
+  const h = browserHarness({
+    proxySet: configured.promise,
+    reloadProxy: async () => {
+      if (++reloads === 1) await activation.promise;
+    },
+  });
+  const opening = h.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 0);
+  assert.equal(h.children.size, 0);
+  configured.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 1);
+  const browser = [...h.sessions.values()].find((session) => session.proxy);
+  assert.ok(browser);
+  assert.equal(h.children.size, 0);
+  assert.equal(h.manager.surfaces.size, 0);
+  let storageCleared = false;
+  browser.clearStorageData = async () => {
+    storageCleared = true;
+  };
+  activation.reject(new Error('Proxy activation failed'));
+  await assert.rejects(opening, /Proxy activation failed/);
+  assert.equal(h.children.size, 0);
+  assert.equal(h.releases.length, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reloads, 2);
+  assert.equal(storageCleared, true);
+  assert.deepEqual(browser.proxy, blockedWebTunnelProxy);
+});
+
 test('each browser owns its profile and one VPN lease shared by all its tabs', async () => {
   const h = browserHarness();
   await h.open();
@@ -1292,6 +1443,48 @@ test('each browser owns its profile and one VPN lease shared by all its tabs', a
   assert.equal(first.webContents.destroyed, true);
   assert.equal(h.releases.length, 1);
   h.manager.close('browser-2');
+});
+
+test('only retiring the temporary browser releases its session hooks, storage and cache', async () => {
+  const h = browserHarness();
+  await h.open();
+  const record = h.manager.surfaces.get('browser-1');
+  const session = record.view.webContents.session;
+  const cleared: string[] = [];
+  session.clearStorageData = async () => {
+    cleared.push('storage');
+    throw new Error('fixture failure');
+  };
+  session.clearCache = async () => cleared.push('cache');
+  await h.command('new-tab');
+  await h.command('close-tab', { tabId: record.tabs.activeId });
+  h.manager.backendStopped();
+  assert.equal(await h.command('reconnect-vpn'), true);
+  assert.deepEqual(cleared, []);
+  assert.equal(typeof session.responseObserver, 'function');
+
+  h.manager.close('browser-1');
+  h.manager.close('browser-1');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(cleared.sort(), ['cache', 'storage']);
+  assert.equal(session.requestHeaders, null);
+  assert.equal(session.responseObserver, null);
+  assert.equal(session.networkObserver, null);
+  let cancelled = false;
+  session.requestFilter({}, (reply: { cancel: boolean }) => (cancelled = reply.cancel));
+  assert.equal(cancelled, true);
+  let granted = true;
+  session.permissionRequest(null, 'clipboard-read', (allowed: boolean) => (granted = allowed));
+  assert.equal(granted, false);
+  assert.equal(session.permissionCheck(null, 'clipboard-read'), false);
+  assert.equal(h.manager.diagnosticGuests.size, 0);
+  assert.equal(h.manager.tunnelLeases.keys().length, 0);
+  assert.ok(
+    h.diagnostics.some(
+      ([level, message]) =>
+        level === 'WRN' && message === 'Could not clear a temporary browser session.',
+    ),
+  );
 });
 
 test('zoom commands target the selected tab and ignore a tab switch during popup dismissal', async () => {
@@ -1359,7 +1552,18 @@ test('Bitwarden-enabled browser opens keep appliance cookie seed identities isol
     h.manager.surfaces.get('browser-one').partition,
     h.manager.surfaces.get('browser-two').partition,
   );
+  h.manager.loadBitwardenExtension = async () => undefined;
+  await h.open('browser-fallback');
+  assert.equal(h.manager.surfaces.get('browser-fallback').bitwarden, undefined);
+  let cleared = false;
+  for (const session of h.sessions.values()) {
+    session.clearStorageData = session.clearCache = async () => {
+      cleared = true;
+    };
+  }
   h.manager.closeForWindow(h.owner);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cleared, false, 'Persistent extension profiles retain their storage and cache');
   assert.equal(h.manager.bitwardenExtensionMutation.canAutoMutate, true);
 });
 
@@ -1565,9 +1769,14 @@ test('forwarder tabs rewrite their host and deny cross-host navigation and subre
   await h.open();
   const record = h.manager.surfaces.get('browser-1');
   await h.command('new-tab');
-  await h.command('navigate', { url: 'https://router.internal/settings' });
-  assert.equal(record.view.webContents.getURL(), 'https://127.0.0.1:53001/settings');
-  assert.equal(record.tabs.snapshot('vpn').tabs[1].url, 'https://router.internal/settings');
+  await h.command('navigate', { url: 'https://router.internal/settings?code=fixture#fragment' });
+  assert.equal(
+    record.view.webContents.getURL(),
+    'https://127.0.0.1:53001/settings?code=fixture#fragment',
+  );
+  const draft = h.manager.bookmarkDraft(h.owner, 'browser-1', record.tabs.activeId);
+  assert.equal(draft.url, 'https://router.internal/settings');
+  assert.equal(draft.tunnelConfigId, 'vpn-1');
   await assert.rejects(h.command('navigate', { url: 'https://other.internal/' }), /VPN route/);
   const filter = h.sessions.get(record.partition)!.requestFilter as any;
   filter({ url: 'https://other.internal/script.js' }, ({ cancel }: any) =>
@@ -1717,8 +1926,22 @@ test('native shortcuts, hidden surfaces, owner isolation, and direct browsers st
     height: 100,
     visible: true,
   });
+  const notifications: string[] = [];
+  h.owner.webContents.send = (channel) => notifications.push(channel);
+  const mouse = (type: 'mouseMove' | 'mouseDown') =>
+    record.view.webContents.emit(
+      'before-mouse-event',
+      { preventDefault: () => assert.fail() },
+      { type },
+    );
+  mouse('mouseMove');
+  mouse('mouseDown');
+  assert.deepEqual(notifications, ['tree-menu:dismiss']);
+
   h.manager.hideAll();
   assert.equal(record.view.visible, false);
+  mouse('mouseDown');
+  assert.deepEqual(notifications, ['tree-menu:dismiss']);
   h.manager.backendStopped();
   assert.equal(h.manager.surfaces.has('direct'), true);
   h.manager.closeForWindow(h.owner);
@@ -1803,7 +2026,7 @@ test('closed dedicated Bitwarden profiles unload only after storage is saved and
     h.manager.synchronizeBitwardenStorageCore = async () => {
       if (scenario === 'save-failed') throw new Error('Protected storage unavailable');
       if (scenario === 'reopened-during-save')
-        h.manager.pendingOpenOwners.set('browser-1', h.owner);
+        h.manager.pendingOpens.set('browser-1', { owner: h.owner });
       if (scenario === 'background-closed') return false;
       return true;
     };
@@ -1811,7 +2034,7 @@ test('closed dedicated Bitwarden profiles unload only after storage is saved and
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(removals.length, 0);
     await h.manager.retireBitwardenProfile(record.partition);
-    if (scenario === 'reopening') h.manager.pendingOpenOwners.set('browser-1', h.owner);
+    if (scenario === 'reopening') h.manager.pendingOpens.set('browser-1', { owner: h.owner });
     if (scenario === 'loading') h.manager.extensionLoads.set(record.partition, Promise.resolve());
     if (scenario === 'active')
       h.manager.surfaces.set('replacement', { ...record, disposed: false });
@@ -1822,7 +2045,7 @@ test('closed dedicated Bitwarden profiles unload only after storage is saved and
     assert.equal(h.manager.extensionIds.has(record.partition), !retired);
     assert.equal(h.manager.extensionLoadKeys.has(record.partition), !retired);
     assert.equal(h.manager.extensionPopupPaths.has(record.partition), !retired);
-    h.manager.pendingOpenOwners.clear();
+    h.manager.pendingOpens.clear();
     h.manager.extensionLoads.clear();
     h.manager.surfaces.clear();
     h.manager.synchronizeBitwardenStorageCore = async () => true;
@@ -1982,13 +2205,20 @@ test('a VPN reconnect rejects a direct route and a late acquisition after closin
   };
   const reconnecting = h.command('reconnect-vpn');
   await acquisitionStarted;
+  const cleanup = Promise.withResolvers<void>();
+  record.vpn.session.closeAllConnections = () => cleanup.promise;
   h.manager.close('browser-1');
+  assert.equal(record.vpn.endpoint.upstream, undefined);
   finish();
   assert.equal(await reconnecting, false);
-  assert.equal(record.vpn.endpoint.closed, true);
   assert.equal(record.vpn.endpoint.upstream, undefined);
   assert.equal(h.manager.surfaces.size, 0);
   assert.equal(h.releases.length, 3);
+  // Port retirement waits for Chromium cleanup independently of the cancelled reconnect.
+  assert.equal(record.vpn.endpoint.closed, false);
+  cleanup.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(record.vpn.endpoint.closed, true);
 });
 
 test('an old VPN exit cannot disconnect a replacement browser', async () => {
@@ -2133,6 +2363,58 @@ test('locking cancels a browser reconnect waiting for the previous VPN lease to 
   assert.equal(h.events.at(-1).browser.vpnStatus, 'active');
 });
 
+test('a vault proxy stays on its Browser relay and both partitions release the old port on reopen', async () => {
+  const proxy = new WebTunnelProxy();
+  const events: string[] = [];
+  const vaultFlushed = Promise.withResolvers<void>();
+  const session = (name: string, flush?: Promise<void>) =>
+    ({
+      setProxy: async ({ proxyRules }: Electron.ProxyConfig) => {
+        events.push(`${name} ${proxyRules}`);
+      },
+      forceReloadProxyConfig: async () => {},
+      closeAllConnections: async () => {
+        await flush;
+      },
+    }) as unknown as Electron.Session;
+  const vault = session('vault', vaultFlushed.promise);
+  const originalWeb = session('original Web');
+  const replacementWeb = session('replacement Web');
+  const makeEndpoint = (name: string) =>
+    ({
+      disconnect: async () => {
+        events.push(`disconnect ${name}`);
+      },
+      close: async () => {
+        events.push(`close ${name}`);
+      },
+    }) as unknown as WebTunnelEndpoint;
+  const original = makeEndpoint('original');
+  const replacement = makeEndpoint('replacement');
+  const originalConfig = { ...blockedWebTunnelProxy, proxyRules: 'socks5://127.0.0.1:53001' };
+  const replacementConfig = { ...blockedWebTunnelProxy, proxyRules: 'socks5://127.0.0.1:53002' };
+  await proxy.attach(vault, original, originalConfig, [originalWeb]);
+  const detached = proxy.detach(vault, original);
+  const reopened = proxy.attach(vault, replacement, replacementConfig, [replacementWeb]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, [
+    `vault ${originalConfig.proxyRules}`,
+    `original Web ${originalConfig.proxyRules}`,
+    'disconnect original',
+    `vault ${blockedWebTunnelProxy.proxyRules}`,
+    `original Web ${blockedWebTunnelProxy.proxyRules}`,
+  ]);
+  vaultFlushed.resolve();
+  await detached;
+  await reopened;
+  assert.equal(events.filter((event) => event === 'close original').length, 1);
+  assert.equal(events.includes(`original Web ${replacementConfig.proxyRules}`), false);
+  assert.ok(
+    events.indexOf('close original') < events.indexOf(`vault ${replacementConfig.proxyRules}`),
+  );
+  assert.equal(events.at(-1), `replacement Web ${replacementConfig.proxyRules}`);
+});
+
 test('a retired browser proxy keeps its port reserved through Chromium cleanup and failed retries', async () => {
   const calls: string[] = [];
   let flushConnections!: () => void;
@@ -2141,6 +2423,7 @@ test('a retired browser proxy keeps its port reserved through Chromium cleanup a
     setProxy: async ({ proxyRules }: Electron.ProxyConfig) => {
       calls.push(proxyRules!);
     },
+    forceReloadProxyConfig: async () => {},
     closeAllConnections: async () => {
       if (failFlush) throw new Error('Chromium close failed');
       await new Promise<void>((resolve) => {
@@ -2256,83 +2539,220 @@ test('production navigation errors retain diagnostic codes without copying sensi
   assert.equal(formatters.describeWebLoadFailure(-2, ''), 'Navigation failed.');
 });
 
-test('browser certificate exceptions resolve after native dispatch and belong to the live tab and origin', async () => {
+test('legacy saved flags and certificate errors alone cannot grant Browser trust', async () => {
   const h = browserHarness();
   const url = 'https://router.internal/admin';
-  const socketUrl = 'wss://router.internal/console/socket';
-  const verify = (contents: EventEmitter, requestUrl: string) => {
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    let prevented = false;
-    let dispatching = true;
+  await h.open('browser-1', 'vpn-1', { ignoreCertErrors: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const contents = record.view.webContents;
+  let handled = false;
+  contents.emit(
+    'certificate-error',
+    { preventDefault: () => (handled = true) },
+    url,
+    'net::ERR_CERT_AUTHORITY_INVALID',
+    { data: '' },
+    () => (handled = true),
+  );
+  assert.equal(handled, false);
+  assert.equal(record.tabs.snapshot('vpn').tabs[0].certificateWarning, undefined);
+});
+
+test('Browser request diagnostics retain document cache misses and real subresource failures', () => {
+  const url = 'https://router.internal:8443/path?fixture=secret';
+  assert.equal(
+    browserNetworkFailure('net::ERR_CACHE_MISS', 'GET', url, 'subresource', 'direct'),
+    undefined,
+  );
+  assert.deepEqual(browserNetworkFailure('net::ERR_CACHE_MISS', 'GET', url, 'document', 'direct'), {
+    code: 'ERR_CACHE_MISS',
+    method: 'GET',
+    origin: 'https://router.internal:8443',
+    resource: 'document',
+    route: 'direct',
+  });
+  assert.equal(
+    browserNetworkFailure('net::ERR_CERT_DATE_INVALID', 'GET', url, 'subresource', 'vpn')?.code,
+    'ERR_CERT_DATE_INVALID',
+  );
+});
+
+test('revoking a saved certificate exception closes its live tabs and rejects stale opens', async () => {
+  const h = browserHarness();
+  const saved = { nodeId: 'saved', ignoreCertErrors: true };
+  await h.open('original', undefined, saved);
+  await h.command('new-tab', {}, 'original');
+  const original = h.manager.surfaces.get('original');
+  const oldGuests = original.tabs
+    .all()
+    .map((view: { webContents: { isDestroyed(): boolean } }) => view.webContents);
+  await h.open('copy', undefined, saved);
+  const strict = { ...saved, ignoreCertErrors: false };
+  await h.open('strict-copy', undefined, strict);
+  await h.open('approved-copy', undefined, strict);
+  const approved = h.manager.surfaces.get('approved-copy');
+  const approvedTabId = approved.tabs.activeId;
+  const approvedStrictView = approved.view;
+  const approvedView = new h.sandbox.WebContentsView({
+    webPreferences: { partition: 'temporary-approval' },
+  });
+  let retired = false;
+  h.manager.certificateTabs.set(approvedView, {
+    isolated: {
+      strictView: approvedStrictView,
+      origin: 'https://loopback.test',
+      enabled: true,
+      retire: () => {
+        retired = true;
+      },
+    },
+  });
+  approved.tabs.replaceSurface(approvedTabId, approvedView);
+  await h.open('warning-copy', undefined, strict);
+  const blocked = h.manager.surfaces.get('warning-copy');
+  h.manager.certificateTabs.get(blocked.view).pending = {
+    id: 'warning',
+    origin: 'https://loopback.test',
+    code: 'ERR_CERT_AUTHORITY_INVALID',
+  };
+  await h.open('unrelated', undefined, { ...saved, nodeId: 'unrelated' });
+  await h.open('quick-connect', '', { ignoreCertErrors: true });
+
+  const runBackend = h.sandbox.runBackend;
+  const extensionStarted = Promise.withResolvers<void>();
+  const finishExtension = Promise.withResolvers<void>();
+  h.sandbox.runBackend = async (action: string, request: unknown) => {
+    if (action === 'extension-read') {
+      extensionStarted.resolve();
+      await finishExtension.promise;
+    }
+    return runBackend(action, request);
+  };
+  const staleOpen = h.open('pending', undefined, strict);
+  await extensionStarted.promise;
+
+  h.manager.revokeSavedCertificateExceptions('saved');
+  assert.equal(h.manager.surfaces.has('original'), false);
+  assert.equal(h.manager.surfaces.has('copy'), false);
+  assert.equal(h.manager.surfaces.has('approved-copy'), false);
+  assert.equal(h.manager.surfaces.has('warning-copy'), false);
+  assert.equal(retired, true);
+  assert.equal(approvedStrictView.webContents.isDestroyed(), true);
+  assert.equal(approvedView.webContents.isDestroyed(), true);
+  assert.ok(oldGuests.every((contents: { isDestroyed(): boolean }) => contents.isDestroyed()));
+  for (const id of ['strict-copy', 'unrelated', 'quick-connect']) {
+    assert.equal(h.manager.surfaces.has(id), true);
+  }
+  finishExtension.resolve();
+  await assert.rejects(staleOpen, /certificate settings changed/);
+  assert.equal(h.manager.surfaces.has('pending'), false);
+
+  await h.open('original', undefined, { ...saved, ignoreCertErrors: false });
+  assert.equal(h.manager.surfaces.get('original').target.ignoreCertErrors, false);
+  assert.notEqual(h.manager.surfaces.get('original').partition, original.partition);
+  for (const id of ['original', 'strict-copy', 'unrelated', 'quick-connect']) h.manager.close(id);
+});
+
+test('a replaced certificate guest cannot mark the restored strict tab as failed', async () => {
+  const h = browserHarness();
+  await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const tabId = record.tabs.activeId;
+  const strictView = record.tabs.get(tabId);
+  const approvedView = new h.sandbox.WebContentsView({
+    webPreferences: { partition: 'temporary-approval' },
+  });
+  const navigation = Promise.withResolvers<void>();
+  approvedView.webContents.loadURL = () => navigation.promise;
+  const retire = () => {};
+  h.manager.certificateTabs.set(approvedView, {
+    isolated: { strictView, origin: 'https://loopback.test', enabled: true, retire },
+  });
+  record.tabs.replaceSurface(tabId, approvedView);
+  record.tabs.update(tabId, { certificateException: true });
+
+  const destination = 'http://127.0.0.1:8080/return';
+  await h.command('navigate', { url: destination });
+  h.manager.restoreStrictBrowserTab(record, tabId, approvedView, destination);
+  navigation.reject({ code: 'ERR_FAILED' });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const tab = record.tabs.snapshot('direct').tabs[0];
+  assert.equal(record.tabs.get(tabId), strictView);
+  assert.equal(tab.url, destination);
+  assert.equal(tab.isLoading, false);
+  assert.equal(tab.certificateException, undefined);
+  assert.equal(tab.error, undefined);
+  h.manager.close('browser-1');
+});
+
+test('a blank reset remains the Back destination and cannot erase a later certificate warning', async () => {
+  const h = browserHarness();
+  await h.manager.open(h.owner, { sessionId: 'browser-1', attempt: 1, blank: true });
+  const record = h.manager.surfaces.get('browser-1');
+  const tabId = record.tabs.activeId;
+  const contents = record.view.webContents;
+  await h.command('new-tab');
+  const siblingId = record.tabs.activeId;
+  const state = (id: string) =>
+    record.tabs.snapshot('direct').tabs.find((tab: { id: string }) => tab.id === id);
+  const sibling = state(siblingId);
+  await h.command('select-tab', { tabId });
+
+  const reset = Promise.withResolvers<void>();
+  const code = 'ERR_CERT_AUTHORITY_INVALID';
+  const observeCertificate = (url: string) =>
     contents.emit(
       'certificate-error',
-      { preventDefault: () => (prevented = true) },
-      requestUrl,
-      'net::ERR_CERT_AUTHORITY_INVALID',
-      {},
-      (allowed: boolean) => {
-        assert.equal(dispatching, false, 'Electron still needs the request for the app event');
-        resolve(allowed);
-      },
+      { preventDefault: assert.fail },
+      url,
+      'net::' + code,
+      { data: rootCertificates[0] },
+      assert.fail,
     );
-    dispatching = false;
-    if (!prevented) resolve(false); // Electron denies the request by default.
-    return promise;
+  const failCertificate = (url: string) =>
+    contents.emit('did-fail-load', {}, -202, code, url, true);
+  contents.loadURL = async (url: string) => {
+    if (url === 'about:blank') return reset.promise;
+    contents.session.requestFilter(
+      { url, method: 'GET', resourceType: 'mainFrame', webContentsId: contents.id },
+      ({ cancel }: { cancel?: boolean }) => assert.ok(!cancel),
+    );
   };
 
-  await h.open('strict');
-  const strict = h.manager.surfaces.get('strict').view.webContents;
-  assert.equal(await verify(strict, url), false);
-  await h.open('browser-1', 'vpn-1', { ignoreCertErrors: true });
-  const contents = h.manager.surfaces.get('browser-1').view.webContents;
-  assert.equal(await verify(contents, url), true);
-  assert.equal(await verify(contents, 'https://router.internal:8443/admin'), false);
-  assert.equal(await verify(contents, 'https://other.internal/'), false);
-  assert.equal(await verify(contents, socketUrl), true);
-  assert.equal(await verify(contents, 'wss://router.internal:8443/console/socket'), false);
-  assert.equal(await verify(contents, 'wss://other.internal/console/socket'), false);
-  assert.equal(await verify(contents, 'ws://router.internal/console/socket'), false);
-  assert.equal(await verify(strict, url), false);
-  assert.equal(await verify(strict, socketUrl), false);
+  const origin = 'https://127.0.0.1:8443';
+  const original = origin + '/first';
+  contents.emit('did-navigate', {}, 'http://127.0.0.1:8080/previous', 200);
+  contents.emit('did-navigate', {}, 'about:blank', -1);
+  await h.command('navigate', { url: original });
+  observeCertificate(original);
+  failCertificate(original);
+  const originalWarning = state(tabId).certificateWarning;
+  assert.ok(originalWarning);
 
-  const duringLockRequest = verify(contents, url);
-  h.sandbox.authLockRequested = true;
-  assert.equal(await duringLockRequest, false);
-  h.sandbox.authLockRequested = false;
-  h.authSession.isAccessAllowed = false;
-  const whileLocked = verify(contents, url);
-  h.authSession.isAccessAllowed = true;
-  assert.equal(await whileLocked, false);
-  const beforeLock = verify(contents, url);
-  h.authSession.authorizationEpoch++;
-  assert.equal(await beforeLock, false);
-  const beforeRouteChange = verify(contents, socketUrl);
-  const { onExit } = h.acquisitions.at(-1) as { onExit(): void };
-  onExit();
-  const whileDisconnected = verify(contents, socketUrl);
-  assert.equal(await h.command('reconnect-vpn'), true);
-  assert.equal(await beforeRouteChange, false);
-  assert.equal(await whileDisconnected, false);
-  assert.equal(await verify(contents, url), true);
-  await h.command('new-tab');
-  const tabs = h.manager.surfaces.get('browser-1').tabs;
-  const closingTab = verify(tabs.get().webContents, url);
-  await h.command('close-tab', { tabId: tabs.activeId });
-  assert.equal(await closingTab, false);
-  assert.equal(await verify(contents, url), true);
-  const beforeClose = verify(contents, url);
+  await h.command('certificate-back', { tabId, warningId: originalWarning.id });
+  assert.equal(state(tabId).url, 'about:blank');
+  const early = origin + '/early';
+  await h.command('navigate', { url: early });
+  observeCertificate(early);
+  contents.emit('did-navigate', {}, 'about:blank', -1);
+  reset.resolve();
+  failCertificate(early);
+
+  const warning = state(tabId).certificateWarning;
+  assert.equal(warning?.origin, origin);
+  assert.equal(warning.code, code);
+  assert.notEqual(warning.id, originalWarning.id);
+  assert.equal(state(tabId).error, undefined);
+  assert.equal(state(tabId).certificateException, undefined);
+
+  const unreachable = 'http://127.0.0.1:8080/unreachable';
+  await h.command('navigate', { url: unreachable });
+  contents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', unreachable, true);
+  assert.equal(state(tabId).certificateWarning, undefined);
+  assert.equal(state(tabId).error, 'Target unavailable');
+  assert.deepEqual(state(siblingId), sibling);
   h.manager.close('browser-1');
-  assert.equal(await beforeClose, false);
-
-  const forwarder = browserHarness({ socks: '' });
-  await forwarder.open('forwarded', 'vpn-1', { ignoreCertErrors: true });
-  const forwarded = forwarder.manager.surfaces.get('forwarded').view.webContents;
-  assert.equal(await verify(forwarded, forwarded.getURL()), true);
-  assert.equal(await verify(forwarded, url), false);
-  await h.open('direct', '', { ignoreCertErrors: true });
-  const direct = h.manager.surfaces.get('direct').view.webContents;
-  assert.equal(await verify(direct, url), true);
-  assert.equal(await verify(direct, socketUrl), false);
 });
 
 test('navigation restrictions, cancellations and tab limits fail closed', async () => {

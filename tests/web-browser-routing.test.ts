@@ -14,10 +14,40 @@ import { build } from 'vite';
 
 const require = createRequire(import.meta.url);
 
+for (const [provider, directory, scenario] of [
+  ['OpenVPN', 'wormhole-ovpnproxy', 'TestBrowserSOCKSServesInternalPageAndExternalResource'],
+  ['shared VPN', 'internal/sockstun', 'TestBrowserProviderEndpoints'],
+]) {
+  test(`Chromium loads the internal page and CDN image over the ${provider} split SOCKS endpoint`, async () => {
+    const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env;
+    const args = ['test', '-json', '-count=1', '-run', `^${scenario}$`, '.'];
+    const needsDisplay = process.platform === 'linux' && !env.DISPLAY;
+    const { stdout } = await promisify(execFile)(
+      needsDisplay ? 'xvfb-run' : 'go',
+      needsDisplay ? ['--auto-servernum', 'go', ...args] : args,
+      {
+        cwd: fileURLToPath(new URL(`../tools/${directory}/`, import.meta.url)),
+        env: { ...env, WORMHOLE_TEST_SPLIT_ELECTRON: require('electron') as string },
+        timeout: 180_000,
+        windowsHide: true,
+      },
+    );
+    const events = stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.ok(
+      events.some((event) => event.Test === scenario && event.Action === 'pass'),
+      scenario,
+    );
+  });
+}
+
 test('real Chromium sibling tabs retain their proxy and never fall back to a direct connection', async () => {
   const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const helpers = [
     'web-browser-tabs',
+    'web-browser-certificate',
     'web-tunnel-endpoint',
     'web-zoom',
     'web-session-attempt',
@@ -38,9 +68,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
     .join('\n');
   const managerStart = source.indexOf('class WebSurfaceManager');
   const managerEnd = source.indexOf('function clampWindowDimension', managerStart);
-  const controller = stripTypeScriptTypes(helpers + source.slice(managerStart, managerEnd), {
-    mode: 'transform',
-  });
+  const controller = stripTypeScriptTypes(
+    helpers.replace("import { X509Certificate } from 'node:crypto';", '') +
+      source.slice(managerStart, managerEnd),
+    {
+      mode: 'transform',
+    },
+  );
   const directory = mkdtempSync(join(tmpdir(), 'wormhole-web-browser-routing-'));
   const fixture = fileURLToPath(new URL('./fixtures/browser-https.go', import.meta.url));
   const httpsServer = spawn('go', ['run', fixture], {
@@ -98,12 +132,12 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       harnessPath,
       `
       const assert = require('node:assert/strict');
-      const { randomUUID } = require('node:crypto');
+      const { randomUUID, X509Certificate } = require('node:crypto');
       const { VaultWebConnections, parseVaultWebRequest, VaultWebIpc, vaultID, webPlan, webRequest } = require(${JSON.stringify(vaultModule)});
       const net = require('node:net');
       const http = require('node:http');
       const dgram = require('node:dgram');
-      const { app, BrowserWindow, WebContentsView: NativeWebContentsView, Menu, net: electronNet, session: electronSession } = require('electron');
+      const { app, BrowserWindow, WebContentsView: NativeWebContentsView, Menu, nativeImage, net: electronNet, session: electronSession } = require('electron');
       // Native children of a hidden Windows window have no display surface to capture.
       // Offscreen Chromium supplies real page pixels without opening a visible test window.
       function WebContentsView(options) {
@@ -129,8 +163,10 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       const validateWebTarget = value => value;
       const describeWebNavigationError = () => 'Navigation failed';
       const describeWebLoadFailure = () => 'Page unavailable';
+      const { BrowserBookmarkIcons, bookmarkIconKey, bookmarkIconPng, bookmarkIconSrc } = require(${JSON.stringify(fileURLToPath(new URL('../electron/browser-bookmark-icons.ts', import.meta.url)))});
       const fixtureFs = require('node:fs');
       const fixturePath = require('node:path');
+      const { isSameCertificateHostname } = require(${JSON.stringify(fileURLToPath(new URL('../electron/tunnel-auth.ts', import.meta.url)))});
       const { createRuntimeDiagnostics } = require(${JSON.stringify(fileURLToPath(new URL('../electron/runtime-diagnostics.ts', import.meta.url)))});
       const fixtureRoot = ${JSON.stringify(directory)};
       const recordDiagnostic = createRuntimeDiagnostics({
@@ -202,9 +238,29 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               response.end('fixture-secret response body');
               return;
             }
+            if (request.url === '/cacheable') {
+              response.writeHead(200, { 'Cache-Control': 'public, max-age=3600' });
+              response.end(Buffer.alloc(64 * 1024, 65));
+              return;
+            }
             if (request.url === '/multi-icon') {
               response.setHeader('Content-Type', 'text/html');
               response.end('<title>Two icons</title><link rel="icon" type="image/svg+xml" href="/icon.svg?probe=alternate"><link rel="icon" type="image/svg+xml" href="/aa-missing-icon.svg">');
+              return;
+            }
+            if (request.url === '/portal/nested' || request.url === '/large-icon') {
+              response.setHeader('Set-Cookie', 'portalIcon=demo; Path=/; HttpOnly; SameSite=Strict');
+              response.setHeader('Content-Type', 'text/html');
+              response.end(request.url === '/portal/nested' ? '<title>No icon declaration</title>' : '<title>Declared PNG</title><link rel="icon" href="/portal/logo.png">');
+              return;
+            }
+            if (request.url === '/portal/logo.png' || (request.url === '/favicon.ico' && request.headers.host.startsWith('implicit.internal:'))) {
+              if (!request.headers.cookie?.includes('portalIcon=demo')) {
+                response.writeHead(403); response.end(); return;
+              }
+              response.setHeader('Content-Type', 'application/octet-stream');
+              const file = request.url === '/favicon.ico' ? 'Wormhole.ico' : 'LinuxIcons/512x512.png';
+              response.end(fixtureFs.readFileSync(fixturePath.join(${JSON.stringify(fileURLToPath(new URL('../Assets/', import.meta.url)))}, file)));
               return;
             }
             if (request.url === '/aa-missing-icon.svg') {
@@ -300,7 +356,8 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
         let exitSocks, exitForwarder, replacementForwarder;
         await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
         globalThis.getNativeBackend = () => ({
-          acquireTunnelRoute: async ({ onExit, tunnelConfigId }) => {
+          acquireTunnelRoute: async ({ onExit, tunnelConfigId, browserRoute }) => {
+            assert.equal(browserRoute, true);
             exitSocks = onExit;
             return { active: true, socksEndpoint: '127.0.0.1:' + proxy.address().port, configuredTunnelId: tunnelConfigId };
           },
@@ -319,43 +376,54 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           app.on('certificate-error', (_event, contents, url, error) => {
             if (url === tlsAddress && error.includes('ERR_CERT_')) certificateErrors.add(contents.id);
           });
-          for (const [sessionId, ignoreCertErrors] of [['tls-opt-in', true], ['tls-strict', false]]) {
+          for (const [sessionId, ignoreCertErrors] of [['tls-legacy', true], ['tls-strict', false]]) {
             await manager.open(owner, { sessionId, attempt: 1, address: tlsAddress, protocol: 'https', tunnelConfigId: 'vpn-route', ignoreCertErrors });
             const tlsBrowser = manager.surfaces.get(sessionId);
-            const contents = tlsBrowser.view.webContents;
+            const strict = tlsBrowser.view;
+            const state = () => tlsBrowser.tabs.snapshot('vpn').tabs.find(tab => tab.id === tlsBrowser.tabs.activeId);
+            await waitFor(() => state().certificateWarning, 'Strict document interstitial');
+            assert.ok(certificateErrors.has(strict.webContents.id));
+            await manager.setBounds(owner, { sessionId, x: 0, y: 0, width: 900, height: 650, visible: true });
+            assert.equal(strict.getVisible(), false, 'The native guest stays hidden over the warning');
+            const { id: tabId, certificateWarning } = state();
+            assert.equal(certificateWarning.origin, new URL(tlsAddress).origin);
+            assert.equal(await manager.command(owner, { sessionId, operation: 'certificate-continue', tabId, warningId: randomUUID() }), false);
             if (ignoreCertErrors) {
-              // The title arrives before did-finish-load. Let the first navigation finish
-              // before observing the native failure for the other origin.
-              await waitFor(() => contents.getTitle() === 'HTTPS appliance' && !contents.isLoading(), 'Opted-in TLS navigation');
+              assert.equal(await manager.command(owner, { sessionId, operation: 'certificate-continue', tabId, warningId: certificateWarning.id }), true);
+              const contents = tlsBrowser.view.webContents;
+              assert.notEqual(contents.session, strict.webContents.session);
+              await waitFor(() => contents.getTitle() === 'HTTPS appliance', 'Explicitly approved TLS navigation');
               await waitFor(() => contents.executeJavaScript("document.getElementById('brand')?.complete"), 'HTTPS image completion');
-              assert.equal(await contents.executeJavaScript("document.getElementById('brand')?.naturalWidth"), 16, 'same-origin HTTPS image rendered');
-              try {
-                await waitFor(() => Boolean(tlsBrowser.tabs.snapshot('vpn').tabs[0].favicon), 'Same-origin HTTPS favicon');
-              } catch (error) {
-                throw new Error(error.message + '; tabs=' + JSON.stringify(tlsBrowser.tabs.snapshot('vpn')));
-              }
-              const opened = await contents.executeJavaScript("Boolean(window.open('/console', '_blank'))", true);
-              assert.equal(opened, true, 'The console should open in a sibling tab');
-              await waitFor(() => tlsBrowser.tabs.size === 2, 'Console tab');
-              assert.equal(tlsBrowser.view.webContents.session, contents.session);
-              await waitFor(
-                () => ['Console connected', 'Console upgrade failed'].includes(tlsBrowser.view.webContents.getTitle()),
-                'Console WebSocket upgrade',
-              );
-              assert.equal(tlsBrowser.view.webContents.getTitle(), 'Console connected');
-              await waitFor(() => !tlsBrowser.view.webContents.isLoading(), 'Console navigation finished');
-              const otherOrigin = 'https://appliance.test/';
-              let rejectedOrigin = false;
-              contents.on('did-fail-load', (_event, _code, description, url, mainFrame) => {
-                if (mainFrame && url === otherOrigin && description.startsWith('ERR_CERT_')) rejectedOrigin = true;
-              });
-              await assert.rejects(contents.loadURL(otherOrigin), { code: /^ERR_CERT_/ });
-              await waitFor(() => rejectedOrigin, 'Other TLS origin rejected');
+              assert.equal(await contents.executeJavaScript("document.getElementById('brand')?.naturalWidth"), 16);
+              await waitFor(() => Boolean(state().favicon), 'Same-origin HTTPS favicon');
+              await contents.loadURL(new URL('/console', tlsAddress).href);
+              await waitFor(() => contents.getTitle() === 'Console connected', 'Same-origin console upgrade');
+              await manager.command(owner, { sessionId, operation: 'new-tab' });
+              assert.equal(tlsBrowser.view.webContents.session, strict.webContents.session);
+              await manager.command(owner, { sessionId, operation: 'navigate', url: tlsAddress });
+              await waitFor(() => state().certificateWarning, 'Sibling tab stays strict');
+              exitSocks();
+              await waitFor(() => tlsBrowser.vpn.status === 'disconnected');
+              await waitFor(() => contents.isDestroyed(), 'VPN disconnect retires the approved guest');
+              assert.ok(tlsBrowser.tabs.snapshot('vpn').tabs.every(tab => !tab.certificateException && !tab.certificateWarning));
+              assert.equal(await manager.command(owner, { sessionId, operation: 'reconnect-vpn' }), true);
+              await manager.command(owner, { sessionId, operation: 'navigate', url: tlsAddress });
+              await waitFor(() => state().certificateWarning, 'Reconnect stays strict');
+              const freshWarning = state().certificateWarning;
+              assert.equal(await manager.command(owner, { sessionId, operation: 'certificate-continue', tabId: state().id, warningId: freshWarning.id }), true);
+              await waitFor(() => tlsBrowser.view.webContents.getTitle() === 'HTTPS appliance');
+              const reconnectGuest = tlsBrowser.view.webContents;
+              await manager.setBounds(owner, { sessionId, x: 0, y: 0, width: 900, height: 650, visible: true });
+              await manager.command(owner, { sessionId, operation: 'navigate', url: 'http://gateway.internal:' + targetPort + '/help' });
+              await waitFor(() => tlsBrowser.view.getVisible() && tlsBrowser.view.webContents.getTitle() === 'Help', 'Restored strict guest is visible on the new origin');
+              assert.equal(state().certificateException, undefined);
+              assert.equal(tlsBrowser.view.webContents.session, strict.webContents.session);
+              await waitFor(() => reconnectGuest.isDestroyed());
             } else {
-              await waitFor(() => tlsBrowser.tabs.snapshot('vpn').tabs[0].error, 'Strict TLS rejection');
+              assert.equal(await manager.command(owner, { sessionId, operation: 'certificate-back', tabId, warningId: certificateWarning.id }), true);
+              await waitFor(() => state().url === 'about:blank', 'Cancel returns to blank');
+              assert.equal(state().certificateException, undefined);
             }
-            assert.ok(certificateErrors.has(contents.id), 'The certificate error must reach the native app event');
-            assert.equal(tlsBrowser.vpn.status, 'active');
             manager.close(sessionId);
           }
           assert.ok(proxied.includes('appliance.test'));
@@ -411,7 +479,30 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             await waitFor(() => guest.getTitle() === 'Help');
             assert.equal(unloadPrompts.length, initialPrompts + 3);
             assert.equal(browser.tunnelLeaseId, originalLease);
-            manager.close(sessionId);
+            const temporary = guest.session;
+            // Only loopback HTTP is a secure context for the Cache API. A hidden observer
+            // lets us check its storage after the managed WebContents has been destroyed.
+            let observer;
+            try {
+              if (route === 'direct') {
+                observer = new BrowserWindow({ show: false, webPreferences: { session: temporary } });
+                await observer.loadURL(address + '/help');
+                await guest.executeJavaScript("caches.open('assets').then(cache => cache.add('/cacheable'))");
+                assert.equal(await observer.webContents.executeJavaScript("caches.has('assets')"), true);
+              } else {
+                await guest.executeJavaScript("fetch('/cacheable').then(r => r.arrayBuffer()).then(b => b.byteLength)");
+              }
+              await waitFor(async () => (await temporary.getCacheSize()) >= 64 * 1024, 'Populated HTTP cache');
+              assert.ok((await temporary.cookies.get({ name: 'iconAuth' })).length);
+              manager.close(sessionId);
+              await waitFor(async () => (await temporary.getCacheSize()) === 0 &&
+                !(await temporary.cookies.get({ name: 'iconAuth' })).length, 'Retired browser data');
+              if (observer) {
+                await waitFor(async () => !(await observer.webContents.executeJavaScript("caches.has('assets')")), 'Retired page CacheStorage');
+              }
+            } finally {
+              observer?.destroy();
+            }
           }
           await manager.open(owner, { sessionId: 'multi-icon', attempt: 1, address: 'http://gateway.internal:' + targetPort + '/multi-icon', protocol: 'http', tunnelConfigId: 'vpn-route' });
           const multi = manager.surfaces.get('multi-icon');
@@ -433,6 +524,17 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.equal(failures.length, 1, 'The missing icon produces only one native diagnostic');
           assert.deepEqual(failures[0], { status: 404, method: 'GET', origin: 'http://gateway.internal:' + targetPort, resource: 'favicon' });
           manager.close('multi-icon');
+          for (const [site, path, mime] of [['implicit.internal', '/portal/nested', 'image/x-icon'], ['declared.internal', '/large-icon', 'image/png']]) {
+            await manager.open(owner, { sessionId: 'site-icon', attempt: 1, address: 'http://' + site + ':' + targetPort + path, protocol: 'http', tunnelConfigId: 'vpn-route' });
+            const portal = manager.surfaces.get('site-icon');
+            const currentIcon = () => portal.tabs.snapshot('vpn').tabs[0].favicon;
+            await waitFor(() => currentIcon()?.startsWith('data:' + mime + ';base64,'), site + ' tab favicon via SOCKS');
+            assert.ok(proxied.includes(site));
+            const icon = currentIcon();
+            assert.ok(Buffer.from(icon.split(',')[1], 'base64').length <= 65536);
+            assert.equal(await owner.webContents.executeJavaScript('new Promise(resolve => { const i = new Image(); i.onload = () => resolve(i.naturalWidth); i.onerror = () => resolve(0); i.src = ' + JSON.stringify(icon) + '; })'), 32);
+            manager.close('site-icon');
+          }
           await manager.open(owner, { sessionId: 'routed', attempt: 1, address: 'http://gateway.internal:' + targetPort + '/', protocol: 'http', tunnelConfigId: 'vpn-route' });
           const record = manager.surfaces.get('routed');
           manager.setBounds(owner, { sessionId: 'routed', x: 0, y: 0, width: 900, height: 650, visible: true });
@@ -774,8 +876,24 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               exitForwarder = onExit;
               return { active: true, socksEndpoint: '', configuredTunnelId: tunnelConfigId };
             },
-            bindTunnelForwarder: async () => ({ host: '127.0.0.1', port: replacementForwarder?.address().port ?? targetPort }),
+            bindTunnelForwarder: async (_lease, _host, port) => ({ host: '127.0.0.1', port: port === tlsPort ? tlsPort : replacementForwarder?.address().port ?? targetPort }),
           });
+          const tlsForwardedOrigin = 'https://forwarded.internal:' + tlsPort;
+          await manager.open(owner, { sessionId: 'forwarded-tls', attempt: 1, address: tlsForwardedOrigin, protocol: 'https', tunnelConfigId: 'vpn-route' });
+          const tlsForwarded = manager.surfaces.get('forwarded-tls');
+          const tlsForwardedState = () => tlsForwarded.tabs.snapshot('vpn').tabs[0];
+          await waitFor(() => tlsForwardedState().certificateWarning, 'Forwarded certificate warning');
+          const { id: forwardedTabId, certificateWarning: forwardedWarning } = tlsForwardedState();
+          assert.equal(forwardedWarning.origin, tlsForwardedOrigin);
+          const relayOrigin = new URL(tlsForwarded.navigation.navigateUrl).origin;
+          assert.equal(await manager.command(owner, { sessionId: 'forwarded-tls', operation: 'certificate-continue', tabId: forwardedTabId, warningId: forwardedWarning.id }), true);
+          const approvedForwarder = tlsForwarded.view.webContents;
+          await waitFor(() => approvedForwarder.getTitle() === 'HTTPS appliance', 'Approved forwarder request');
+          assert.equal(await approvedForwarder.session.resolveProxy(relayOrigin), 'DIRECT');
+          assert.equal(await approvedForwarder.session.resolveProxy('https://127.0.0.1:' + tlsPort), 'SOCKS5 127.0.0.1:0');
+          exitForwarder();
+          await waitFor(() => approvedForwarder.isDestroyed(), 'Approved forwarder revocation');
+          manager.close('forwarded-tls');
           await manager.open(owner, { sessionId: 'forwarder', attempt: 1, address: 'http://forwarded.internal:' + targetPort + '/', protocol: 'http', tunnelConfigId: 'vpn-route' });
           const forwarded = manager.surfaces.get('forwarder');
           await waitFor(() => forwarded.view.webContents.getTitle() === 'Gateway');

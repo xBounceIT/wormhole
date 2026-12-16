@@ -9,12 +9,10 @@ package main
 import (
 	"context"
 	"errors"
-
-	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 )
 
-func startOpenVpn(_ context.Context, _ config) (sockstun.Dialer, func(), error) {
-	return nil, nil, errors.New(
+func startOpenVpn(_ context.Context, _ context.CancelFunc, _ config) (vpnDialers, func(), error) {
+	return vpnDialers{}, nil, errors.New(
 		"OpenVPN3 binding not linked in this build of wormhole-ovpnproxy. " +
 			"Build with `go build -tags ovpn3` after populating tools/wormhole-ovpnproxy/ovpn_shim " +
 			"with openvpn3-core + mbedtls submodules and a static libovpn_shim (Fetch-OvpnProxy.ps1 -Force).")

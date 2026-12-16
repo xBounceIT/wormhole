@@ -1,0 +1,10 @@
+{
+  "name": "@wormhole/node-gyp-tar-compat",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "main": "index.cjs",
+  "dependencies": {
+    "tar-upstream": "npm:tar@8.0.5"
+  }
+}

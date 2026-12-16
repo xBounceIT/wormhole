@@ -68,7 +68,9 @@ import {
   ipcMain,
   Menu,
   powerMonitor,
+  nativeImage,
   net as electronNet,
+  Notification,
   screen,
   session as electronSession,
   shell,
@@ -83,6 +85,14 @@ import path from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ElectronChromeExtensions } from 'electron-chrome-extensions';
+import {
+  BrowserBookmarkIcons,
+  bookmarkIconBatchSize,
+  bookmarkIconKey,
+  bookmarkIconPng,
+  bookmarkIconSrc,
+  type BookmarkIconLookup,
+} from './browser-bookmark-icons.js';
 import { AuthSession } from './auth-session.js';
 import { VaultBackendClient, type VaultStopReason } from './vault-client.js';
 import { launchVaultTouchIDBroker } from './vault-touchid-broker.js';
@@ -135,6 +145,7 @@ import { initializeLocalCrashDiagnostics, VaultCrashCapturePolicy } from './cras
 import {
   backendErrorText,
   createRuntimeDiagnostics,
+  startMemoryDiagnostics,
   diagnosticErrorCode,
   expectBackendExit,
   observeBackendProcess,
@@ -203,6 +214,7 @@ import { readBitwardenStartupState } from './bitwarden-startup.js';
 import { readDarwinHardwareModel, shouldDisableHardwareAcceleration } from './gpu-compatibility.js';
 import { KeyedSingleFlight } from './keyed-single-flight.js';
 import {
+  applyWebTunnelProxy,
   blockedWebTunnelProxy,
   parseWebTunnelSocksPort,
   type WebTunnelEndpoint,
@@ -285,14 +297,24 @@ import {
   isAbortedWebNavigation,
   isWebBrowserRouteRequestAllowed,
   fetchWebBrowserFavicon,
+  fetchDocumentFavicon,
   browserHttpFailure,
   browserNetworkFailure,
   webBrowserFaviconUrlLimit,
   resolveWebBrowserAddress,
+  bookmarkableBrowserURL,
+  type BrowserBookmarkDraft,
   webBrowserTabLimit,
   type WebBrowserCommand,
   type WebBrowserState,
 } from './web-browser-tabs.js';
+import {
+  browserCertificateFailure,
+  browserCertificateLeaf,
+  browserCertificateURL,
+  isBrowserCertificateRequest,
+  type BrowserCertificateWarning,
+} from './web-browser-certificate.js';
 import { webTargetURLMatchesEndpoint } from './web-target-validation.js';
 import {
   completeWindowsUpdateHandoff,
@@ -521,6 +543,9 @@ type BackendOperation =
   | 'backup-export'
   | 'backup-import'
   | 'web-target'
+  | 'browser-bookmark-save'
+  | 'browser-bookmark-icons-read'
+  | 'browser-bookmark-icon-save'
   | 'watchguard-import'
   | 'azure-vpn-import'
   | 'rdp-external-client-requirement'
@@ -660,6 +685,7 @@ type NativeBackendCommand = {
   keysym?: number;
   tunnelConfigId?: string;
   dedicated?: boolean;
+  browserRoute?: boolean;
   promptId?: string;
   value?: string;
   cancelled?: boolean;
@@ -812,6 +838,7 @@ function requestRendererCloseConfirmation(
     contents.once('destroyed', rendererGone);
     contents.once('render-process-gone', rendererGone);
     try {
+      contents.send('tree-menu:dismiss');
       contents.send('lifecycle:confirm-close', requestId, {
         activeSessionCount,
         action,
@@ -1013,9 +1040,11 @@ type WebTargetResponse = {
   host: string;
   port: number;
   ignoreCertErrors: boolean;
+  bookmarkOriginChanged?: boolean;
   tunnelConfigId?: string;
   proxyUrl?: string;
   browser?: WebBrowserState;
+  bitwardenVaultAvailable?: boolean;
   bitwarden?: {
     partition: string;
     popupUrl: string;
@@ -1092,6 +1121,7 @@ type BitwardenCliLoginItem = {
 type WebOpenRequest = {
   sessionId: string;
   attempt: number;
+  blank?: true;
   nodeId?: string;
   quickTarget?: VaultQuickTarget;
   address?: string;
@@ -1630,6 +1660,16 @@ function isWebOpenRequest(value: unknown): value is WebOpenRequest {
   }
   const hasNodeId = value.nodeId !== undefined;
   const hasDirectTarget = value.address !== undefined || value.protocol !== undefined;
+  if (value.blank !== undefined) {
+    return (
+      value.blank === true &&
+      !hasNodeId &&
+      !hasDirectTarget &&
+      value.port === undefined &&
+      value.ignoreCertErrors === undefined &&
+      value.tunnelConfigId === undefined
+    );
+  }
   if (hasNodeId === hasDirectTarget) return false;
   if (hasNodeId) {
     return (
@@ -1970,6 +2010,7 @@ function parseWorkspaceNodeWriteRequest(
   const kind = value.kind;
   const protocol = value.protocol;
   const host = typeof value.host === 'string' ? value.host.trim() : '';
+  const maxAddressLength = protocol === 'http' || protocol === 'https' ? 8192 : webMaxAddressLength;
   const port = value.port;
   const username = typeof value.username === 'string' ? value.username.trim() : '';
   const inlinePasswordAction = value.inlinePasswordAction;
@@ -1999,7 +2040,7 @@ function parseWorkspaceNodeWriteRequest(
     !validProtocol ||
     (kind === 'connection' && (protocol === '' || host.length === 0)) ||
     (kind === 'folder' && (protocol !== '' || host !== '')) ||
-    host.length > webMaxAddressLength ||
+    host.length > maxAddressLength ||
     username.length > credentialMaxUsernameLength ||
     typeof port !== 'number' ||
     !Number.isSafeInteger(port) ||
@@ -2440,13 +2481,7 @@ function parseSshTerminalFrame(value: unknown): SshTerminalFrame | undefined {
   };
 }
 
-function parseSshBackendEvent(line: string): SshBackendEvent | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
+function parseSshBackendEvent(value: unknown): SshBackendEvent | undefined {
   if (!isRecord(value) || typeof value.type !== 'string' || !isSshSessionId(value.session_id)) {
     return undefined;
   }
@@ -2784,14 +2819,8 @@ function isMcpApprovalMode(value: unknown): value is McpApprovalMode {
 }
 
 function parseMcpBackendMessage(
-  line: string,
+  value: unknown,
 ): McpControlResponse | McpApprovalEvent | McpApprovalCancelledEvent | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
   if (!isRecord(value) || typeof value.type !== 'string') return undefined;
 
   if (value.type === 'mcp.response' && isMcpRequestId(value.request_id)) {
@@ -3651,6 +3680,7 @@ class NativeBackendProcess {
     tunnelConfigId?: string;
     progressSessionId?: string;
     dedicated?: boolean;
+    browserRoute?: boolean;
   }): Promise<{
     active: boolean;
     socksEndpoint: string;
@@ -3666,6 +3696,7 @@ class NativeBackendProcess {
         tunnelConfigId: request.tunnelConfigId,
         progressSessionId: request.progressSessionId,
         dedicated: request.dedicated,
+        browserRoute: request.browserRoute,
       },
       tunnelTestTimeoutMs,
     );
@@ -5744,14 +5775,31 @@ type WebBrowserWindowOptions = Electron.BrowserWindowConstructorOptions & {
   webContents?: Electron.WebContents;
 };
 
+type BrowserCertificateTab = {
+  request?: { url: string; method: string };
+  observed?: NonNullable<ReturnType<typeof browserCertificateFailure>>;
+  failed?: { url: string; code: string };
+  pending?: BrowserCertificateWarning & { url: string; leaf: string; epoch: number };
+  lastPage?: string;
+  restoreBoundsOnCommit?: boolean;
+  isolated?: {
+    strictView: WebContentsView;
+    origin: string;
+    enabled: boolean;
+    retire: () => void;
+  };
+};
+
 type WebSurfaceRecord = {
   sessionId: string;
+  nodeId?: string;
   owner: BrowserWindow;
   readonly view: WebContentsView;
   tabs: WebBrowserTabs<WebContentsView>;
   displayedTabId: string;
   target: WebTargetResponse;
   partition: string;
+  temporarySession?: Electron.Session;
   bounds?: WebBoundsRequest;
   preview?: {
     id: string;
@@ -5776,11 +5824,15 @@ type WebSurfaceRecord = {
   tunnelLeaseId?: string;
   bitwardenUseRelease?: () => void;
   bitwardenTabRegistered?: boolean;
-  bitwarden?: {
+  bitwarden?: BitwardenPopupProfile;
+  bitwardenVault?: {
     partition: string;
-    popupUrl: string;
+    profile?: BitwardenPopupProfile;
+    release?: () => void;
   };
 };
+
+type BitwardenPopupProfile = { partition: string; popupUrl: string };
 
 type LoadedBitwardenExtension = {
   id: string;
@@ -5886,6 +5938,7 @@ function withBitwardenBrowserTimeout<T>(
 async function loadBitwardenExtensionWhenReady(
   browserSession: Electron.Session,
   extensionPath: string,
+  vaultOnly = false,
 ): Promise<Electron.Extension> {
   const readyIds = new Set<string>();
   let loadedId = '';
@@ -5902,6 +5955,7 @@ async function loadBitwardenExtensionWhenReady(
       // electron-chrome-extensions installs one cleanup listener per chrome.* event subscribed by
       // Bitwarden. They all belong to this host and are removed when it is destroyed.
       contents.setMaxListeners(bitwardenExtensionHostMaxListeners);
+      if (vaultOnly) contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     }
   };
   const onWebContentsCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
@@ -5954,6 +6008,15 @@ class WebSurfaceManager {
   };
   private readonly vaultSessionOwners = new Map<string, VaultWebSurfaceOwner>();
   private readonly vaultOwnerHooks = new Map<BrowserWindow, () => void>();
+  private readonly bookmarkIcons = new BrowserBookmarkIcons(
+    () => runBackend('browser-bookmark-icons-read'),
+    (entry) => runBackend('browser-bookmark-icon-save', entry),
+  );
+  private readonly bookmarkNavigation = new WeakMap<
+    Electron.WebContents,
+    { requested?: boolean; activated?: boolean; fromGuest?: boolean }
+  >();
+  private readonly certificateTabs = new WeakMap<WebContentsView, BrowserCertificateTab>();
 
   constructor(vault?: WebSurfaceManager['vault']) {
     this.vault = vault;
@@ -5996,12 +6059,17 @@ class WebSurfaceManager {
       throw Error('Web shutdown could not be confirmed.');
     await this.vault?.connections.closeAll();
   }
-
   private readonly surfaces = new Map<string, WebSurfaceRecord>();
   private readonly diagnosticSessions = new WeakSet<Electron.Session>();
-  private readonly diagnosticGuests = new Map<number, WebSurfaceRecord>();
+  private readonly diagnosticGuests = new Map<
+    number,
+    { record: WebSurfaceRecord; tabId: string; view: WebContentsView }
+  >();
   private readonly tunnelProxy = new WebTunnelProxy();
-  private readonly pendingOpenOwners = new Map<string, BrowserWindow>();
+  private readonly pendingOpens = new Map<
+    string,
+    { owner: BrowserWindow; nodeId?: string; certificateRevoked?: boolean }
+  >();
   private readonly tunnelLeases = new TunnelLeaseRegistry();
   private readonly tunnelEndpoints = new Map<string, WebTunnelEndpoint>();
   private readonly tunnelLeaseOwners = new Map<string, BrowserWindow>();
@@ -6019,6 +6087,7 @@ class WebSurfaceManager {
     string,
     {
       owner: BrowserWindow;
+      profile: BitwardenPopupProfile;
       pageContents: Electron.WebContents;
       ownerBlur: () => void;
       ownerMouse: (event: Electron.Event, mouse: Electron.MouseInputEvent) => void;
@@ -6039,6 +6108,14 @@ class WebSurfaceManager {
   private bitwardenCheckpointTimer: NodeJS.Timeout | undefined;
   private isolatedPartitionSequence = 0;
 
+  memoryCounters() {
+    return {
+      browserSessions: this.surfaces.size,
+      browserGuests: this.diagnosticGuests.size,
+      tunnelEndpoints: this.tunnelEndpoints.size,
+    };
+  }
+
   async open(
     owner: BrowserWindow,
     request: WebOpenRequest,
@@ -6048,24 +6125,26 @@ class WebSurfaceManager {
     if (vaultOpen) {
       const reserved = new Set([
         ...this.vaultSessionOwners.keys(),
-        ...this.pendingOpenOwners.keys(),
+        ...this.pendingOpens.keys(),
       ]);
       if (!reserved.has(request.sessionId) && reserved.size >= 32)
         throw Error('Vault web connection is unavailable.');
       const previous =
         this.vaultSessionOwners.get(request.sessionId)?.owner ??
-        this.pendingOpenOwners.get(request.sessionId) ??
+        this.pendingOpens.get(request.sessionId)?.owner ??
         this.surfaces.get(request.sessionId)?.owner;
       if (!trusted() || !parseVaultWebRequest(request) || (previous && previous !== owner))
         throw Error('Vault web connection is unavailable.');
     }
     const authorizationEpoch = authSession.authorizationEpoch;
     const generation = this.attempts.begin(request.sessionId);
-    this.pendingOpenOwners.set(request.sessionId, owner);
+    const pending = { owner, nodeId: request.nodeId, certificateRevoked: false };
+    this.pendingOpens.set(request.sessionId, pending);
     this.dispose(request.sessionId);
     let openingLeaseId: string | undefined;
     let openingEndpoint: WebTunnelEndpoint | undefined;
     let openingProxySession: Electron.Session | undefined;
+    let temporarySession: Electron.Session | undefined;
     let openingTunnelBackend: NativeBackendProcess | undefined;
     let bitwardenUseRelease: (() => void) | undefined;
     let openingRecord: WebSurfaceRecord | undefined;
@@ -6108,7 +6187,7 @@ class WebSurfaceManager {
             !owner.isDestroyed() &&
             !owner.webContents.isDestroyed() &&
             this.attempts.isCurrent(request.sessionId, generation) &&
-            (this.pendingOpenOwners.get(request.sessionId) === owner ||
+            (this.pendingOpens.get(request.sessionId)?.owner === owner ||
               this.surfaces.get(request.sessionId)?.owner === owner),
           (reason) => {
             if (this.vaultSessionOwners.get(request.sessionId) !== token) return;
@@ -6127,7 +6206,10 @@ class WebSurfaceManager {
         );
         const { proxyUrl, ...publicTarget } = prepared.target;
         target = { ...validateWebTarget(publicTarget), ...(proxyUrl ? { proxyUrl } : {}) };
+      } else if (request.blank) {
+        target = { url: 'about:blank', protocol: 'https', host: '', port: 443, ignoreCertErrors: false };
       } else if (!request.nodeId) {
+        // Quick Connect has no route-choice prompt; reject invalid destinations before VPN auth.
         target = await resolveTarget();
       }
       this.assertOpenCurrent(
@@ -6150,6 +6232,7 @@ class WebSurfaceManager {
         this.tunnelLeaseOwners.set(request.sessionId, owner);
         openingTunnelBackend = getNativeBackend();
         tunnelRoute = await openingTunnelBackend.acquireTunnelRoute({
+          browserRoute: true,
           onExit: () => this.webTunnelExited(request.sessionId, leaseId),
           leaseId,
           nodeId: request.nodeId,
@@ -6232,60 +6315,50 @@ class WebSurfaceManager {
         'Web session was superseded before its browser could open.',
       );
 
-      let extensionPath: string | undefined;
-      let bitwardenPartition: string | undefined;
-      let bitwardenDefaultPopup: string | undefined;
-      let bitwardenInstallKey: string | undefined;
-      let bitwardenCookieSeed: BitwardenCookieSeed | undefined;
-      if (!vaultOpen && target.url.startsWith('https://')) {
-        let freshState: BitwardenExtensionState | undefined;
-        let reservedUseRelease: (() => void) | undefined;
+      let extensionState: BitwardenExtensionState | undefined;
+      if (!vaultOpen) {
         try {
-          const extensionState = await runBackend<BitwardenExtensionState>('extension-read');
-          if (extensionState.enabled && extensionState.installed) {
-            // Updating the extension is background maintenance. Opening an HTTPS tab must never
-            // wait for a GitHub request or a storage flush before its browser surface is created.
-            reservedUseRelease = this.bitwardenExtensionMutation.reserveUse();
-            if (!isAuthorizationEpochCurrent(authorizationEpoch)) {
-              throw new Error('Web session was cancelled while Wormhole locked.');
-            }
-            freshState = extensionState;
-            bitwardenUseRelease = reservedUseRelease;
-            reservedUseRelease = undefined;
-          }
+          extensionState = await runBackend<BitwardenExtensionState>('extension-read');
         } catch (error) {
-          reservedUseRelease?.();
-          // An optional extension failure must not prevent the appliance session itself from
-          // opening. The plain HTTPS tab remains available and Settings exposes the install error.
-          reportWarning('Bitwarden browser extension setup failed for this HTTPS tab.', error);
+          // An optional extension must never prevent a Browser from opening.
+          reportWarning('Could not read the Bitwarden browser extension setup.', error);
         }
-        const freshInstall = freshState?.installed;
-        if (freshState?.enabled && freshInstall) {
-          // Each dedicated browser has its own profile. SOCKS endpoints can change on reconnect;
-          // the stable browser/route identity preserves only that browser's appliance cookies.
-          let routeKey = '';
-          if (target.tunnelConfigId && resolvedTunnelRoute !== 'direct') {
-            routeKey = buildBitwardenPersistentRouteKey(
-              target.tunnelConfigId,
-              resolvedTunnelRoute,
-              logicalTargetUrl,
-              request.sessionId,
-            );
-          }
-          const browserContext = `${buildBitwardenBrowserContext(target.proxyUrl, routeKey)}\0browser=${request.sessionId}`;
-          bitwardenPartition = getBitwardenBrowserPartition(
-            browserContext,
+      }
+      const install = !vaultOpen && extensionState?.enabled ? extensionState.installed : undefined;
+      let bitwardenPartition: string | undefined;
+      let bitwardenCookieSeed: BitwardenCookieSeed | undefined;
+      let vaultPartition: string | undefined;
+      if (install) {
+        const routeKey =
+          target.tunnelConfigId && resolvedTunnelRoute !== 'direct'
+            ? buildBitwardenPersistentRouteKey(
+                target.tunnelConfigId,
+                resolvedTunnelRoute,
+                logicalTargetUrl,
+                request.sessionId,
+              )
+            : '';
+        const bookmarkOrigin = target.bookmarkOriginChanged
+          ? `\0origin=${new URL(logicalTargetUrl).origin}`
+          : '';
+        const browserContext = `${buildBitwardenBrowserContext(target.proxyUrl, routeKey)}\0browser=${request.sessionId}${bookmarkOrigin}`;
+        // The popup partition never hosts a Browser tab, including those using strict TLS.
+        if (install.defaultPopup)
+          vaultPartition = getBitwardenBrowserPartition(
+            `${browserContext}\0vault`,
             target.ignoreCertErrors,
           );
-          if (routeKey) {
-            bitwardenCookieSeed = {
-              routeKey,
-              targetUrl: logicalTargetUrl,
-            };
+        if (target.url.startsWith('https://')) {
+          try {
+            bitwardenUseRelease = this.bitwardenExtensionMutation.reserveUse();
+            bitwardenPartition = getBitwardenBrowserPartition(
+              browserContext,
+              target.ignoreCertErrors,
+            );
+            if (routeKey) bitwardenCookieSeed = { routeKey, targetUrl: logicalTargetUrl };
+          } catch (error) {
+            reportWarning('Bitwarden browser extension setup failed for this HTTPS tab.', error);
           }
-          extensionPath = freshInstall.path;
-          bitwardenDefaultPopup = freshInstall.defaultPopup;
-          bitwardenInstallKey = `${freshInstall.path}\0${freshState.sha256 ?? freshInstall.version}`;
         }
       }
       if (!isAuthorizationEpochCurrent(authorizationEpoch)) {
@@ -6304,6 +6377,11 @@ class WebSurfaceManager {
         cache: true,
       });
       if (openingVaultOwner) openingVaultOwner.partition = partition;
+      // A persistent partition stays persistent even if extension setup subsequently fails.
+      if (!browserSession.isPersistent()) temporarySession = browserSession;
+      const vaultSession = vaultPartition
+        ? electronSession.fromPartition(vaultPartition)
+        : undefined;
       const routedOrigin =
         resolvedTunnelRoute === 'forwarder' ? new URL(target.url).origin : undefined;
       if (openingEndpoint) {
@@ -6315,8 +6393,18 @@ class WebSurfaceManager {
           target.proxyUrl = `socks5://127.0.0.1:${openingEndpoint.port}`;
           proxyConfig.proxyRules = target.proxyUrl;
         }
-        openingProxySession = browserSession;
-        await this.tunnelProxy.attach(browserSession, openingEndpoint, proxyConfig);
+        // Reused partitions must queue their proxy changes against the same Electron session.
+        const routedVaultSession = !routedOrigin ? vaultSession : undefined;
+        openingProxySession = routedVaultSession ?? browserSession;
+        await this.tunnelProxy.attach(
+          openingProxySession,
+          openingEndpoint,
+          proxyConfig,
+          routedVaultSession ? [browserSession] : [],
+        );
+        // An origin-specific forwarder cannot carry vault traffic without widening the route.
+        if (routedOrigin && vaultSession)
+          await applyWebTunnelProxy(vaultSession, blockedWebTunnelProxy);
       } else if (vaultOpen) {
         await browserSession.setProxy(
           target.proxyUrl
@@ -6328,36 +6416,15 @@ class WebSurfaceManager {
             : { mode: 'direct' },
         );
       }
-      if (routedOrigin) {
-        const routedUrl = target.url;
-        browserSession.webRequest.onBeforeRequest((details, callback) => {
-          const navigationUrl =
-            details.resourceType === 'mainFrame'
-              ? getInSessionNavigationUrl(details.url, routedUrl, logicalTargetUrl)
-              : undefined;
-          if (
-            navigationUrl &&
-            navigationUrl !== details.url &&
-            isAllowedWebNavigation(navigationUrl)
-          ) {
-            // Redirect the native request so a popup keeps its guest, opener and POST body.
-            callback({ redirectURL: navigationUrl });
-            return;
-          }
-          callback({
-            cancel: !isWebBrowserRouteRequestAllowed(details.url, routedOrigin),
-          });
-        });
-      }
-      if (extensionPath && bitwardenPartition) {
+      if (install && bitwardenPartition) {
         // Chromium derives the unpacked extension id from its folder path; the popup URL can only
         // be built after Electron reports the id back. A failed load degrades to a plain HTTPS tab
         // (matching WinUI 3, where the toolbar button hides but the session still opens).
         const loadedExtension = await this.loadBitwardenExtension(
           bitwardenPartition,
-          extensionPath,
-          bitwardenInstallKey ?? extensionPath,
-          bitwardenDefaultPopup,
+          install.path,
+          `${install.path}\0${extensionState?.sha256 ?? install.version}`,
+          install.defaultPopup,
           bitwardenCookieSeed,
         );
         if (loadedExtension?.defaultPopup) {
@@ -6411,6 +6478,9 @@ class WebSurfaceManager {
       }
 
       if (prepared && !prepared.active()) throw Error('Vault web connection is unavailable.');
+      if (pending.certificateRevoked) {
+        throw new Error('The saved browser certificate settings changed. Reconnect to continue.');
+      }
       const view = new WebContentsView({
         webPreferences: {
           partition,
@@ -6428,8 +6498,10 @@ class WebSurfaceManager {
       const tabs = new WebBrowserTabs<WebContentsView>();
       const initialTabId = randomUUID();
       tabs.add(initialTabId, view, logicalTargetUrl);
+      target.bitwardenVaultAvailable = !!vaultPartition;
       const record: WebSurfaceRecord = {
         sessionId: request.sessionId,
+        nodeId: request.nodeId,
         owner,
         get view() {
           return tabs.get()!;
@@ -6438,13 +6510,14 @@ class WebSurfaceManager {
         displayedTabId: initialTabId,
         target,
         partition,
+        temporarySession,
         route: resolvedTunnelRoute === 'direct' ? 'direct' : 'vpn',
         tunnel,
         vpn: openingEndpoint
           ? {
               configId: target.tunnelConfigId!,
               endpoint: openingEndpoint,
-              session: browserSession,
+              session: openingProxySession!,
               status: 'active',
             }
           : undefined,
@@ -6457,12 +6530,14 @@ class WebSurfaceManager {
         tunnelLeaseId: openingLeaseId,
         bitwardenUseRelease,
         bitwarden: target.bitwarden,
+        bitwardenVault: vaultPartition ? { partition: vaultPartition } : undefined,
       };
       this.surfaces.set(request.sessionId, record);
       openingRecord = record;
+      temporarySession = undefined;
       openingEndpoint = undefined;
       bitwardenUseRelease = undefined;
-      this.pendingOpenOwners.delete(request.sessionId);
+      this.pendingOpens.delete(request.sessionId);
       owner.contentView.addChildView(view);
       view.setVisible(false);
       if (prepared?.archive && openingVaultOwner) {
@@ -6493,15 +6568,18 @@ class WebSurfaceManager {
           record.bitwardenTabRegistered = true;
         }
       }
-      void view.webContents.loadURL(target.url).catch((error: unknown) => {
-        if (isAbortedWebNavigation(error)) return;
-        this.failBrowserTab(
-          request.sessionId,
-          record,
-          initialTabId,
-          describeWebNavigationError(error),
-        );
-      });
+      if (!request.blank) {
+        this.requestBookmarkNavigation(view.webContents);
+        void view.webContents.loadURL(target.url).catch((error: unknown) => {
+          if (isAbortedWebNavigation(error)) return;
+          this.failBrowserTab(
+            request.sessionId,
+            record,
+            initialTabId,
+            describeWebNavigationError(error),
+          );
+        });
+      }
       target.browser = this.browserState(record);
       this.sendEvent(request.sessionId, record, 'connected');
       openingLeaseId = undefined;
@@ -6515,6 +6593,7 @@ class WebSurfaceManager {
         if (openingProxySession) this.detachTunnelProxy(openingProxySession, openingEndpoint);
         else await openingEndpoint.close();
       }
+      if (temporarySession) void this.retireTemporarySession(temporarySession);
       bitwardenUseRelease?.();
       if (openingRecord && this.surfaces.get(request.sessionId) === openingRecord) {
         this.dispose(request.sessionId);
@@ -6530,9 +6609,9 @@ class WebSurfaceManager {
       }
       if (
         this.attempts.isCurrent(request.sessionId, generation) &&
-        this.pendingOpenOwners.get(request.sessionId) === owner
+        this.pendingOpens.get(request.sessionId) === pending
       ) {
-        this.pendingOpenOwners.delete(request.sessionId);
+        this.pendingOpens.delete(request.sessionId);
       }
       throw vaultOpen ? Error('Vault web connection could not be opened.') : error;
     }
@@ -6541,6 +6620,12 @@ class WebSurfaceManager {
   async setBounds(owner: BrowserWindow, request: WebBoundsRequest): Promise<string | undefined> {
     const record = this.surfaces.get(request.sessionId);
     if (!record || record.owner !== owner || record.disposed) return;
+    if (this.certificateTabs.get(record.view)?.pending) {
+      record.preview = undefined;
+      record.bounds = { ...request, visible: false, capturePreview: false, previewId: undefined };
+      for (const view of record.tabs.all()) view.setVisible(false);
+      return;
+    }
     if (request.previewId && !request.capturePreview) {
       const preview = record.preview;
       if (
@@ -6614,7 +6699,12 @@ class WebSurfaceManager {
       const visible = view === record.view && request.visible;
       if (view.getVisible() !== visible) view.setVisible(visible);
     }
-    if (request.visible && record.bitwardenTabRegistered && record.bitwarden) {
+    if (
+      request.visible &&
+      record.bitwardenTabRegistered &&
+      record.bitwarden &&
+      !this.certificateTabs.get(record.view)?.isolated
+    ) {
       this.activeBitwardenSessions.set(record.bitwarden.partition, request.sessionId);
       this.chromeExtensionApis.get(record.bitwarden.partition)?.selectTab(record.view.webContents);
     }
@@ -6680,7 +6770,44 @@ class WebSurfaceManager {
     ) {
       throw new Error('Reconnect the VPN to navigate.');
     }
-    const contents = record.view.webContents;
+    const view = record.view;
+    const contents = view.webContents;
+    const certificate = this.certificateTabs.get(view);
+    const warning = certificate?.pending;
+    if (request.operation === 'certificate-back' || request.operation === 'certificate-continue') {
+      if (
+        !warning ||
+        warning.id !== request.warningId ||
+        request.tabId !== sourceTabId ||
+        record.tabs.activeId !== sourceTabId ||
+        !isAuthorizationEpochCurrent(warning.epoch)
+      )
+        return false;
+      if (request.operation === 'certificate-continue') {
+        return this.continueBrowserCertificate(record, sourceTabId, view, warning);
+      }
+      this.resumeBrowserNavigation(
+        record,
+        sourceTabId,
+        view,
+        certificate?.lastPage ?? 'about:blank',
+      );
+      return true;
+    }
+    if (
+      warning &&
+      ['back', 'forward', 'reload', 'stop', 'zoom-in', 'zoom-out'].includes(request.operation)
+    ) {
+      if (request.operation === 'back' || request.operation === 'reload') {
+        this.resumeBrowserNavigation(
+          record,
+          sourceTabId,
+          view,
+          request.operation === 'back' ? (certificate?.lastPage ?? 'about:blank') : warning.url,
+        );
+      }
+      return true;
+    }
     if (request.operation === 'new-tab') {
       this.addBrowserTab(request.sessionId, record, 'about:blank');
     } else if (request.operation === 'select-tab') {
@@ -6697,25 +6824,101 @@ class WebSurfaceManager {
       if (!navigationUrl)
         throw new Error('Enter an HTTP or HTTPS address allowed by this browser’s VPN route.');
       const tabId = record.tabs.activeId;
+      if (warning) this.clearBrowserCertificateWarning(record, tabId, view);
       record.tabs.update(tabId, { error: undefined, url: url!, isLoading: true });
+      this.requestBookmarkNavigation(contents);
       void contents.loadURL(navigationUrl).catch((error: unknown) => {
-        if (isAbortedWebNavigation(error)) return;
+        // Leaving a certificate exception can replace the guest while loadURL is pending.
+        if (record.tabs.get(tabId) !== view || isAbortedWebNavigation(error)) return;
         this.failBrowserTab(request.sessionId, record, tabId, describeWebNavigationError(error));
       });
     } else if (request.operation === 'back') {
-      if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+      if (contents.navigationHistory.canGoBack()) {
+        this.requestBookmarkNavigation(contents);
+        contents.navigationHistory.goBack();
+      } else if (certificate?.isolated) {
+        const previous = this.certificateTabs.get(certificate.isolated.strictView)?.lastPage;
+        this.restoreStrictBrowserTab(record, sourceTabId, view, previous ?? 'about:blank');
+      }
     } else if (request.operation === 'forward') {
-      if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+      if (contents.navigationHistory.canGoForward()) {
+        this.requestBookmarkNavigation(contents);
+        contents.navigationHistory.goForward();
+      }
     } else if (request.operation === 'stop') {
       contents.stop();
     } else if (request.operation === 'zoom-in' || request.operation === 'zoom-out') {
       adjustWebZoom(contents, request.operation);
     } else {
       record.tabs.update(record.tabs.activeId, { error: undefined });
+      this.requestBookmarkNavigation(contents);
       contents.reload();
     }
     this.sendEvent(request.sessionId, record, 'navigation');
     return true;
+  }
+
+  bookmarkDraft(owner: BrowserWindow, sessionId: string, tabId: string): BrowserBookmarkDraft {
+    const record = this.surfaces.get(sessionId);
+    if (!record || record.owner !== owner || record.disposed || record.tabs.activeId !== tabId) {
+      throw new Error('The active browser tab changed.');
+    }
+    const tab = this.browserState(record).tabs.find((item) => item.id === tabId);
+    if (
+      !tab ||
+      tab.error ||
+      tab.certificateWarning ||
+      tab.isLoading ||
+      (record.vpn && record.vpn.status !== 'active')
+    ) {
+      throw new Error('Open a website before bookmarking it.');
+    }
+    const currentURL = record.view.webContents.getURL();
+    if (!isAllowedWebNavigation(currentURL)) {
+      throw new Error('Open an HTTP or HTTPS website before bookmarking it.');
+    }
+    const context = createBitwardenActiveTabContext(
+      record.navigation.navigateUrl,
+      record.navigation.originalUrl,
+      currentURL,
+    );
+    const url = bookmarkableBrowserURL(context?.logicalUrl ?? currentURL);
+    if (!url) throw new Error('Open an HTTP or HTTPS website before bookmarking it.');
+    return { url: url.href, name: url.hostname, tunnelConfigId: record.vpn?.configId };
+  }
+
+  async readBookmarkIcons(owner: BrowserWindow, lookups: BookmarkIconLookup[]) {
+    await this.bookmarkIcons.load();
+    const routes = new Map(
+      [...this.surfaces.values()]
+        .filter(
+          (record) => record.owner === owner && record.nodeId && record.vpn?.status === 'active',
+        )
+        .map((record) => [record.nodeId, record]),
+    );
+    return lookups.map(({ id, url, tunnelConfigId, connectionId }) => {
+      const key = bookmarkIconKey(url);
+      if (!key) return null;
+      const record = routes.get(connectionId ?? id);
+      const lease = record?.tunnelLeaseId;
+      if (
+        tunnelConfigId &&
+        (!lease || record?.vpn?.configId.toLowerCase() !== tunnelConfigId.toLowerCase())
+      )
+        return null;
+      const png = this.bookmarkIcons.get(key, tunnelConfigId ? lease : undefined);
+      return png ? bookmarkIconSrc(png) : null;
+    });
+  }
+
+  private notifyBookmarkIcons(owner: BrowserWindow): void {
+    if (!owner.isDestroyed() && authSession.isAccessAllowed)
+      owner.webContents.send('web:bookmark-icons-changed');
+  }
+
+  private requestBookmarkNavigation(contents: Electron.WebContents): void {
+    const navigation = this.bookmarkNavigation.get(contents);
+    if (navigation) navigation.requested = true;
   }
 
   private browserNavigationUrl(record: WebSurfaceRecord, url: string): string | undefined {
@@ -6733,8 +6936,15 @@ class WebSurfaceManager {
     sessionId: string,
     record: WebSurfaceRecord,
     url: string,
-    windowOptions?: WebBrowserWindowOptions,
-    loadOptions?: Electron.LoadURLOptions,
+    {
+      windowOptions,
+      loadOptions,
+      userVisit = false,
+    }: {
+      windowOptions?: WebBrowserWindowOptions;
+      loadOptions?: Electron.LoadURLOptions;
+      userVisit?: boolean;
+    } = {},
   ): WebContentsView {
     if (record.disposed || !authSession.isAccessAllowed || record.tabs.size >= webBrowserTabLimit) {
       throw new Error('This browser cannot open another tab.');
@@ -6781,6 +6991,7 @@ class WebSurfaceManager {
     }
     this.sendEvent(sessionId, record, 'navigation');
     if (!windowOptions?.webContents) {
+      if (userVisit) this.requestBookmarkNavigation(view.webContents);
       void view.webContents.loadURL(navigationUrl, loadOptions).catch((error: unknown) => {
         if (isAbortedWebNavigation(error)) return;
         this.failBrowserTab(sessionId, record, tabId, describeWebNavigationError(error));
@@ -6792,24 +7003,7 @@ class WebSurfaceManager {
   private showBrowserTab(record: WebSurfaceRecord): void {
     if (record.displayedTabId !== record.tabs.activeId) {
       record.displayedTabId = record.tabs.activeId;
-      if (this.bitwardenPopupRequest?.sessionId === record.sessionId) {
-        this.bitwardenPopupRequest = undefined;
-      }
-      const popup = this.bitwardenPopups.get(record.sessionId);
-      if (popup) {
-        try {
-          popup.setVisible(false);
-        } catch {
-          /* The extension already closed it. */
-        }
-        void afterBitwardenPopupInputEvent(async () => {
-          if (this.bitwardenPopups.get(record.sessionId) === popup) {
-            await this.closeBitwardenPopup(record.sessionId);
-          }
-        }).catch(() => {
-          reportWarning('Could not dismiss the previous browser tab’s Bitwarden popup.');
-        });
-      }
+      this.dismissBrowserBitwardenPopup(record.sessionId);
     }
     if (record.bounds) this.setBounds(record.owner, record.bounds);
     else for (const view of record.tabs.all()) view.setVisible(false);
@@ -6836,7 +7030,27 @@ class WebSurfaceManager {
     });
   }
 
+  private dismissBrowserBitwardenPopup(sessionId: string): void {
+    if (this.bitwardenPopupRequest?.sessionId === sessionId) this.bitwardenPopupRequest = undefined;
+    const popup = this.bitwardenPopups.get(sessionId);
+    if (!popup) return;
+    try {
+      popup.setVisible(false);
+    } catch {
+      /* The extension already closed it. */
+    }
+    void afterBitwardenPopupInputEvent(async () => {
+      if (this.bitwardenPopups.get(sessionId) === popup) await this.closeBitwardenPopup(sessionId);
+    }).catch(() => reportWarning('Could not dismiss the previous browser tab’s Bitwarden popup.'));
+  }
+
   private destroyBrowserTab(record: WebSurfaceRecord, view: WebContentsView): void {
+    const certificate = this.certificateTabs.get(view);
+    this.certificateTabs.delete(view);
+    if (certificate?.isolated) {
+      certificate.isolated.retire();
+      this.destroyBrowserTab(record, certificate.isolated.strictView);
+    }
     const contents = view.webContents;
     if (record.bitwarden && contents) {
       try {
@@ -6878,47 +7092,159 @@ class WebSurfaceManager {
     return closed;
   }
 
-  async openBitwardenPopup(request: BitwardenPopupOpenRequest): Promise<{ open: boolean }> {
-    return this.bitwardenPopupOpens.run(request.sessionId, () =>
-      this.openBitwardenPopupCore(request),
+  async openBitwardenPopup(
+    owner: BrowserWindow,
+    request: BitwardenPopupOpenRequest,
+    isShellCurrent: () => boolean,
+  ): Promise<{ open: boolean }> {
+    const record = this.surfaces.get(request.sessionId);
+    if (!record || record.owner !== owner || !isShellCurrent()) return { open: false };
+    // A new selection must not join an older popup request waiting on extension startup.
+    const key = `${request.sessionId}\0${record.view.webContents.id}`;
+    return this.bitwardenPopupOpens.run(key, () =>
+      this.openBitwardenPopupCore(owner, request, isShellCurrent),
     );
   }
 
+  private async prepareBitwardenVault(
+    record: WebSurfaceRecord,
+    isCurrent: () => boolean,
+  ): Promise<BitwardenPopupProfile | undefined> {
+    const vault = record.bitwardenVault;
+    if (!vault || !isCurrent()) return;
+    if (vault.profile) return vault.profile;
+    const release = this.bitwardenExtensionMutation.reserveUse();
+    let keepReservation = false;
+    try {
+      const state = await runBackend<BitwardenExtensionState>('extension-read');
+      const install = state.enabled ? state.installed : undefined;
+      if (!install?.defaultPopup || !isCurrent()) return;
+      const session = electronSession.fromPartition(vault.partition);
+      session.webRequest.onBeforeRequest((details, callback) => {
+        const protocol = URL.parse(details.url)?.protocol;
+        // The background document starts during loadExtension, before its ID is returned.
+        // Chromium serves only extensions installed in this session.
+        callback({
+          cancel:
+            details.resourceType === 'mainFrame' &&
+            protocol !== 'about:' &&
+            protocol !== 'chrome-extension:',
+        });
+      });
+      const canWriteClipboard = (url: string, permission: string) => {
+        const extensionId = this.extensionIds.get(vault.partition);
+        const origin = URL.parse(url);
+        return (
+          !!extensionId &&
+          origin?.protocol === 'chrome-extension:' &&
+          origin.hostname === extensionId &&
+          permission === 'clipboard-sanitized-write'
+        );
+      };
+      session.setPermissionRequestHandler((contents, permission, callback) => {
+        callback(canWriteClipboard(contents.getURL(), permission));
+      });
+      session.setPermissionCheckHandler((_contents, permission, origin) =>
+        canWriteClipboard(origin, permission),
+      );
+      const extension = await this.loadBitwardenExtension(
+        vault.partition,
+        install.path,
+        `${install.path}\0${state.sha256 ?? install.version}`,
+        install.defaultPopup,
+        undefined,
+        true,
+      );
+      if (!extension?.defaultPopup) return;
+      if (record.disposed || this.surfaces.get(record.sessionId) !== record) {
+        void this.retireBitwardenProfile(vault.partition).catch(() => {
+          reportWarning('Bitwarden vault profile remains loaded until its storage can be saved.');
+        });
+        return;
+      }
+      // A tab switch can cancel the popup while the Browser still owns the initialized vault.
+      if (!vault.profile) {
+        vault.profile = {
+          partition: vault.partition,
+          popupUrl: `chrome-extension://${extension.id}/${extension.defaultPopup}`,
+        };
+        vault.release = release;
+        keepReservation = true;
+      }
+      return isCurrent() ? vault.profile : undefined;
+    } finally {
+      if (!keepReservation) release();
+    }
+  }
+
   private async openBitwardenPopupCore(
+    owner: BrowserWindow,
     request: BitwardenPopupOpenRequest,
+    isShellCurrent: () => boolean,
   ): Promise<{ open: boolean }> {
     const { sessionId } = request;
     const authorizationEpoch = authSession.authorizationEpoch;
     const record = this.surfaces.get(sessionId);
-    if (!record || record.disposed || !record.bitwarden?.popupUrl) {
+    if (
+      !record ||
+      record.owner !== owner ||
+      record.disposed ||
+      !isShellCurrent() ||
+      (!record.bitwarden && !record.bitwardenVault)
+    )
       return { open: false };
-    }
-    const pageContents = record.view.webContents;
-    if (this.bitwardenPopups.has(sessionId)) {
-      return { open: true };
-    }
+    const page = record.view;
+    const pageContents = page.webContents;
+    if (this.bitwardenPopups.has(sessionId)) return { open: true };
     const openRequest = { sessionId };
     this.bitwardenPopupRequest = openRequest;
-    // Only one Bitwarden popup at a time: a popup on another tab would otherwise float over the
-    // window independently of the tab that owns it.
+    const isCurrent = () =>
+      this.bitwardenPopupRequest === openRequest &&
+      this.surfaces.get(sessionId) === record &&
+      !record.disposed &&
+      record.view === page &&
+      !pageContents.isDestroyed() &&
+      !owner.isDestroyed() &&
+      isShellCurrent() &&
+      isAuthorizationEpochCurrent(authorizationEpoch) &&
+      !mcpApprovalWindowCoordinator.hasPendingApprovals;
+    // A popup in another tab may be flushing storage. Recheck both owners after any wait.
     for (const otherSessionId of [...this.bitwardenPopups.keys()]) {
       if (otherSessionId !== sessionId) await this.closeBitwardenPopup(otherSessionId);
     }
-    // Closing another popup can wait on storage. A newer click, a disconnected tab, or a lock
-    // must win before this request allocates and attaches a native view.
-    if (
-      this.bitwardenPopupRequest !== openRequest ||
-      this.surfaces.get(sessionId) !== record ||
-      record.view.webContents !== pageContents ||
-      record.disposed ||
-      record.owner.isDestroyed() ||
-      !isAuthorizationEpochCurrent(authorizationEpoch) ||
-      mcpApprovalWindowCoordinator.hasPendingApprovals
-    ) {
+    if (!isCurrent()) return { open: false };
+
+    const canUseSiteProfile = () => {
+      const certificate = this.certificateTabs.get(page);
+      return (
+        !certificate?.pending &&
+        !certificate?.isolated &&
+        !pageContents.isLoadingMainFrame() &&
+        pageContents.getURL().startsWith('https://')
+      );
+    };
+    const siteProfile = record.bitwarden && canUseSiteProfile() ? record.bitwarden : undefined;
+    const isPopupCurrent = () => isCurrent() && (!siteProfile || canUseSiteProfile());
+    let profile: BitwardenPopupProfile | undefined;
+    try {
+      profile = siteProfile ?? (await this.prepareBitwardenVault(record, isCurrent));
+    } catch (error) {
+      if (isCurrent()) this.reportBitwardenBrowserFailure(error, 'prepare');
+    }
+    if (!profile || !isPopupCurrent()) {
+      if (isCurrent()) {
+        await showCoordinatedMessageBox(owner, {
+          type: 'error',
+          title: 'Bitwarden',
+          message: 'Could not open the Bitwarden vault.',
+          detail: 'Check the Bitwarden browser extension in Settings and try again.',
+          buttons: ['OK'],
+        }).catch(() => undefined);
+      }
+      if (this.bitwardenPopupRequest === openRequest) this.bitwardenPopupRequest = undefined;
       return { open: false };
     }
-
-    const { partition, popupUrl } = record.bitwarden;
+    const { partition, popupUrl } = profile;
     const popup = new WebContentsView({
       webPreferences: {
         partition,
@@ -6931,11 +7257,12 @@ class WebSurfaceManager {
       },
     });
     popup.webContents.setMaxListeners(bitwardenExtensionHostMaxListeners);
-    this.activeBitwardenSessions.set(partition, sessionId);
+    if (siteProfile) this.activeBitwardenSessions.set(partition, sessionId);
+    else popup.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     const [contentWidth, contentHeight] = record.owner.getContentSize();
     popup.setBounds(positionBitwardenPopup(request.anchor, [contentWidth, contentHeight]));
     popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    popup.webContents.on('will-navigate', (event, url) => {
+    const restrictPopupNavigation = (event: Electron.Event, url: string) => {
       let sameExtensionPage = false;
       try {
         const target = new URL(url);
@@ -6946,7 +7273,9 @@ class WebSurfaceManager {
         // A malformed URL cannot be an extension page.
       }
       if (!sameExtensionPage) event.preventDefault();
-    });
+    };
+    popup.webContents.on('will-navigate', restrictPopupNavigation);
+    popup.webContents.on('will-redirect', restrictPopupNavigation);
     let dismissScheduled = false;
     const dismiss = () => {
       if (dismissScheduled) return;
@@ -6986,6 +7315,7 @@ class WebSurfaceManager {
     this.bitwardenPopups.set(sessionId, popup);
     this.bitwardenPopupDismissHandlers.set(sessionId, {
       owner: record.owner,
+      profile,
       pageContents,
       ownerBlur: dismiss,
       ownerMouse: onOwnerMouse,
@@ -7011,7 +7341,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (record.view.webContents !== pageContents || this.bitwardenPopupRequest !== openRequest) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId, false);
         return { open: false };
       }
@@ -7024,12 +7354,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (
-        mcpApprovalWindowCoordinator.hasPendingApprovals ||
-        record.view.webContents !== pageContents ||
-        this.bitwardenPopupRequest !== openRequest ||
-        !isAuthorizationEpochCurrent(authorizationEpoch)
-      ) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId);
         return { open: false };
       }
@@ -7044,7 +7369,7 @@ class WebSurfaceManager {
       if (this.bitwardenPopups.get(sessionId) !== popup || record.disposed) {
         return { open: false };
       }
-      if (record.view.webContents !== pageContents || this.bitwardenPopupRequest !== openRequest) {
+      if (!isPopupCurrent()) {
         await this.closeBitwardenPopup(sessionId, false);
         return { open: false };
       }
@@ -7056,6 +7381,7 @@ class WebSurfaceManager {
         !record.disposed &&
         record.view.webContents === pageContents &&
         !record.owner.isDestroyed() &&
+        isShellCurrent() &&
         isAuthorizationEpochCurrent(authorizationEpoch) &&
         !mcpApprovalWindowCoordinator.hasPendingApprovals
       ) {
@@ -7064,7 +7390,7 @@ class WebSurfaceManager {
           type: 'error',
           title: 'Bitwarden',
           message: 'Could not open Bitwarden.',
-          detail: `The browser session could not be prepared. Please try again or reconnect the HTTPS session.\n\nDiagnostic code: ${failure.code}`,
+          detail: `The browser session could not be prepared. Please try again or reconnect this Browser.\n\nDiagnostic code: ${failure.code}`,
           buttons: ['OK'],
         }).catch(() => undefined);
       }
@@ -7084,6 +7410,14 @@ class WebSurfaceManager {
     return failure;
   }
 
+  async closeBitwardenPopupForOwner(
+    owner: BrowserWindow,
+    sessionId: string,
+  ): Promise<{ open: false }> {
+    if (this.surfaces.get(sessionId)?.owner !== owner) return { open: false };
+    return this.closeBitwardenPopup(sessionId);
+  }
+
   async closeBitwardenPopup(sessionId: string, flushStorage = true): Promise<{ open: false }> {
     if (this.bitwardenPopupRequest?.sessionId === sessionId) {
       this.bitwardenPopupRequest = undefined;
@@ -7091,8 +7425,8 @@ class WebSurfaceManager {
     const popup = this.bitwardenPopups.get(sessionId);
     const record = this.surfaces.get(sessionId);
     const owner = record?.owner;
-    const bitwarden = record?.bitwarden;
     const dismissHandlers = this.bitwardenPopupDismissHandlers.get(sessionId);
+    const bitwarden = dismissHandlers?.profile;
     this.bitwardenPopupDismissHandlers.delete(sessionId);
     if (dismissHandlers) {
       try {
@@ -7402,11 +7736,21 @@ class WebSurfaceManager {
     });
   }
 
-  private async ensureChromeExtensionApis(partition: string): Promise<ElectronChromeExtensions> {
+  private async ensureChromeExtensionApis(
+    partition: string,
+    vaultOnly = false,
+  ): Promise<ElectronChromeExtensions> {
     const existing = this.chromeExtensionApis.get(partition);
     if (existing) return existing;
     const { ElectronChromeExtensions } = await import('electron-chrome-extensions');
     const session = electronSession.fromPartition(partition, { cache: true });
+    if (vaultOnly) {
+      // The MV2 background needs the extension API shim. Its store stays empty, and it
+      // has no callbacks for creating, selecting or accessing Wormhole page tabs.
+      const api = new ElectronChromeExtensions({ session });
+      this.chromeExtensionApis.set(partition, api);
+      return api;
+    }
     let instance!: ElectronChromeExtensions;
     instance = new ElectronChromeExtensions({
       session,
@@ -7653,6 +7997,7 @@ class WebSurfaceManager {
     installKey: string,
     defaultPopup?: string,
     cookieSeed?: BitwardenCookieSeed,
+    vaultOnly = false,
   ): Promise<LoadedBitwardenExtension | undefined> {
     const existing = this.extensionLoads.get(partition);
     if (existing) {
@@ -7666,6 +8011,7 @@ class WebSurfaceManager {
         installKey,
         defaultPopup,
         cookieSeed,
+        vaultOnly,
       );
     }
     let loading!: Promise<void>;
@@ -7676,7 +8022,10 @@ class WebSurfaceManager {
         // partition, so compare the install digest/version and reload it before opening a new tab.
         const previousId = this.extensionIds.get(partition);
         const activeSurfaceCount = [...this.surfaces.values()].filter(
-          (record) => !record.disposed && record.bitwarden?.partition === partition,
+          (record) =>
+            !record.disposed &&
+            (record.bitwarden?.partition === partition ||
+              record.bitwardenVault?.profile?.partition === partition),
         ).length;
         if (
           previousId &&
@@ -7692,8 +8041,8 @@ class WebSurfaceManager {
           return;
         }
         for (const [sessionId, popup] of this.bitwardenPopups) {
-          const record = this.surfaces.get(sessionId);
-          if (record?.bitwarden?.partition === partition && !popup.webContents.isDestroyed()) {
+          const profile = this.bitwardenPopupDismissHandlers.get(sessionId)?.profile;
+          if (profile?.partition === partition && !popup.webContents.isDestroyed()) {
             await this.closeBitwardenPopup(sessionId);
           }
         }
@@ -7719,7 +8068,7 @@ class WebSurfaceManager {
           this.extensionIds.delete(partition);
           this.extensionPopupPaths.delete(partition);
         }
-        if (profilePath) {
+        if (profilePath && !vaultOnly) {
           try {
             const seedResult = await runBitwardenBackend<BitwardenBrowserProfileSeedResult>(
               'bitwarden.browser-profile-seed',
@@ -7746,8 +8095,12 @@ class WebSurfaceManager {
         // Initialize the chrome.* API bridge before Electron starts Bitwarden's persistent MV2
         // background page. Loading without this bridge produces a popup that looks healthy but
         // cannot communicate with the vault background context.
-        await this.ensureChromeExtensionApis(partition);
-        const extension = await loadBitwardenExtensionWhenReady(browserSession, extensionPath);
+        await this.ensureChromeExtensionApis(partition, vaultOnly);
+        const extension = await loadBitwardenExtensionWhenReady(
+          browserSession,
+          extensionPath,
+          vaultOnly,
+        );
         this.extensionIds.set(partition, extension.id);
         this.extensionLoadKeys.set(partition, installKey);
         // Hydrate each background before its first user-visible tab or popup can edit storage.
@@ -7761,7 +8114,7 @@ class WebSurfaceManager {
           }
         }
         this.startBitwardenStorageCheckpoints();
-        if (profilePath) {
+        if (profilePath && !vaultOnly) {
           try {
             await runBitwardenBackend('bitwarden.browser-profile-register', {
               profilePath,
@@ -8000,9 +8353,27 @@ class WebSurfaceManager {
     await this.flushBitwardenBackgroundStorage();
   }
 
+  revokeSavedCertificateExceptions(nodeId: string): void {
+    for (const pending of this.pendingOpens.values()) {
+      if (pending.nodeId === nodeId) pending.certificateRevoked = true;
+    }
+    for (const [sessionId, record] of this.surfaces) {
+      if (record.nodeId !== nodeId) continue;
+      const hasCertificateState = record.tabs.all().some((view) => {
+        const certificate = this.certificateTabs.get(view);
+        return certificate?.pending || certificate?.isolated;
+      });
+      if (!hasCertificateState && !record.target.ignoreCertErrors) continue;
+      this.sendEvent(sessionId, record, 'failed', {
+        error: 'The saved browser certificate settings changed. Reconnect to continue.',
+      });
+      this.close(sessionId);
+    }
+  }
+
   close(sessionId: string): void {
     this.attempts.cancel(sessionId);
-    this.pendingOpenOwners.delete(sessionId);
+    this.pendingOpens.delete(sessionId);
     this.dispose(sessionId);
     void this.releaseTunnel(sessionId).catch((error) => {
       reportWarning('Could not release the web VPN tunnel.', error);
@@ -8011,10 +8382,13 @@ class WebSurfaceManager {
 
   private isBitwardenProfileUnused(partition: string): boolean {
     return (
-      this.pendingOpenOwners.size === 0 &&
+      this.pendingOpens.size === 0 &&
       !this.extensionLoads.has(partition) &&
       ![...this.surfaces.values()].some(
-        (record) => !record.disposed && record.bitwarden?.partition === partition,
+        (record) =>
+          !record.disposed &&
+          (record.bitwarden?.partition === partition ||
+            record.bitwardenVault?.profile?.partition === partition),
       )
     );
   }
@@ -8035,6 +8409,23 @@ class WebSurfaceManager {
     }
   }
 
+  private async retireTemporarySession(session: Electron.Session): Promise<void> {
+    // Electron keeps named in-memory partitions alive after their last WebContents closes.
+    // Drop callbacks capturing the old browser and deny any late background requests.
+    try {
+      session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }));
+      session.webRequest.onBeforeSendHeaders(null);
+      session.webRequest.onCompleted(null);
+      session.webRequest.onErrorOccurred(null);
+      session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      session.setPermissionCheckHandler(() => false);
+      // Page CacheStorage and the network service's HTTP cache are separate stores.
+      await Promise.all([session.clearStorageData(), session.clearCache()]);
+    } catch (error) {
+      reportWarning('Could not clear a temporary browser session.', error);
+    }
+  }
+
   private dispose(sessionId: string, bitwardenAlreadyFlushed = false): void {
     const record = this.surfaces.get(sessionId);
     if (!record) return;
@@ -8050,6 +8441,7 @@ class WebSurfaceManager {
     const hadBitwardenPopup = this.bitwardenPopups.has(sessionId);
     if (!bitwardenAlreadyFlushed) void this.closeBitwardenPopup(sessionId);
     this.surfaces.delete(sessionId);
+    if (record.vpn && record.nodeId) this.notifyBookmarkIcons(record.owner);
     if (
       !bitwardenAlreadyFlushed &&
       !hadBitwardenPopup &&
@@ -8069,6 +8461,12 @@ class WebSurfaceManager {
     }
     record.bitwardenUseRelease?.();
     record.bitwardenUseRelease = undefined;
+    record.bitwardenVault?.release?.();
+    if (record.bitwardenVault?.profile) {
+      void this.retireBitwardenProfile(record.bitwardenVault.partition).catch(() => {
+        reportWarning('Bitwarden vault profile remains loaded until its storage can be saved.');
+      });
+    }
     if (
       record.bitwarden &&
       this.activeBitwardenSessions.get(record.bitwarden.partition) === sessionId
@@ -8082,6 +8480,7 @@ class WebSurfaceManager {
         reportWarning('Could not release the web VPN tunnel.', error);
       });
     }
+    if (record.temporarySession) void this.retireTemporarySession(record.temporarySession);
     if (record.bitwarden) {
       void this.retireBitwardenProfile(record.bitwarden.partition).catch(() => {
         reportWarning('Bitwarden profile remains loaded until its storage can be saved.');
@@ -8097,7 +8496,7 @@ class WebSurfaceManager {
     const token = this.vaultSessionOwners.get(sessionId);
     if (
       record?.owner === owner ||
-      this.pendingOpenOwners.get(sessionId) === owner ||
+      this.pendingOpens.get(sessionId)?.owner === owner ||
       token?.owner === owner
     ) {
       if (token?.cookies) {
@@ -8115,7 +8514,7 @@ class WebSurfaceManager {
       await this.closeForOwner(token.owner, sessionId);
       return;
     }
-    const owner = this.pendingOpenOwners.get(sessionId) ?? this.surfaces.get(sessionId)?.owner;
+    const owner = this.pendingOpens.get(sessionId)?.owner ?? this.surfaces.get(sessionId)?.owner;
     if (owner && !owner.isDestroyed() && owner.webContents === contents)
       await this.closeForOwner(owner, sessionId);
   }
@@ -8205,6 +8604,8 @@ class WebSurfaceManager {
     if (!vpn || vpn.status === 'disconnected') return;
     const wasActive = vpn.status === 'active';
     vpn.status = 'disconnected';
+    if (record.nodeId) this.notifyBookmarkIcons(record.owner);
+    this.revokeBrowserCertificates(record);
     if (wasActive) {
       for (const view of record.tabs.all()) {
         const contents = view.webContents;
@@ -8238,6 +8639,7 @@ class WebSurfaceManager {
       this.tunnelLeaseOwners.set(sessionId, owner);
       const backend = getNativeBackend();
       const route = await backend.acquireTunnelRoute({
+        browserRoute: true,
         onExit: () => this.webTunnelExited(sessionId, leaseId),
         leaseId,
         tunnelConfigId: vpn.configId,
@@ -8282,7 +8684,7 @@ class WebSurfaceManager {
   ): void {
     if (
       !this.attempts.isCurrent(sessionId, generation) ||
-      this.pendingOpenOwners.get(sessionId) !== owner ||
+      this.pendingOpens.get(sessionId)?.owner !== owner ||
       owner.isDestroyed()
     ) {
       throw new Error(message);
@@ -8290,13 +8692,14 @@ class WebSurfaceManager {
   }
 
   hideAll(): void {
-    for (const sessionId of [...this.pendingOpenOwners.keys()]) {
+    for (const sessionId of [...this.pendingOpens.keys()]) {
       this.attempts.cancel(sessionId);
-      this.pendingOpenOwners.delete(sessionId);
+      this.pendingOpens.delete(sessionId);
       void this.releaseTunnel(sessionId).catch(() => undefined);
     }
     for (const record of this.surfaces.values()) {
       if (!record.disposed) {
+        this.revokeBrowserCertificates(record);
         record.preview = undefined;
         if (record.bounds)
           record.bounds = { ...record.bounds, visible: false, capturePreview: false };
@@ -8320,8 +8723,8 @@ class WebSurfaceManager {
     for (const [sessionId, record] of this.surfaces) {
       if (record.owner === owner) sessionIds.add(sessionId);
     }
-    for (const [sessionId, pendingOwner] of this.pendingOpenOwners) {
-      if (pendingOwner === owner) sessionIds.add(sessionId);
+    for (const [sessionId, pending] of this.pendingOpens) {
+      if (pending.owner === owner) sessionIds.add(sessionId);
     }
     for (const sessionId of this.tunnelLeases.keys()) {
       if (this.tunnelLeaseOwners.get(sessionId) === owner) sessionIds.add(sessionId);
@@ -8345,8 +8748,8 @@ class WebSurfaceManager {
     for (const [sessionId, record] of this.surfaces) {
       if (record.owner === owner) sessionIds.add(sessionId);
     }
-    for (const [sessionId, pendingOwner] of this.pendingOpenOwners) {
-      if (pendingOwner === owner) sessionIds.add(sessionId);
+    for (const [sessionId, pending] of this.pendingOpens) {
+      if (pending.owner === owner) sessionIds.add(sessionId);
     }
     for (const sessionId of this.tunnelLeases.keys()) {
       if (this.tunnelLeaseOwners.get(sessionId) === owner) sessionIds.add(sessionId);
@@ -8390,7 +8793,7 @@ class WebSurfaceManager {
     }
     for (const sessionId of sessionIds) {
       this.attempts.cancel(sessionId);
-      this.pendingOpenOwners.delete(sessionId);
+      this.pendingOpens.delete(sessionId);
       this.dispose(sessionId, true);
       await this.releaseTunnel(sessionId).catch(() => undefined);
     }
@@ -8406,7 +8809,7 @@ class WebSurfaceManager {
     await this.bitwardenStorageTasks.waitForAllIdle();
     const sessionIds = new Set([
       ...this.surfaces.keys(),
-      ...this.pendingOpenOwners.keys(),
+      ...this.pendingOpens.keys(),
       ...this.tunnelLeases.keys(),
       ...this.vaultSessionOwners.keys(),
     ]);
@@ -8431,7 +8834,7 @@ class WebSurfaceManager {
     }
     for (const sessionId of sessionIds) {
       this.attempts.cancel(sessionId);
-      this.pendingOpenOwners.delete(sessionId);
+      this.pendingOpens.delete(sessionId);
       this.dispose(sessionId, true);
       await this.releaseTunnel(sessionId).catch(() => undefined);
     }
@@ -8462,17 +8865,77 @@ class WebSurfaceManager {
     }
   }
 
-  private observeBrowserRequests(contents: Electron.WebContents, record: WebSurfaceRecord) {
+  private observeBrowserRequests(
+    view: WebContentsView,
+    record: WebSurfaceRecord,
+    tabId: string,
+    isolated: boolean,
+  ) {
+    const contents = view.webContents;
     const { id, session } = contents;
-    this.diagnosticGuests.set(id, record);
+    this.diagnosticGuests.set(id, { record, tabId, view });
     contents.once('destroyed', () => this.diagnosticGuests.delete(id));
-    if (this.diagnosticSessions.has(session)) return;
-    this.diagnosticSessions.add(session);
     const activeGuest = (id: number | undefined) => {
       const guest = id === undefined ? undefined : this.diagnosticGuests.get(id);
-      return guest && !guest.disposed && authSession.isAccessAllowed ? guest : undefined;
+      return guest && !guest.record.disposed && authSession.isAccessAllowed ? guest : undefined;
     };
-    // Observe a dedicated browser partition once, without touching its request/redirect policy.
+    if (!isolated && contents === record.view.webContents) {
+      session.webRequest.onBeforeSendHeaders((details, callback) => {
+        if (
+          details.resourceType === 'mainFrame' &&
+          Object.entries(details.requestHeaders).some(
+            ([name, value]) => name.toLowerCase() === 'sec-fetch-user' && value === '?1',
+          )
+        ) {
+          const guest = activeGuest(details.webContentsId);
+          const navigation = guest && this.bookmarkNavigation.get(guest.view.webContents);
+          if (navigation?.fromGuest) navigation.activated = true;
+        }
+        callback({});
+      });
+      session.webRequest.onBeforeRequest((details, callback) => {
+        const guest = activeGuest(details.webContentsId);
+        const view = guest?.view;
+        const certificate = view && this.certificateTabs.get(view);
+        const mainFrame = details.resourceType === 'mainFrame';
+        if ((guest && guest.record.tabs.get(guest.tabId) !== view) || certificate?.pending) {
+          callback({ cancel: true });
+          return;
+        }
+        if (mainFrame && certificate) {
+          certificate.observed = undefined;
+          certificate.failed = undefined;
+          certificate.request =
+            details.url.length <= webMaxUrlLength
+              ? { url: details.url, method: details.method }
+              : undefined;
+        }
+        // Dedicated browser partitions keep the forwarder rewrite for requests issued by Chromium,
+        // including popup navigations. Baseline request policy also applies to the extension.
+        const { originalUrl, navigateUrl } = record.navigation;
+        if (!originalUrl) {
+          callback({});
+          return;
+        }
+        const navigationUrl = mainFrame
+          ? getInSessionNavigationUrl(details.url, navigateUrl, originalUrl)
+          : undefined;
+        if (
+          navigationUrl &&
+          navigationUrl !== details.url &&
+          isAllowedWebNavigation(navigationUrl)
+        ) {
+          callback({ redirectURL: navigationUrl });
+          return;
+        }
+        callback({
+          cancel: !isWebBrowserRouteRequestAllowed(details.url, new URL(navigateUrl).origin),
+        });
+      });
+    }
+    if (this.diagnosticSessions.has(session)) return;
+    this.diagnosticSessions.add(session);
+    // Report failures from the guest without copying paths, credentials, or query parameters.
     session.webRequest.onCompleted(({ webContentsId, statusCode, method, url, resourceType }) => {
       if (!activeGuest(webContentsId)) return;
       const details = browserHttpFailure(
@@ -8492,9 +8955,21 @@ class WebSurfaceManager {
         method,
         url,
         resourceType === 'mainFrame' ? 'document' : 'subresource',
-        guest.route,
+        guest.record.route,
       );
-      if (details) recordDiagnostic('INF', 'Browser network request failed', details, true);
+      if (!details) return;
+      recordDiagnostic('INF', 'Browser network request failed', details, true);
+      const certificate = this.certificateTabs.get(guest.view);
+      if (resourceType === 'mainFrame' && certificate && details.code.startsWith('ERR_CERT_')) {
+        this.matchBrowserCertificateFailure(
+          guest.record,
+          guest.tabId,
+          guest.view,
+          certificate,
+          url,
+          details.code,
+        );
+      }
     });
   }
 
@@ -8507,16 +8982,38 @@ class WebSurfaceManager {
     const contents = view.webContents;
     const cookieCheckpoint = this.vaultSessionOwners.get(sessionId)?.cookies;
     if (cookieCheckpoint) contents.on('did-finish-load', () => cookieCheckpoint.ready());
-    this.observeBrowserRequests(contents, record);
+    const certificate = this.certificateTabs.get(view) ?? {};
+    this.certificateTabs.set(view, certificate);
+    const isLiveGuest = () =>
+      !authLockRequested &&
+      !isQuitting &&
+      authSession.isAccessAllowed &&
+      !record.disposed &&
+      record.tabs.get(tabId) === view &&
+      !contents.isDestroyed();
+    this.observeBrowserRequests(view, record, tabId, !!certificate.isolated);
     let faviconRequest: AbortController | undefined;
     let faviconSources: string | undefined;
+    let canLoadDocumentIcon = false;
+    const bookmarkNavigation: { requested?: boolean; activated?: boolean; fromGuest?: boolean } =
+      {};
+    this.bookmarkNavigation.set(contents, bookmarkNavigation);
+    let bookmarkVisit: { key: string; lease?: string; until: number } | undefined;
+    contents.on('did-start-navigation', (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
+      if (record.view === view) this.dismissBrowserBitwardenPopup(sessionId);
+      bookmarkVisit = undefined;
+      bookmarkNavigation.activated = bookmarkNavigation.requested;
+      bookmarkNavigation.fromGuest = !!details.initiator;
+      bookmarkNavigation.requested = undefined;
+    });
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
         !(input.control || input.meta) ||
-        !authSession.isAccessAllowed ||
-        record.disposed
+        !isLiveGuest() ||
+        certificate.pending
       )
         return;
       const key = input.key.toLowerCase();
@@ -8541,7 +9038,7 @@ class WebSurfaceManager {
           if (key === 't') {
             record.owner.webContents.focus();
             this.sendEvent(sessionId, record, 'focus-address');
-          } else record.view.webContents.focus();
+          } else if (record.view.getVisible()) record.view.webContents.focus();
         })
         .catch(() => undefined);
     });
@@ -8550,11 +9047,25 @@ class WebSurfaceManager {
       const navigationUrl = routeNavigation(url);
       if (
         !navigationUrl ||
-        !authSession.isAccessAllowed ||
-        record.disposed ||
+        !isLiveGuest() ||
+        certificate.pending ||
         record.tabs.size >= webBrowserTabLimit
       )
         return { action: 'deny' };
+      if (certificate.isolated) {
+        // A popup starts strict and cannot retain the approved guest's opener or profile.
+        if (!postBody)
+          setImmediate(() => {
+            if (isLiveGuest() && certificate.isolated?.enabled) {
+              try {
+                this.addBrowserTab(sessionId, record, navigationUrl);
+              } catch {
+                /* The browser closed or exhausted its tab limit. */
+              }
+            }
+          });
+        return { action: 'deny' };
+      }
       const loadOptions: Electron.LoadURLOptions = {
         httpReferrer: referrer,
         postData: postBody?.data,
@@ -8577,12 +9088,15 @@ class WebSurfaceManager {
           },
         },
         createWindow: (options) =>
-          this.addBrowserTab(sessionId, record, navigationUrl, options, loadOptions).webContents,
+          this.addBrowserTab(sessionId, record, navigationUrl, {
+            windowOptions: options,
+            loadOptions,
+          }).webContents,
       };
     });
     const enforceRoutedNavigation = (event: Electron.Event, url: string) => {
       const navigationUrl = routeNavigation(url);
-      if (!navigationUrl || !authSession.isAccessAllowed || record.disposed) {
+      if (!navigationUrl || !isLiveGuest() || certificate.pending) {
         event.preventDefault();
         return;
       }
@@ -8591,6 +9105,17 @@ class WebSurfaceManager {
     };
     contents.on('will-navigate', enforceRoutedNavigation);
     contents.on('will-redirect', enforceRoutedNavigation);
+    contents.on('before-mouse-event', (_event, input) => {
+      if (
+        input.type === 'mouseDown' &&
+        !record.disposed &&
+        record.tabs.activeId === tabId &&
+        record.view.getVisible() &&
+        !record.owner.isDestroyed()
+      ) {
+        record.owner.webContents.send('tree-menu:dismiss');
+      }
+    });
     contents.on('context-menu', (_event, params) => {
       const epoch = authSession.authorizationEpoch;
       const isCurrent = () =>
@@ -8600,7 +9125,7 @@ class WebSurfaceManager {
         record.tabs.activeId === tabId &&
         !record.owner.isDestroyed() &&
         !contents.isDestroyed();
-      if (!isCurrent()) return;
+      if (!isCurrent() || certificate.pending) return;
       const click = (action: () => unknown) => () => {
         void Promise.resolve()
           .then(() => {
@@ -8630,7 +9155,9 @@ class WebSurfaceManager {
           {
             label: 'Open link in new tab',
             enabled: !!routeNavigation(params.linkURL) && record.tabs.size < webBrowserTabLimit,
-            click: click(() => this.addBrowserTab(sessionId, record, params.linkURL)),
+            click: click(() =>
+              this.addBrowserTab(sessionId, record, params.linkURL, { userVisit: true }),
+            ),
           },
           {
             label: 'Copy link address',
@@ -8678,33 +9205,36 @@ class WebSurfaceManager {
       for (const item of extensionItems) menu.append(item);
       menu.popup({ window: record.owner });
     });
-    if (record.target.ignoreCertErrors) {
-      const origin = new URL(record.navigation.navigateUrl).origin;
-      contents.on('certificate-error', (event, url, _error, _certificate, callback) => {
-        const certificateUrl = URL.parse(url);
-        // Chromium reports secure WebSocket upgrades under wss:, even when the HTTPS
-        // page and its console use the same appliance and port through the VPN.
-        if (record.vpn && certificateUrl?.protocol === 'wss:') certificateUrl.protocol = 'https:';
-        if (certificateUrl?.origin !== origin) return;
-        const epoch = authSession.authorizationEpoch;
-        const leaseId = record.tunnelLeaseId;
-        const canTrust = () =>
-          !authLockRequested &&
-          !isQuitting &&
-          isAuthorizationEpochCurrent(epoch) &&
-          !record.disposed &&
-          record.tabs.get(tabId) === view &&
-          !contents.isDestroyed() &&
-          (!record.vpn || (record.vpn.status === 'active' && record.tunnelLeaseId === leaseId));
-        if (!canTrust()) return;
-        event.preventDefault();
-        // Electron emits the same event on app after this listener returns. Resolving it
-        // inline can release the native request while Electron still uses its URL.
-        setImmediate(() => callback(canTrust()));
+    if (!certificate.isolated) {
+      contents.on('certificate-error', (_event, url, error, leaf) => {
+        if (!isLiveGuest() || certificate.pending) return;
+        const failure = browserCertificateFailure(url, error, leaf.data);
+        if (
+          failure &&
+          failure.url === browserCertificateURL(certificate.request?.url ?? '')?.href
+        ) {
+          certificate.observed = failure;
+          if (certificate.failed)
+            this.matchBrowserCertificateFailure(
+              record,
+              tabId,
+              view,
+              certificate,
+              certificate.failed.url,
+              certificate.failed.code,
+            );
+        }
+        // Leave Chromium's default denial in place. Only a matching document failure can prompt.
       });
     }
     const update = (values: Partial<import('./web-browser-tabs.js').WebBrowserTabState> = {}) => {
-      if (record.disposed || record.tabs.get(tabId) !== view || contents.isDestroyed()) return;
+      if (
+        record.disposed ||
+        record.tabs.get(tabId) !== view ||
+        contents.isDestroyed() ||
+        certificate.pending
+      )
+        return;
       const currentUrl = contents.getURL();
       const context =
         currentUrl && currentUrl !== 'about:blank'
@@ -8722,7 +9252,7 @@ class WebSurfaceManager {
           currentUrl ||
           record.tabs.snapshot(record.route).tabs.find((tab) => tab.id === tabId)!.url,
         isLoading: contents.isLoading(),
-        canGoBack: contents.navigationHistory.canGoBack(),
+        canGoBack: contents.navigationHistory.canGoBack() || !!certificate.isolated,
         canGoForward: contents.navigationHistory.canGoForward(),
         ...values,
       });
@@ -8762,23 +9292,53 @@ class WebSurfaceManager {
       if (leave && isCurrent()) event.preventDefault();
       else update({ isLoading: false });
     });
-    contents.on('did-navigate', () => {
+    contents.on('did-navigate', (_event, url, httpResponseCode) => {
+      if (httpResponseCode > 0 || url === 'about:blank') certificate.lastPage = url;
+      // A blank reset can commit after Chromium observes a certificate for the next document.
+      if (certificate.observed && certificate.observed.url === browserCertificateURL(url)?.href)
+        certificate.observed = undefined;
       faviconRequest?.abort();
       faviconSources = undefined;
+      canLoadDocumentIcon = httpResponseCode >= 200 && httpResponseCode < 400;
+      bookmarkVisit = undefined;
+      if (bookmarkNavigation.activated && canLoadDocumentIcon && !certificate.isolated) {
+        const logicalUrl =
+          createBitwardenActiveTabContext(
+            record.navigation.navigateUrl,
+            record.navigation.originalUrl,
+            url,
+          )?.logicalUrl ?? url;
+        const key = bookmarkIconKey(logicalUrl);
+        const lease = record.tunnelLeaseId;
+        if (
+          key &&
+          (record.route === 'direct' || (record.nodeId && lease && record.vpn?.status === 'active'))
+        )
+          bookmarkVisit = { key, lease, until: Date.now() + 5_000 };
+      }
+      bookmarkNavigation.activated = undefined;
+      bookmarkNavigation.fromGuest = undefined;
       update({ favicon: undefined });
+      if (httpResponseCode > 0 && certificate.restoreBoundsOnCommit) {
+        certificate.restoreBoundsOnCommit = false;
+        if (isLiveGuest() && record.tabs.activeId === tabId) this.showBrowserTab(record);
+      }
     });
-    contents.on('page-favicon-updated', (_event, favicons: string[]) => {
-      if (record.disposed || record.tabs.get(tabId) !== view || !authSession.isAccessAllowed)
+    const loadFavicon = (favicons: string[]) => {
+      if (!isLiveGuest() || certificate.pending) return;
+      const pageUrl = contents.getURL();
+      const page = URL.parse(pageUrl);
+      if (!page || !['http:', 'https:'].includes(page.protocol) || !routeNavigation(pageUrl))
         return;
+      const defaultIcon = new URL('/favicon.ico', page).href;
+      const declared = favicons.slice(0, 4);
       const candidates = [
         ...new Set(
-          favicons
-            .slice(0, 4)
-            .filter(
-              (candidate) =>
-                candidate.length <= webBrowserFaviconUrlLimit &&
-                (candidate.startsWith('data:image/') || !!routeNavigation(candidate)),
-            ),
+          [...declared, defaultIcon].filter(
+            (candidate) =>
+              candidate.length <= webBrowserFaviconUrlLimit &&
+              (candidate.startsWith('data:image/') || !!routeNavigation(candidate)),
+          ),
         ),
       ];
       const sources = JSON.stringify(candidates);
@@ -8787,17 +9347,29 @@ class WebSurfaceManager {
       faviconRequest?.abort();
       const request = new AbortController();
       faviconRequest = request;
-      const pageUrl = contents.getURL();
       const epoch = authSession.authorizationEpoch;
+      const deadline = Date.now() + 5_000;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
+      const leaseId = record.tunnelLeaseId;
       const isCurrent = () =>
         !request.signal.aborted &&
         isAuthorizationEpochCurrent(epoch) &&
         !record.disposed &&
+        record.tabs.get(tabId) === view &&
+        !certificate.pending &&
+        record.tunnelLeaseId === leaseId &&
         !contents.isDestroyed() &&
-        contents.getURL() === pageUrl;
-      const timeout = setTimeout(() => request.abort(), 5_000);
-      timeout.unref();
+        URL.parse(contents.getURL())?.origin === page.origin &&
+        !!routeNavigation(pageUrl);
+      const resizePng = (bytes: Buffer) => {
+        const icon = nativeImage.createFromBuffer(bytes);
+        const { width, height } = icon.getSize();
+        return icon.isEmpty()
+          ? Buffer.alloc(0)
+          : icon.resize(width >= height ? { width: 32 } : { height: 32 }).toPNG();
+      };
       const client: Parameters<typeof fetchWebBrowserFavicon>[0] = {
+        resizePng,
         fetchData: (url, signal) => contents.session.fetch(url, { signal, credentials: 'omit' }),
         request: (url, origin) => {
           const nativeRequest = electronNet.request({
@@ -8814,6 +9386,7 @@ class WebSurfaceManager {
           });
           nativeRequest.once('response', ({ statusCode }) => {
             if (!isCurrent()) return;
+            if (statusCode === 404 && url === defaultIcon && !declared.includes(url)) return;
             const details = browserHttpFailure(statusCode, 'GET', responseUrl, 'favicon');
             if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
           });
@@ -8835,20 +9408,52 @@ class WebSurfaceManager {
         let favicon: string | undefined;
         for (const url of candidates) {
           if (!isCurrent()) return;
+          if (signal.aborted) break;
+          const routed = routeNavigation(url);
+          if (
+            certificate.isolated &&
+            page.protocol === 'https:' &&
+            routed &&
+            URL.parse(routed)?.origin === page.origin
+          ) {
+            favicon = await fetchDocumentFavicon(
+              contents,
+              routed,
+              resizePng,
+              deadline,
+              signal,
+            ).catch(() => undefined);
+            if (!isCurrent()) return;
+            if (favicon) break;
+          }
+          if (certificate.isolated && !url.startsWith('data:image/')) continue;
           favicon = await fetchWebBrowserFavicon(
             client,
             pageUrl,
             url,
             routeNavigation,
-            request.signal,
+            signal,
           ).catch(() => undefined);
           if (favicon) break;
         }
-        if (isCurrent()) update({ favicon });
-      })()
-        .catch(() => undefined)
-        .finally(() => clearTimeout(timeout));
-    });
+        if (isCurrent()) {
+          if (!favicon) faviconSources = undefined;
+          update({ favicon });
+          const visit = bookmarkVisit;
+          if (!favicon || !visit || visit.lease !== leaseId || Date.now() > visit.until) return;
+          const png = bookmarkIconPng(favicon, (bytes) => nativeImage.createFromBuffer(bytes));
+          if (!png) return;
+          await this.bookmarkIcons.load();
+          if (
+            isCurrent() &&
+            bookmarkVisit === visit &&
+            this.bookmarkIcons.put(visit.key, png, visit.lease)
+          )
+            this.notifyBookmarkIcons(record.owner);
+        }
+      })().catch(() => undefined);
+    };
+    contents.on('page-favicon-updated', (_event, favicons) => loadFavicon(favicons));
     contents.on('did-navigate-in-page', () => update());
     contents.on('page-title-updated', () => update());
     contents.on('did-start-loading', () => update({ isLoading: true, error: undefined }));
@@ -8857,6 +9462,7 @@ class WebSurfaceManager {
       // Chromium can finish loading its own error document after did-fail-load.
       // Retain the failure until the user starts another navigation.
       update({ isLoading: false });
+      if (canLoadDocumentIcon && !faviconSources) loadFavicon([]);
     });
     contents.on(
       'did-fail-load',
@@ -8864,13 +9470,28 @@ class WebSurfaceManager {
         _event,
         errorCode: number,
         errorDescription: string,
-        _validatedURL: string,
+        validatedURL: string,
         isMainFrame: boolean,
       ) => {
         // ERR_ABORTED is the normal companion to client-side redirects and must not turn a viable
         // connection into a failed tab.
         if (!isMainFrame || errorCode === -3 || record.disposed) return;
+        canLoadDocumentIcon = false;
+        bookmarkVisit = undefined;
+        bookmarkNavigation.activated = undefined;
+        bookmarkNavigation.fromGuest = undefined;
+        faviconRequest?.abort();
+        faviconSources = undefined;
         recordDiagnostic('ERR', 'Browser navigation failed', { errorCode });
+        if (errorDescription.startsWith('ERR_CERT_'))
+          this.matchBrowserCertificateFailure(
+            record,
+            tabId,
+            view,
+            certificate,
+            validatedURL,
+            errorDescription,
+          );
         update({ isLoading: false, error: describeWebLoadFailure(errorCode, errorDescription) });
       },
     );
@@ -8911,6 +9532,313 @@ class WebSurfaceManager {
     });
   }
 
+  private matchBrowserCertificateFailure(
+    record: WebSurfaceRecord,
+    tabId: string,
+    view: WebContentsView,
+    certificate: BrowserCertificateTab,
+    url: string,
+    code: string,
+  ): void {
+    if (
+      certificate.pending ||
+      certificate.isolated ||
+      certificate.request?.method !== 'GET' ||
+      record.disposed ||
+      record.tabs.get(tabId) !== view ||
+      authLockRequested ||
+      !authSession.isAccessAllowed ||
+      isQuitting
+    )
+      return;
+    const failedURL = browserCertificateURL(url)?.href;
+    if (!failedURL || failedURL !== browserCertificateURL(certificate.request.url)?.href) return;
+    certificate.failed = { url: failedURL, code };
+    const observed = certificate.observed;
+    if (observed?.url === failedURL && observed.code === code)
+      this.blockBrowserCertificate(record, tabId, view, certificate, observed);
+  }
+
+  private blockBrowserCertificate(
+    record: WebSurfaceRecord,
+    tabId: string,
+    view: WebContentsView,
+    certificate: BrowserCertificateTab,
+    failure: NonNullable<BrowserCertificateTab['observed']>,
+  ): void {
+    const logical =
+      createBitwardenActiveTabContext(
+        record.navigation.navigateUrl,
+        record.navigation.originalUrl,
+        failure.url,
+      )?.logicalUrl ?? failure.url;
+    const warning = { id: randomUUID(), origin: new URL(logical).origin, code: failure.code };
+    certificate.pending = {
+      ...warning,
+      url: failure.url,
+      leaf: failure.leaf,
+      epoch: authSession.authorizationEpoch,
+    };
+    record.tabs.update(tabId, {
+      certificateWarning: warning,
+      url: warning.origin,
+      title: 'Certificate warning',
+      favicon: undefined,
+      isLoading: false,
+      error: undefined,
+    });
+    const wasVisible = view.getVisible();
+    view.setVisible(false);
+    if (record.tabs.activeId === tabId) {
+      record.preview = undefined;
+      if (wasVisible) record.owner.webContents.focus();
+      this.dismissBrowserBitwardenPopup(record.sessionId);
+    }
+    this.sendEvent(record.sessionId, record, 'navigation');
+  }
+
+  private clearBrowserCertificateWarning(
+    record: WebSurfaceRecord,
+    tabId: string,
+    view: WebContentsView,
+  ): void {
+    const certificate = this.certificateTabs.get(view);
+    if (certificate) {
+      certificate.pending = undefined;
+      certificate.observed = undefined;
+      certificate.failed = undefined;
+      certificate.request = undefined;
+    }
+    record.tabs.update(tabId, { certificateWarning: undefined });
+  }
+
+  private resumeBrowserNavigation(
+    record: WebSurfaceRecord,
+    tabId: string,
+    view: WebContentsView,
+    url: string,
+  ): void {
+    this.clearBrowserCertificateWarning(record, tabId, view);
+    record.tabs.update(tabId, {
+      url: url === 'about:blank' ? url : new URL(url).origin,
+      title: url === 'about:blank' ? 'New tab' : 'Loading…',
+      isLoading: url !== 'about:blank',
+      error: undefined,
+      favicon: undefined,
+    });
+    void view.webContents.loadURL(url).catch((error: unknown) => {
+      if (record.tabs.get(tabId) === view && !isAbortedWebNavigation(error))
+        this.failBrowserTab(record.sessionId, record, tabId, describeWebNavigationError(error));
+    });
+    this.sendEvent(record.sessionId, record, 'navigation');
+  }
+
+  private async continueBrowserCertificate(
+    record: WebSurfaceRecord,
+    tabId: string,
+    strictView: WebContentsView,
+    warning: NonNullable<BrowserCertificateTab['pending']>,
+  ): Promise<boolean> {
+    const leaseId = record.tunnelLeaseId;
+    const authorized = () =>
+      !authLockRequested &&
+      !isQuitting &&
+      !record.disposed &&
+      !record.owner.isDestroyed() &&
+      isAuthorizationEpochCurrent(warning.epoch) &&
+      (!record.vpn || (record.vpn.status === 'active' && record.tunnelLeaseId === leaseId));
+    const stillBlocked = () =>
+      authorized() &&
+      record.tabs.activeId === tabId &&
+      record.tabs.get(tabId) === strictView &&
+      !strictView.webContents.isDestroyed() &&
+      this.certificateTabs.get(strictView)?.pending === warning;
+    if (!stillBlocked()) return false;
+    const approved = new URL(warning.url);
+    const partition = 'wormhole-web-certificate-' + randomUUID();
+    const session = electronSession.fromPartition(partition, { cache: false });
+    // The isolated guest has no extensions, credential seed, or shared Chromium trust/cache.
+    session.setPermissionCheckHandler(() => false);
+    session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }));
+    const proxy = { ...blockedWebTunnelProxy };
+    if (record.vpn && !record.navigation.originalUrl) {
+      proxy.proxyRules = 'socks5://127.0.0.1:' + record.vpn.endpoint.port;
+    } else {
+      // Enforce the endpoint at the network layer too. The verifier has no port,
+      // and not every Chromium transport passes through webRequest.
+      const endpoint = approved.hostname + ':' + (approved.port || '443');
+      proxy.proxyBypassRules += ';https://' + endpoint + ';wss://' + endpoint;
+      if (
+        !record.vpn &&
+        (await strictView.webContents.session.resolveProxy(warning.url)) !== 'DIRECT'
+      )
+        throw new Error(
+          'This certificate exception requires a direct route or a Wormhole VPN route.',
+        );
+      if (!stillBlocked()) return false;
+    }
+    await applyWebTunnelProxy(session, proxy);
+    if (!stillBlocked() || this.browserNavigationUrl(record, warning.url) !== warning.url)
+      return false;
+
+    const view = new WebContentsView({
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        devTools: false,
+      },
+    });
+    const isolated: NonNullable<BrowserCertificateTab['isolated']> = {
+      strictView,
+      origin: approved.origin,
+      enabled: true,
+      retire: () => {
+        isolated.enabled = false;
+        session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }));
+        session.setCertificateVerifyProc(null);
+        void session.closeAllConnections().catch(() => undefined);
+        void session.clearStorageData().catch(() => undefined);
+      },
+    };
+    const certificate: BrowserCertificateTab = { isolated };
+    const contents = view.webContents;
+    const live = () =>
+      authorized() &&
+      isolated.enabled &&
+      record.tabs.get(tabId) === view &&
+      !contents.isDestroyed();
+    const leave = (request?: BrowserCertificateTab['request']) => {
+      // Cancel the current request before moving the tab. Only a GET may be reissued
+      // in the strict guest. A form body and its authentication stay with the original guest.
+      isolated.enabled = false;
+      setImmediate(() => {
+        if (!authorized() || record.tabs.get(tabId) !== view) return;
+        const url =
+          request?.method === 'GET' ? this.browserNavigationUrl(record, request.url) : undefined;
+        this.restoreStrictBrowserTab(record, tabId, view, url ?? 'about:blank');
+        if (!url && request)
+          this.failBrowserTab(
+            record.sessionId,
+            record,
+            tabId,
+            'This request could not be retried in the strict browser. Open the address again to continue.',
+          );
+      });
+    };
+    let firstRequest = true;
+    session.webRequest.onBeforeRequest((details, callback) => {
+      if (!live() || details.webContentsId !== contents.id) {
+        callback({ cancel: true });
+        return;
+      }
+      const mainFrame = details.resourceType === 'mainFrame';
+      if (firstRequest) {
+        if (
+          !mainFrame ||
+          details.method !== 'GET' ||
+          browserCertificateURL(details.url)?.href !== warning.url
+        ) {
+          callback({ cancel: true });
+          return;
+        }
+        firstRequest = false;
+      }
+      const navigation = mainFrame && this.browserNavigationUrl(record, details.url);
+      if (
+        navigation &&
+        navigation !== details.url &&
+        isBrowserCertificateRequest(navigation, isolated.origin)
+      ) {
+        callback({ redirectURL: navigation });
+        return;
+      }
+      if (!isBrowserCertificateRequest(details.url, isolated.origin)) {
+        if (mainFrame) leave({ url: details.url, method: details.method });
+        callback({ cancel: true });
+        return;
+      }
+      if (mainFrame) certificate.request = { url: details.url, method: details.method };
+      callback({});
+    });
+    session.setCertificateVerifyProc((request, callback) => {
+      if (
+        !live() ||
+        firstRequest ||
+        !isSameCertificateHostname(request.hostname, approved.hostname)
+      ) {
+        callback(-2);
+        return;
+      }
+      // Only this guest can reach this verifier and only at the admitted origin.
+      // Observe valid leaves too, so reverting to an old, previously approved leaf cannot revive it.
+      if (browserCertificateLeaf(request.certificate.data) !== warning.leaf) {
+        const previous = certificate.lastPage && { url: certificate.lastPage, method: 'GET' };
+        leave(contents.isLoadingMainFrame() ? certificate.request : previous || undefined);
+        callback(-2);
+        return;
+      }
+      callback(request.errorCode === 0 ? -3 : 0);
+    });
+    this.certificateTabs.set(view, certificate);
+    view.setVisible(false);
+    try {
+      record.owner.contentView.addChildView(view);
+      record.tabs.replaceSurface(tabId, view);
+      this.configureWebContents(record.sessionId, record, tabId, view);
+    } catch (error) {
+      record.tabs.replaceSurface(tabId, strictView);
+      certificate.isolated = undefined;
+      isolated.retire();
+      this.destroyBrowserTab(record, view);
+      throw error;
+    }
+    this.clearBrowserCertificateWarning(record, tabId, strictView);
+    record.tabs.update(tabId, { certificateException: true });
+    this.resumeBrowserNavigation(record, tabId, view, warning.url);
+    return true;
+  }
+
+  private restoreStrictBrowserTab(
+    record: WebSurfaceRecord,
+    tabId: string,
+    view: WebContentsView,
+    url: string,
+  ): void {
+    const certificate = this.certificateTabs.get(view);
+    const isolated = certificate?.isolated;
+    if (!isolated) return;
+    if (!isolated.strictView.webContents || isolated.strictView.webContents.isDestroyed()) {
+      this.sendEvent(record.sessionId, record, 'failed', {
+        error: 'The strict browser tab closed. Reconnect this browser to continue.',
+      });
+      this.close(record.sessionId);
+      return;
+    }
+    isolated.retire();
+    certificate.isolated = undefined;
+    record.tabs.replaceSurface(tabId, isolated.strictView);
+    const strict = this.certificateTabs.get(isolated.strictView);
+    if (strict) strict.restoreBoundsOnCommit = true;
+    record.tabs.update(tabId, { certificateException: undefined });
+    this.destroyBrowserTab(record, view);
+    this.resumeBrowserNavigation(record, tabId, isolated.strictView, url);
+  }
+
+  private revokeBrowserCertificates(record: WebSurfaceRecord): void {
+    for (const { id } of record.tabs.snapshot(record.route).tabs) {
+      if (record.disposed) return;
+      const view = record.tabs.get(id)!;
+      const certificate = this.certificateTabs.get(view);
+      if (certificate?.isolated) this.restoreStrictBrowserTab(record, id, view, 'about:blank');
+      else if (certificate?.pending) this.resumeBrowserNavigation(record, id, view, 'about:blank');
+    }
+  }
+
   private failBrowserTab(
     sessionId: string,
     record: WebSurfaceRecord,
@@ -8918,6 +9846,8 @@ class WebSurfaceManager {
     error: string,
   ): void {
     if (record.disposed || this.surfaces.get(sessionId) !== record) return;
+    const view = record.tabs.get(tabId);
+    if (view && this.certificateTabs.get(view)?.pending) return;
     record.tabs.update(tabId, { isLoading: false, error });
     this.sendEvent(sessionId, record, 'navigation');
   }
@@ -9481,6 +10411,11 @@ class NativeSshBackend {
   private readonly connectionAttempts = new WebSessionAttemptTracker();
   private readonly closingConnections = new KeyedSingleFlight<string, void>();
   private readonly pendingConnections = new Map<string, number>();
+
+  memoryCounters() {
+    return { sshOwners: this.terminalOwners.size, pendingOpens: this.pendingConnections.size };
+  }
+
   private readonly openWaiters = new Map<
     string,
     {
@@ -9520,7 +10455,21 @@ class NativeSshBackend {
       this.terminalOwners.set(request.sessionId, owner);
       this.terminalAdmissions.set(request.sessionId, {});
       return await this.openCurrent(request, authorizationEpoch, generation);
+    } catch (error) {
+      // A failed route or credential lookup may never reach the SSH process.
+      // Only a host-key challenge still needs this owner for the trust retry.
+      if (
+        this.connectionAttempts.isCurrent(request.sessionId, generation) &&
+        !this.retainedMismatchSessions.has(request.sessionId)
+      ) {
+        this.terminalOwners.delete(request.sessionId);
+        this.terminalDelivery.remove(request.sessionId);
+      }
+      throw error;
     } finally {
+      if (this.connectionAttempts.isCurrent(request.sessionId, generation)) {
+        this.connectionAttempts.cancel(request.sessionId);
+      }
       if (this.pendingConnections.get(request.sessionId) === generation) {
         this.pendingConnections.delete(request.sessionId);
       }
@@ -10271,7 +11220,14 @@ class NativeSshBackend {
   }
 
   private handleLine(line: string): void {
-    const mcpMessage = parseMcpBackendMessage(line);
+    // MCP and SSH share stdout. Parse a terminal packet only once.
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const mcpMessage = parseMcpBackendMessage(message);
     if (mcpMessage?.type === 'mcp.response') {
       const waiter = this.controlWaiters.get(mcpMessage.requestId);
       if (!waiter) return;
@@ -10320,11 +11276,14 @@ class NativeSshBackend {
       });
       return;
     }
-    const event = parseSshBackendEvent(line);
+    const event = parseSshBackendEvent(message);
     if (!event) return;
 
     if (event.type === 'terminal-output') {
-      if (this.terminalDelivery.receive(event)) this.deliverTerminal(event);
+      // A packet already in the stdout pipe can arrive after close removed its owner.
+      if (this.terminalOwners.has(event.sessionId) && this.terminalDelivery.receive(event)) {
+        this.deliverTerminal(event);
+      }
       return;
     }
     if (event.type === 'connected') {
@@ -10640,6 +11599,19 @@ function queueFortinetIPsecSecret(
     () => undefined,
   );
   return pending;
+}
+
+function bitwardenPopupShell(event: Electron.IpcMainInvokeEvent) {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const frame = event.senderFrame;
+  if (!owner || !frame) return;
+  const isCurrent = () =>
+    !owner.isDestroyed() &&
+    windowCloseCoordinators.has(owner) &&
+    owner.webContents === event.sender &&
+    frame === event.sender.mainFrame &&
+    isTrustedRendererNavigation(frame.url, productionRendererPath);
+  return isCurrent() ? { owner, isCurrent } : undefined;
 }
 
 function fortinetIPsecEditorOwner(event: Electron.IpcMainInvokeEvent): BrowserWindow {
@@ -11887,7 +12859,11 @@ function registerIpcHandlers(
     const request = parseWorkspaceNodeWriteRequest(value, true);
     return serializeAuthOperation(async () => {
       await requireWorkspaceAuth();
-      return runBackend<{ updated: boolean }>('workspace-node-update', request);
+      const result = await runBackend<{ updated: boolean }>('workspace-node-update', request);
+      if (result.updated && request.id && request.httpIgnoreCertErrors !== true) {
+        webSurfaces.revokeSavedCertificateExceptions(request.id);
+      }
+      return result;
     });
   });
 
@@ -12268,10 +13244,27 @@ function registerIpcHandlers(
       throw new Error('Visual changelog request is invalid.');
     await serializeAuthOperation(requireWorkspaceAuth);
     if (!isTrustedVaultSender(event)) throw new Error('Visual changelog request is invalid.');
-    return runBackend<{ claimed: boolean }>('visual-changelog-claim', {
-      appVersion: app.getVersion(),
-      hasChangelog,
-    });
+    const appVersion = app.getVersion();
+    const result = await runBackend<{ claimed: boolean; upgraded?: boolean }>(
+      'visual-changelog-claim',
+      {
+        appVersion,
+        hasChangelog,
+      },
+    );
+    if (process.platform === 'darwin' && result.upgraded && !event.sender.isDestroyed()) {
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      if (owner) {
+        await showCoordinatedMessageBox(owner, {
+          type: 'info',
+          message: `Wormhole v${appVersion} is now running.`,
+          buttons: ['OK'],
+        }).catch((error: unknown) =>
+          reportWarning('Could not show the update confirmation.', error),
+        );
+      }
+    }
+    return { claimed: result.claimed };
   });
 
   ipcMain.handle('update:check', async (event) => {
@@ -12692,19 +13685,26 @@ function registerIpcHandlers(
     });
   });
 
-  ipcMain.handle('web:bitwarden-popup-open', async (_event, request: unknown) => {
+  ipcMain.handle('web:bitwarden-popup-open', async (event, request: unknown) => {
     if (!isBitwardenPopupOpenRequest(request)) {
       throw new Error('Bitwarden popup request is invalid.');
     }
-    return runAuthorizedOperation(async () => {
-      if (mcpApprovalWindowCoordinator.hasPendingApprovals) return { open: false };
-      return webSurfaces.openBitwardenPopup(request);
-    });
+    const shell = bitwardenPopupShell(event);
+    if (!shell) return { open: false };
+    return runAuthorizedOperation(() =>
+      webSurfaces.openBitwardenPopup(shell.owner, request, shell.isCurrent),
+    );
   });
 
-  ipcMain.handle('web:bitwarden-popup-close', async (_event, sessionId: unknown) => {
+  ipcMain.handle('web:bitwarden-popup-close', async (event, sessionId: unknown) => {
     if (!isSshSessionId(sessionId)) throw new Error('Web session id is invalid.');
-    return afterBitwardenPopupInputEvent(() => webSurfaces.closeBitwardenPopup(sessionId));
+    const shell = bitwardenPopupShell(event);
+    if (!shell) return { open: false };
+    return afterBitwardenPopupInputEvent(() =>
+      shell.isCurrent()
+        ? webSurfaces.closeBitwardenPopupForOwner(shell.owner, sessionId)
+        : Promise.resolve({ open: false as const }),
+    );
   });
 
   ipcMain.handle('tunnel:enter-ipsec-credential', async (event, draftId: unknown, key: unknown) => {
@@ -13248,7 +14248,14 @@ function registerIpcHandlers(
     return serializeAuthOperation(async () => {
       await ensureAuthSession();
       authSession.requireUnlocked();
-      return runBackend<{ updated: boolean }>('workspace-update-node-web-settings', request);
+      const result = await runBackend<{ updated: boolean }>(
+        'workspace-update-node-web-settings',
+        request,
+      );
+      if (result.updated && request.httpIgnoreCertErrors !== true) {
+        webSurfaces.revokeSavedCertificateExceptions(request.nodeId);
+      }
+      return result;
     });
   });
   ipcMain.handle('tree-tooltip:show', (event, request: unknown) => {
@@ -13285,6 +14292,89 @@ function registerIpcHandlers(
       () => webSurfaces.closeForOwner(ownerWindow, request.sessionId),
     );
   });
+  ipcMain.handle('web:bookmark-icons', async (event, value: unknown) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const frame = event.senderFrame;
+    if (
+      !owner ||
+      owner.isDestroyed() ||
+      !windowCloseCoordinators.has(owner) ||
+      !frame ||
+      frame !== event.sender.mainFrame ||
+      !isTrustedRendererNavigation(frame.url, productionRendererPath) ||
+      !Array.isArray(value) ||
+      value.length > bookmarkIconBatchSize
+    )
+      throw new Error('Browser bookmark icon request is invalid.');
+    const lookups = value.map((item: unknown) => {
+      if (
+        !isRecord(item) ||
+        !isSshSessionId(item.id) ||
+        (item.connectionId !== undefined && !isSshSessionId(item.connectionId)) ||
+        typeof item.url !== 'string' ||
+        item.url.length > webMaxUrlLength ||
+        (item.tunnelConfigId !== undefined && !isTunnelID(item.tunnelConfigId))
+      )
+        throw new Error('Browser bookmark icon request is invalid.');
+      return {
+        id: item.id,
+        url: item.url,
+        tunnelConfigId: item.tunnelConfigId,
+        connectionId: item.connectionId,
+      };
+    });
+    return runAuthorizedOperation(() => webSurfaces.readBookmarkIcons(owner, lookups));
+  });
+  ipcMain.handle('web:bookmark-draft', async (event, value: unknown) => {
+    if (!isRecord(value) || !isSshSessionId(value.sessionId) || !isSshSessionId(value.tabId)) {
+      throw new Error('Browser bookmark request is invalid.');
+    }
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (!owner || owner.isDestroyed()) throw new Error('Browser window is unavailable.');
+    const { sessionId, tabId } = value;
+    return serializeAuthOperation(async () => {
+      await requireWorkspaceAuth();
+      return webSurfaces.bookmarkDraft(owner, sessionId, tabId);
+    });
+  });
+  ipcMain.handle('workspace:save-browser-bookmark', async (_event, value: unknown) => {
+    if (
+      !isRecord(value) ||
+      typeof value.name !== 'string' ||
+      value.name.length > 512 ||
+      typeof value.url !== 'string' ||
+      value.url.length > webMaxUrlLength ||
+      (value.id !== undefined && !isSshSessionId(value.id)) ||
+      (value.parentId !== undefined && !isSshSessionId(value.parentId)) ||
+      (value.ownerId !== undefined && !isSshSessionId(value.ownerId)) ||
+      (value.remove !== undefined && typeof value.remove !== 'boolean') ||
+      (value.tunnelConfigId !== undefined && !isTunnelID(value.tunnelConfigId))
+    ) {
+      throw new Error('Browser bookmark is invalid.');
+    }
+    const url = value.url ? bookmarkableBrowserURL(value.url) : undefined;
+    if (value.url && !url) {
+      throw new Error('Enter an HTTP or HTTPS bookmark URL without credentials.');
+    }
+    const request = {
+      id: value.id,
+      name: value.name,
+      url: url?.href ?? '',
+      parentId: value.parentId,
+      ownerId: value.ownerId,
+      remove: value.remove,
+      tunnelConfigId: value.tunnelConfigId,
+    };
+    return serializeAuthOperation(async () => {
+      await requireWorkspaceAuth();
+      const result = await runBackend<{ id: string; originChanged: boolean }>(
+        'browser-bookmark-save',
+        request,
+      );
+      if (result.originChanged) webSurfaces.revokeSavedCertificateExceptions(result.id);
+      return { id: result.id };
+    });
+  });
   ipcMain.handle('web:set-bounds', async (event, request: unknown, ...extra: unknown[]) => {
     if (vaultBackend.isVaultWorkspace && (extra.length !== 0 || !isTrustedVaultSender(event)))
       throw Error('Invalid vault web owner.');
@@ -13305,6 +14395,11 @@ function registerIpcHandlers(
     if (!isWebCommandRequest(request)) throw new Error('Web browser command is invalid.');
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     if (!ownerWindow || ownerWindow.isDestroyed()) return;
+    if (
+      (request.operation === 'certificate-back' || request.operation === 'certificate-continue') &&
+      event.senderFrame !== ownerWindow.webContents.mainFrame
+    )
+      return;
     if (request.operation === 'reconnect-vpn') {
       requireNativeResourcesRunning();
       return runAuthorizedOperation(async () => {
@@ -15332,6 +16427,23 @@ authSession.onUnlocked(() => {
   }
 });
 
+async function collectMemoryCounters() {
+  const { private: privateKiB } = await process.getProcessMemoryInfo();
+  let rendererKiB = 0;
+  let gpuKiB = 0;
+  for (const { type, memory } of app.getAppMetrics()) {
+    if (type === 'Tab') rendererKiB += memory.workingSetSize;
+    if (type === 'GPU') gpuKiB += memory.workingSetSize;
+  }
+  return {
+    privateKiB,
+    rendererKiB,
+    gpuKiB,
+    ...webSurfaces.memoryCounters(),
+    ...sshBackend.memoryCounters(),
+  };
+}
+
 app.whenReady().then(() => {
   if (vaultMigrationBoot.unavailable) {
     dialog.showErrorBox(
@@ -15355,6 +16467,12 @@ app.whenReady().then(() => {
       }),
     );
   }
+  const stopSampling = startMemoryDiagnostics(
+    process.env.WORMHOLE_MEMORY_DIAGNOSTICS === '1',
+    path.join(app.getPath('userData'), 'memory-samples.ndjson'),
+    collectMemoryCounters,
+  );
+  app.once('will-quit', stopSampling);
   recordDiagnostic('INF', 'Application started', {
     version: app.getVersion(),
     platform: process.platform,
@@ -15383,7 +16501,9 @@ app.on('before-quit', (event) => {
   if (quitCleanupStarted) return;
   quitCleanupStarted = true;
   // Auxiliary tooltips have no renderer close-confirmation or teardown handlers.
-  for (const window of BrowserWindow.getAllWindows()) treeTooltips.closeForWindow(window);
+  for (const window of BrowserWindow.getAllWindows()) {
+    treeTooltips.closeForWindow(window);
+  }
   void (async () => {
     if (!(await sshBackend.prepareEditClose())) {
       quitCleanupStarted = false;
@@ -15428,6 +16548,10 @@ app.on('before-quit', (event) => {
       return;
     }
     isQuitting = true;
+    const closingForMacUpdate = process.platform === 'darwin' && Boolean(pendingUpdateQuit);
+    if (closingForMacUpdate) {
+      for (const window of BrowserWindow.getAllWindows()) window.hide();
+    }
     if (startupUpdateTimer) clearTimeout(startupUpdateTimer);
     startupUpdateTimer = undefined;
     if (startupBackgroundTimer) clearTimeout(startupBackgroundTimer);
@@ -15461,7 +16585,23 @@ app.on('before-quit', (event) => {
         reportWarning('Native resource shutdown did not finish cleanly.');
       }
       quitCleanupComplete = true;
-      app.quit();
+      // All edits, browser storage and native sessions have finished closing. A page's
+      // beforeunload handler must not keep the old bundle running during replacement.
+      if (closingForMacUpdate) {
+        try {
+          if (Notification.isSupported()) {
+            new Notification({
+              title: 'Wormhole update ready in Finder',
+              body: 'Drag Wormhole to Applications, then reopen it from Applications.',
+            }).show();
+          }
+        } catch (error) {
+          reportWarning('Could not show the update notification.', error);
+        }
+        app.exit(0);
+      } else {
+        app.quit();
+      }
       settleUpdateQuit();
     }
   })().catch(() => {

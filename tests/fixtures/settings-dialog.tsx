@@ -673,8 +673,9 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     for (const currentVersion of [
       version.replace(/0$/, '1'),
       `${version}-preview.1`,
-      '2.5.0',
       '0.0.0',
+      '2.5.0',
+      '2.5.6',
     ]) {
       let checked = false;
       await mountApp({
@@ -689,24 +690,42 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
       assert.equal(carousel(), null);
     }
 
+    if (!slides.length) {
+      let checked = false;
+      await mountApp({
+        currentVersion: version,
+        claimVisualChangelog: async (hasChangelog) => {
+          checked = true;
+          assert.equal(hasChangelog, false);
+          return { claimed: false };
+        },
+      });
+      assert.equal(checked, true, 'Record the release without a changelog');
+      assert.equal(carousel(), null);
+      return;
+    }
+
     await mountApp({ currentVersion: version, claimVisualChangelog: checkVisualChangelog });
     await waitFor(() => carousel() !== null, 'Changelog did not open for its release');
     assert.equal(claims, 1, 'StrictMode must send one claim');
     assert.equal(overlayState(), 'true', 'Native session surfaces must stay below the dialog');
-    assert.equal(title(), slides[0].title);
-    if (slides.length === 1) assert.equal(button('Back'), undefined);
-    else assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
+    assert.equal(title(), slides[0]!.title);
     const bounds = carousel()!.getBoundingClientRect();
     assert.ok(bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0);
 
     if (slides.length > 1) {
+      assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
       await clickElement(button('Next'));
       assert.equal(title(), slides[1]!.title, 'Next must advance the carousel');
       await clickElement(button('Back'));
-      assert.equal(title(), slides[0].title, 'Back must show the previous slide');
+      assert.equal(title(), slides[0]!.title, 'Back must show the previous slide');
       await keypress('Right');
       assert.equal(title(), slides[1]!.title, 'Arrow navigation must retain focus after Back');
+    } else {
+      assert.equal(button('Back'), undefined);
+      assert.equal(button('Next'), undefined);
     }
+
     await clickElement(carousel()!.querySelector('[data-slot="dialog-close"]')!);
     await waitFor(() => carousel() === null, 'The close button did not dismiss the changelog');
     assert.equal(overlayState(), 'false');
@@ -824,7 +843,9 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
       const image = carousel()!.querySelector('img')!;
       await image.decode();
       assert.equal(image.currentSrc, poster, 'Reduced motion must select the static GIF preview');
-      await clickElement(button('Next'));
+      assert.equal(button('Back').getAttribute('aria-disabled'), 'true');
+      await keypress('Right');
+      assert.equal(title(), 'Video preview');
       const player = carousel()!.querySelector('video')!;
       assert.equal(player.controls, true);
       assert.equal(player.autoplay, false);
@@ -1155,6 +1176,23 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
     Date.now = () => realDateNow() + timeOffset;
     try {
       await mountApp({ theme: 'dark', authConfigured: true, idleTimeoutMinutes: 1, pinned: true });
+      const api = window.wormhole!;
+      const cli = await api.readBitwardenCli();
+      api.readBitwardenCli = async () => ({
+        ...cli,
+        enabled: true,
+        installed: { version: 'test', path: 'bw' },
+      });
+      const pendingVaultStatuses: Array<(status: WormholeBitwardenCliStatus) => void> = [];
+      let currentUnlock = false;
+      api.refreshBitwardenCliStatus = () =>
+        currentUnlock
+          ? Promise.resolve({
+              status: 'Locked',
+              userEmail: 'current@example.test',
+              serverUrl: null,
+            })
+          : new Promise((resolve) => pendingVaultStatuses.push(resolve));
       await clickElement(query('nav[aria-label="Main navigation"] button[aria-label="Settings"]')!);
       await waitFor(() => dialog() !== null, 'Settings did not open before idle lock');
       const selectSettingsTab = (name: string) =>
@@ -1241,6 +1279,11 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
         '16px',
       );
 
+      assert.ok(
+        pendingVaultStatuses.length > 0,
+        'Expected an in-flight Bitwarden refresh from the old unlock',
+      );
+      currentUnlock = true;
       const lockInput = query<HTMLInputElement>('dialog[open] #auth-secret')!;
       await setInputValue(lockInput, '1234');
       await clickElement(
@@ -1272,6 +1315,17 @@ window.runSettingsDialogTests = async (mode: 'desktop' | 'compact') => {
         resolveToken('retired-test-token');
       });
       assert.ok(!document.body.textContent?.includes('retired-selection.json'));
+      await selectSettingsTab('Extensions');
+      await waitFor(
+        () => Boolean(dialog()?.textContent?.includes('current@example.test')),
+        'Fresh Bitwarden status missing after unlock',
+      );
+      await React.act(async () => {
+        for (const resolve of pendingVaultStatuses)
+          resolve({ status: 'Unlocked', userEmail: 'retired@example.test', serverUrl: null });
+      });
+      assert.ok(dialog()!.textContent!.includes('current@example.test'));
+      assert.ok(!dialog()!.textContent!.includes('retired@example.test'));
       await selectSettingsTab('MCP');
       assert.equal(query<HTMLInputElement>('#settings-mcp-token')!.value, '');
       assert.equal(discards, 0);

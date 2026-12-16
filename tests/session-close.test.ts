@@ -262,6 +262,14 @@ test('middle-click closes tabs without waiting for native teardown or restoring 
       key: 'ArrowRight', altKey: true, shiftKey: true, bubbles: true, cancelable: true,
     })));
     assert.equal(document.querySelectorAll('[role="tablist"]').length, 2);
+    for (const list of document.querySelectorAll('[role="tablist"]')) {
+      const tabs = list.closest('[data-session-tab-bar]').querySelectorAll('[role="tab"]');
+      const ids = Array.from(tabs, tab => tab.id);
+      assert.ok(tabs.length > 0);
+      assert.ok([...tabs].every(tab => tab.id && document.getElementById(tab.id) === tab));
+      assert.equal(list.getAttribute('aria-owns'), ids.join(' '));
+      assert.ok(!list.querySelector('button'));
+    }
     assert.equal(document.querySelector('[data-surface="b"]'), surface, 'moving panes remounted the live session');
     const keypress = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true });
     surface.dispatchEvent(keypress);
@@ -413,7 +421,7 @@ test('middle-click closes tabs without waiting for native teardown or restoring 
           window.webContents.sendInputEvent({ type: 'mouseUp', button, x, y, clickCount: 1 });
         });
         try {
-          await window.loadURL('data:text/html,<style>section { position:relative; height:600px; } [role=group] { position:absolute; } button { min-width:80px; min-height:30px; } [role=tablist], [data-session-tab-index] { display:flex; }</style><div id="root"></div>');
+          await window.loadURL('data:text/html,<style>section { position:relative; height:600px; } [role=group][aria-label^="Session pane "] { position:absolute; } button { min-width:80px; min-height:30px; } [role=tablist], [data-session-tab-index] { display:flex; }</style><div id="root"></div>');
           window.webContents.debugger.attach('1.3');
           await window.webContents.debugger.sendCommand('Profiler.enable');
           await window.webContents.debugger.sendCommand('Profiler.startPreciseCoverage', { callCount: true, detailed: true });

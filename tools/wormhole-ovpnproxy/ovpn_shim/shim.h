@@ -77,6 +77,12 @@ int ovpn_wait_connected(ovpn_client_t* c, char* out_cidr_buf, int out_cidr_buf_l
 // without OpenVPN3.
 int ovpn_get_dns(ovpn_client_t* c, char* out_buf, int out_len);
 
+// Complete newline-delimited route snapshot from the negotiated TUN. An invalid
+// or oversized snapshot fails closed. A reconnect requires a fresh snapshot.
+int ovpn_get_browser_routes(ovpn_client_t* c, char* buf, int len);
+// With wait=1, block until the original TUN is retired or the session ends.
+int ovpn_browser_routes_active(ovpn_client_t* c, int wait);
+
 // Wait up to timeout_ms for the next outbound IP packet from the tunnel (server ->
 // client direction in netstack terms) and copy it into buf. Returns the number of
 // bytes written, 0 on timeout (caller re-polls), or -1 if the shim is shutting down.

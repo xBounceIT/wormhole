@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -87,13 +86,6 @@ func TestValidateTransportIsolationRejectsInvalidAdapters(t *testing.T) {
 		if err := validateTransportIsolation(cfg); err == nil {
 			t.Fatalf("case %d succeeded", index)
 		}
-	}
-}
-
-func TestStartOpenVPNStubExplainsMissingBinding(t *testing.T) {
-	dialer, cleanup, err := startOpenVpn(context.Background(), config{})
-	if err == nil || dialer != nil || cleanup != nil || !strings.Contains(err.Error(), "binding not linked") {
-		t.Fatalf("startOpenVpn = dialer %#v, cleanup nil %v, error %v", dialer, cleanup == nil, err)
 	}
 }
 

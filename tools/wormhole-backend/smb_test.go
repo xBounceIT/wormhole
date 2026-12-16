@@ -1,17 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	smb2 "github.com/cloudsoda/go-smb2"
 	"github.com/pkg/sftp"
 	"github.com/stretchr/testify/require"
 )
@@ -53,10 +58,11 @@ func TestSMBAddress(t *testing.T) {
 }
 
 type smbTestFS struct {
-	root    string
-	ctx     context.Context
-	failure string
-	link    string
+	root     string
+	ctx      context.Context
+	failure  string
+	link     string
+	cloudDir string
 }
 
 func (fs smbTestFS) WithContext(ctx context.Context) smbFilesystem { fs.ctx = ctx; return fs }
@@ -102,6 +108,10 @@ func (fs smbTestFS) Lstat(name string) (os.FileInfo, error) {
 	info, err := os.Lstat(fs.local(name))
 	if err == nil && name == fs.link {
 		return smbLinkInfo{info}, nil
+	}
+	if err == nil && name == fs.cloudDir {
+		// Native FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT.
+		return &smb2.FileStat{FileName: info.Name(), FileAttributes: 0x10 | 0x400, ReparsePointTag: smb2.IOReparseTagCloud}, nil
 	}
 	return info, err
 }
@@ -181,6 +191,84 @@ func TestSMBBrowserAndTransfers(t *testing.T) {
 	transport.close()
 	require.Error(t, transport.checkAlive())
 	require.Error(t, client.Wait())
+}
+
+func TestSMBQueuedCopyRoundTripThroughSyncedFolders(t *testing.T) {
+	local, cloud := t.TempDir(), t.TempDir()
+	makeAlias := func(target, link string) {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			// A directory junction can be created without Windows developer mode.
+			cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+				"New-Item -ItemType Junction -Path $env:WORMHOLE_TEST_LINK -Target $env:WORMHOLE_TEST_TARGET -ErrorAction Stop | Out-Null")
+			cmd.Env = append(os.Environ(), "WORMHOLE_TEST_LINK="+link, "WORMHOLE_TEST_TARGET="+target)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+		} else {
+			require.NoError(t, os.Symlink(target, link))
+		}
+	}
+	makeAlias(cloud, filepath.Join(local, "OneDrive"))
+	entries, _, err := readLocalDirectory(local)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.True(t, entries[0].IsDirectory)
+	require.True(t, entries[0].IsSymbolicLink)
+
+	remote := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(remote, "OneDrive"), 0o700))
+	transport := smbTestTransport(t, smbTestFS{root: remote, cloudDir: "OneDrive"})
+	client, err := transport.newClient(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	native := &sshNativeSession{id: "smb", smb: transport, sftpClient: client}
+	output := &synchronizedBuffer{}
+	server := &sshServer{
+		output:    &sshEventWriter{encoder: json.NewEncoder(output)},
+		sessions:  map[string]*sshNativeSession{native.id: native},
+		transfers: make(map[string]*sshSftpTransfer),
+	}
+	t.Cleanup(func() { server.cancelTransfersForSession(native.id); server.transferWG.Wait() })
+	data := bytes.Repeat([]byte("SMB"), sshSftpTransferBuffer+1)
+	source := filepath.Join(local, "original")
+	target := filepath.Join(cloud, "report")
+	require.NoError(t, os.WriteFile(source, data, 0o600))
+	require.NoError(t, os.WriteFile(target, []byte("previous"), 0o600))
+	for _, command := range []sshWireCommand{
+		{SessionID: native.id, TransferID: "upload", Direction: "local-to-remote", DestinationPath: "/OneDrive",
+			Items: []sshSftpTransferItem{{SourcePath: source, Name: "report"}}},
+		{SessionID: native.id, TransferID: "download", Direction: "remote-to-local", DestinationPath: entries[0].FullPath,
+			Items: []sshSftpTransferItem{{SourcePath: "/OneDrive/report", Name: "report"}}},
+	} {
+		server.sftpTransfer(command)
+		if command.TransferID == "download" {
+			conflict := waitSftpTestEvent(t, output, func(e sshWireEvent) bool { return e.Type == "sftp.conflict" })
+			got, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, "previous", string(got))
+			server.sftpTransferDecision(sshWireCommand{SessionID: native.id, TransferID: command.TransferID, ItemID: conflict.ItemID, Decision: "overwrite"})
+		}
+		terminal := waitSftpTestEvent(t, output, func(e sshWireEvent) bool {
+			return e.TransferID == command.TransferID && strings.HasPrefix(e.TransferState, "batch-")
+		})
+		require.Equal(t, "batch-completed", terminal.TransferState, terminal.Error)
+		var states []string
+		for _, e := range decodeSSHEvents(t, output.Bytes()) {
+			if e.TransferID == command.TransferID && e.Type == "sftp.transfer" {
+				states = append(states, e.TransferState)
+				if e.TransferState == "completed" {
+					require.EqualValues(t, len(data), e.BytesTransferred)
+				}
+			}
+		}
+		require.Subset(t, states, []string{"running", "progress", "completed"})
+	}
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(data, got))
+
+	makeAlias(t.TempDir(), filepath.Join(cloud, "nested"))
+	require.Error(t, validateLocalTransferDestinationParents(filepath.Join(cloud, "nested", "report")))
 }
 
 func TestSMBHandlerErrorsAndBounds(t *testing.T) {

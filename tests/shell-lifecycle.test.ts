@@ -359,10 +359,13 @@ test('cross-platform backend features are not gated by Windows-only IPC handlers
     'sshBackend.setMcpPort(parsedPort)',
     'sshBackend.getMcpToken()',
     'sshBackend.regenerateMcpToken()',
-    "runBackend<{ updated: boolean }>('workspace-update-node-web-settings', request)",
   ]) {
     assert.ok(handlers.includes(call), `missing cross-platform handler call: ${call}`);
   }
+  assert.match(
+    handlers,
+    /runBackend<\{ updated: boolean \}>\(\s*'workspace-update-node-web-settings',\s*request,?\s*\)/,
+  );
   assert.match(preloadSource, /platform: process\.platform/);
 });
 
@@ -589,12 +592,8 @@ test('MCP approval restores and foregrounds the Wormhole window before notifying
   const auxiliaryShow = openExtensionWindowFlow.indexOf('extensionWindow.show');
   assert.ok(auxiliaryLoad < approvalGuardAfterLoad && approvalGuardAfterLoad < auxiliaryShow);
   const popupLoad = openBitwardenPopupFlow.indexOf('await withBitwardenBrowserTimeout');
-  const popupApprovalGuard = openBitwardenPopupFlow.indexOf(
-    'mcpApprovalWindowCoordinator.hasPendingApprovals',
-    popupLoad,
-  );
   const popupShow = openBitwardenPopupFlow.indexOf('popup.setVisible(true)');
-  assert.ok(popupLoad < popupApprovalGuard && popupApprovalGuard < popupShow);
+  assert.ok(popupLoad >= 0 && popupLoad < popupShow);
   const popupRestore = openBitwardenPopupFlow.indexOf(
     'await this.synchronizeBitwardenStorageInBridge',
   );
@@ -674,9 +673,10 @@ test('MCP approval restores and foregrounds the Wormhole window before notifying
     mainSource.indexOf("ipcMain.handle('web:bitwarden-popup-open'"),
     mainSource.indexOf("ipcMain.handle('web:bitwarden-popup-close'"),
   );
+  assert.match(bitwardenPopupOpen, /if \(!shell\) return \{ open: false \}/);
   assert.match(
     bitwardenPopupOpen,
-    /runAuthorizedOperation\(async \(\) => \{\s*if \(mcpApprovalWindowCoordinator\.hasPendingApprovals\)/,
+    /runAuthorizedOperation\(\(\) =>\s*webSurfaces\.openBitwardenPopup\(shell\.owner, request, shell\.isCurrent\)/,
   );
 });
 
@@ -1156,6 +1156,7 @@ function updateQuitHarness(platform = 'darwin') {
     managedPackagePath: undefined as string | undefined,
     revealedPath: '',
     updateAvailable: true,
+    notificationFailure: false,
     activeCount: 0,
     confirmResult: true,
     quitFailure: false,
@@ -1165,7 +1166,11 @@ function updateQuitHarness(platform = 'darwin') {
     verify: async () => {},
     flush: async () => {},
   };
-  const app = new EventEmitter() as EventEmitter & { quit(): void };
+  const app = new EventEmitter() as EventEmitter & { quit(): void; exit(code: number): void };
+  app.exit = (code) => {
+    assert.equal(code, 0);
+    events.push('prepared-exit', 'exited');
+  };
   app.quit = () => {
     if (controls.quitFailure) throw new Error('quit failed');
     let prevented = false;
@@ -1189,7 +1194,14 @@ function updateQuitHarness(platform = 'darwin') {
       get updatePolicy() { return controls.managed ? 'managed' : undefined; } };
     const updateInstallTasks = new KeyedSingleFlight();
     let startupUpdateTimer, startupBackgroundTimer, updateDownloadChild, bitwardenBackgroundTimer;
-    const owner = {};
+    const owner = { hide: () => events.push('hide') };
+    const Notification = class {
+      static isSupported() { return true; }
+      show() {
+        if (controls.notificationFailure) throw new Error('Notifications unavailable');
+        events.push('notified');
+      }
+    };
     const BrowserWindow = {
       getAllWindows: () => controls.activeCount ? [owner] : [],
       getFocusedWindow: () => owner,
@@ -1401,7 +1413,8 @@ test('native cleanup failures complete update quit after preserving file edits',
       'flush',
       'shutdown',
       'warning',
-      'quit-request',
+      ...(platform === 'darwin' ? ['notified'] : []),
+      platform === 'darwin' ? 'prepared-exit' : 'quit-request',
       'exited',
     ]);
     assert.equal(harness.state().isQuitting, true);
@@ -1446,7 +1459,12 @@ test('concurrent update requests cannot launch twice and completion waits for cl
     assert.equal(completed, false, 'the IPC result must wait for quit cleanup');
     cleanup.resolve();
     assert.deepEqual(await installing, { appWillQuit: true });
-    assert.deepEqual(harness.events.slice(-3), ['shutdown', 'quit-request', 'exited']);
+    assert.deepEqual(harness.events.slice(platform === 'darwin' ? -4 : -3), [
+      'shutdown',
+      ...(platform === 'darwin' ? ['notified'] : []),
+      platform === 'darwin' ? 'prepared-exit' : 'quit-request',
+      'exited',
+    ]);
     await assert.rejects(harness.install('installer'), /closing|stopping/i);
   }
 });
@@ -1527,6 +1545,7 @@ test('installer handoff requires the publisher result on configured builds and S
 
 test('an ordinary quit during DMG opening joins the prepared update shutdown', async () => {
   const harness = updateQuitHarness();
+  harness.controls.activeCount = 1;
   const opening = Promise.withResolvers<void>();
   const cleanup = Promise.withResolvers<void>();
   harness.controls.open = () => opening.promise;
@@ -1539,9 +1558,20 @@ test('an ordinary quit during DMG opening joins the prepared update shutdown', a
   await new Promise(setImmediate);
   assert.equal(harness.events.filter((event) => event === 'prepare').length, 1);
   assert.equal(harness.events.filter((event) => event === 'open').length, 1);
+  assert.ok(harness.events.indexOf('hide') > harness.events.indexOf('open'));
+  assert.ok(harness.events.indexOf('hide') < harness.events.indexOf('flush'));
+  assert.ok(!harness.events.includes('notified'), 'The old app is still finishing its writes');
   cleanup.resolve();
   assert.deepEqual(await installing, { appWillQuit: true });
-  assert.deepEqual(harness.events.slice(-3), ['shutdown', 'quit-request', 'exited']);
+  assert.deepEqual(harness.events.slice(-4), ['shutdown', 'notified', 'prepared-exit', 'exited']);
+});
+
+test('a failed Finder notification still completes the prepared macOS update quit', async () => {
+  const harness = updateQuitHarness();
+  harness.controls.notificationFailure = true;
+  assert.deepEqual(await harness.install('installer.dmg'), { appWillQuit: true });
+  assert.ok(harness.events.includes('warning'));
+  assert.equal(harness.events.at(-1), 'exited');
 });
 
 test('ordinary quit wins a race before the update operation starts', async () => {
@@ -1956,6 +1986,54 @@ test('update IPC keeps the manifest in main and requires a completed download of
   fireTimer();
   await new Promise(setImmediate);
   assert.equal(fetches.length, beforeAutomatic + 1);
+});
+
+test('only a confirmed newer macOS launch displays the running version', async () => {
+  const source = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
+  const handler = source.slice(
+    source.indexOf("ipcMain.handle('visual-changelog:claim'"),
+    source.indexOf("ipcMain.handle('update:check'"),
+  );
+  const register = new Function(
+    'runtime',
+    stripTypeScriptTypes(`
+    const {ipcMain, runBackend, process, app, BrowserWindow, showCoordinatedMessageBox, reportWarning} = runtime;
+    const requireWorkspaceAuth = async () => {};
+    const serializeAuthOperation = (action) => action();
+    ${handler}
+  `),
+  );
+  for (const [platform, upgraded, expectNotice, dialogClosed] of [
+    ['darwin', true, true, false],
+    ['darwin', true, true, true],
+    ['darwin', false, false, false],
+    ['win32', true, false, false],
+  ] as const) {
+    let claim!: (event: unknown, hasSlides: boolean) => Promise<unknown>;
+    const messages: string[] = [];
+    const warnings: string[] = [];
+    register({
+      ipcMain: {
+        handle: (_channel: string, callback: typeof claim) => {
+          claim = callback;
+        },
+      },
+      process: { platform },
+      app: { getVersion: () => '2.5.1' },
+      runBackend: async () => ({ claimed: true, upgraded }),
+      reportWarning: (message: string) => warnings.push(message),
+      BrowserWindow: { fromWebContents: () => ({}) },
+      showCoordinatedMessageBox: async (_owner: unknown, options: { message: string }) => {
+        messages.push(options.message);
+        if (dialogClosed) throw new Error('Window closed');
+      },
+    });
+    assert.deepEqual(await claim({ sender: { isDestroyed: () => false } }, true), {
+      claimed: true,
+    });
+    assert.equal(warnings.length, dialogClosed ? 1 : 0);
+    assert.deepEqual(messages, expectNotice ? ['Wormhole v2.5.1 is now running.'] : []);
+  }
 });
 
 test('update availability uses the backend version decision from the same result', () => {

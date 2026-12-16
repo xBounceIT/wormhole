@@ -661,3 +661,25 @@ func TestPostAuthXMLSurfacesRequestTransportBodySizeAndStatusErrors(t *testing.T
 		t.Fatalf("status error = %v", err)
 	}
 }
+
+func TestBrowserCSTPAdvertisedRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		headers string
+		split   bool
+	}{
+		{"X-CSTP-Split-Include: 10.0.0.0/255.0.0.0", true},
+		{"X-CSTP-Split-Include: 10.0.0.0/8\r\nX-CSTP-Netmask: malformed", false},
+		{"X-CSTP-Split-Exclude: 1.1.1.0/24", true}, {"X-CSTP-Split-Include: 0.0.0.0/0", false},
+		{"X-CSTP-Split-Include: 10.0.0.0/8\r\nX-CSTP-Split-Include: bad", false},
+		{"X-CSTP-Split-Include: 10.0.0.0/8\r\nX-CSTP-Dynamic-Split-Include-Domains: apps.example.com", false},
+	} {
+		wire := "HTTP/1.1 200 CONNECTED\r\nX-CSTP-Address: 9.9.9.2\r\nX-CSTP-Netmask: 255.255.255.0\r\nX-CSTP-DNS: 8.8.8.8\r\n" + tc.headers + "\r\n\r\n"
+		s, err := readCstpConnectResponse(bufio.NewReader(strings.NewReader(wire)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (s.browserRoutes != nil) != tc.split || tc.split && (!s.browserRoutes.Direct(netip.MustParseAddr("1.1.1.1")) || s.browserRoutes.Direct(netip.MustParseAddr("8.8.8.8")) || s.browserRoutes.Direct(netip.MustParseAddr("9.9.9.3"))) {
+			t.Fatalf("wrong policy for %s", tc.headers)
+		}
+	}
+}

@@ -35,5 +35,9 @@ export const latestRelease: VisualChangelogRelease = {
 };
 
 export function getVisualChangelog(currentVersion: string): VisualChangelogRelease | null {
-  return currentVersion === latestRelease.version ? latestRelease : null;
+  const {
+    version,
+    slides: [first, ...rest],
+  } = latestRelease;
+  return currentVersion === version && first ? { version, slides: [first, ...rest] } : null;
 }

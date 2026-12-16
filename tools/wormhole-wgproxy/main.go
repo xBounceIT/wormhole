@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -28,7 +29,9 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,6 +42,7 @@ import (
 )
 
 type config struct {
+	BrowserSplitTunnel  bool     `json:"browser_split_tunnel"`
 	InterfacePrivateKey string   `json:"interface_private_key"`
 	InterfaceAddress    string   `json:"interface_address"`
 	Mtu                 *int     `json:"mtu"`
@@ -116,26 +120,9 @@ func run(mock bool) error {
 	}
 	defer cleanup()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("socks5 listen: %w", err)
-	}
-	defer ln.Close()
-
-	port := ln.Addr().(*net.TCPAddr).Port
-	fmt.Fprintf(os.Stdout, "READY %d\n", port)
-	// os.Stdout is *os.File, not an interface — calling Sync directly. Best-effort: when
-	// stdout is a pipe (the parent's redirected stream) Sync returns an error that's safe
-	// to ignore; the Fprintf above has already buffered the line into the OS pipe.
-	_ = os.Stdout.Sync()
-	logf("socks5 listening on 127.0.0.1:%d", port)
-
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-
-	return sockstun.Serve(ctx, ln, dial, stderrLogger{})
+	return sockstun.ServeEndpoints(ctx, os.Stdout, dial, nil, func(ctx context.Context, ln net.Listener, dial sockstun.Dialer) error {
+		return sockstun.Serve(ctx, ln, dial, stderrLogger{})
+	})
 }
 
 func readConfig() (config, error) {
@@ -251,7 +238,114 @@ func startWireGuardWithBind(ctx context.Context, cfg config, newBind func() conn
 	cleanup := func() {
 		dev.Close()
 	}
-	return tnetDialer{tnet}, cleanup, nil
+	vpn := tnetDialer{tnet}
+	if !cfg.BrowserSplitTunnel {
+		return vpn, cleanup, nil
+	}
+	var include []netip.Prefix
+	for _, value := range cfg.AllowedIps {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(value))
+		if err != nil {
+			return vpn, cleanup, nil
+		}
+		if prefix.Addr().Is4() == ifaceAddr.Is4() {
+			include = append(include, prefix)
+		}
+	}
+	outer, _ := netip.ParseAddrPort(endpointHostPort)
+	protected := append([]netip.Addr{ifaceAddr, outer.Addr()}, dnsAddrs...)
+	routes := sockstun.RoutesFromPrefixes(include, nil, protected)
+	if routes == nil {
+		return vpn, cleanup, nil
+	}
+	if subnet, err := netip.ParsePrefix(strings.TrimSpace(cfg.InterfaceAddress)); err == nil {
+		routes.Protect(subnet)
+	}
+	watch, stop := context.WithCancel(ctx)
+	var gate sockstun.DirectGate
+	var lock sync.Mutex
+	ready := make(chan struct{})
+	var current context.Context
+	refresh := func() (context.Context, <-chan struct{}) {
+		lock.Lock()
+		defer lock.Unlock()
+		var status peerHandshake
+		ok := dev.IpcGetOperation(&status) == nil && status.current(time.Now())
+		next := gate.Set(watch, ok)
+		if current == nil && next != nil {
+			close(ready)
+		}
+		if current != nil && next == nil {
+			ready = make(chan struct{})
+		}
+		current = next
+		return current, ready
+	}
+	var peerKey device.NoisePublicKey
+	if err := peerKey.FromHex(pubHex); err != nil {
+		stop()
+		cleanup()
+		return nil, nil, err
+	}
+	peer := dev.LookupPeer(peerKey)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-watch.Done():
+				return
+			case <-tick.C:
+				refresh()
+			}
+		}
+	}()
+	lookup := sockstun.LookupBrowserDNS(vpn, dnsAddrs, ifaceAddr.Is4(), ifaceAddr.Is6())
+	acquire := func(request context.Context) context.Context {
+		current, authenticated := refresh()
+		if current != nil || watch.Err() != nil || request.Err() != nil || peer == nil {
+			return current
+		}
+		// A numeric destination may be the first packet of an idle session. Only
+		// the authenticated handshake goes to the peer while the route is closed.
+		if err := peer.SendHandshakeInitiation(false); err != nil {
+			return nil
+		}
+		select {
+		case <-request.Done():
+			return nil
+		case <-watch.Done():
+			return nil
+		case <-authenticated:
+			current, _ := refresh()
+			return current
+		}
+	}
+	return sockstun.WithBrowserRoutes(vpn, routes, lookup, acquire), func() { stop(); <-done; cleanup() }, nil
+}
+
+// IpcGetOperation writes a single device snapshot. Retain only the handshake
+// timestamp for this sidecar's one peer; never stringify or log the full UAPI.
+type peerHandshake int64
+
+func (p *peerHandshake) Write(buf []byte) (int, error) {
+	for line := range bytes.Lines(buf) {
+		stamp, ok := bytes.CutPrefix(line, []byte("last_handshake_time_sec="))
+		if ok {
+			sec, err := strconv.ParseInt(string(bytes.TrimSpace(stamp)), 10, 64)
+			if err != nil {
+				return 0, err
+			}
+			*p = peerHandshake(sec)
+		}
+	}
+	return len(buf), nil
+}
+func (p peerHandshake) current(now time.Time) bool {
+	age := now.Sub(time.Unix(int64(p), 0))
+	return p > 0 && age >= 0 && age < device.RejectAfterTime
 }
 
 type tnetDialer struct{ tnet *netstack.Net }

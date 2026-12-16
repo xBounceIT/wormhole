@@ -11,6 +11,11 @@ Existing `Share.Rename` keeps its replacement behavior. `File.CloseContext`
 allows bounded cleanup after an operation context has been cancelled, retaining
 the original `Close` behavior for existing callers.
 
+The file operations used by the browser allow concurrent read, write and delete
+sharing so a sync provider can hold an open handle during an upload. Rename
+briefly retries explicit sharing violations. Directory queries size the
+requested response to the credits actually available on the connection.
+
 `wormhole_test.go` checks actual CREATE, SET_INFO and CLOSE requests against an
 in-memory SMB peer, including cancellation and bounded cleanup. From
 `tools/wormhole-backend`, run:

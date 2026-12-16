@@ -255,6 +255,9 @@ func (fs *Share) Open(name string) (*File, error) {
 	return fs.OpenFile(name, os.O_RDONLY, 0)
 }
 
+// Permit sync providers to read, update and rename files while a handle is open.
+const fileShareAll = smb2.FILE_SHARE_READ | smb2.FILE_SHARE_WRITE | smb2.FILE_SHARE_DELETE
+
 func (fs *Share) OpenFile(name string, flag int, perm os.FileMode) (*File, error) {
 	name = normPath(name)
 
@@ -278,8 +281,6 @@ func (fs *Share) OpenFile(name string, flag int, perm os.FileMode) (*File, error
 		access &^= smb2.GENERIC_WRITE
 		access |= smb2.FILE_APPEND_DATA
 	}
-
-	sharemode := uint32(smb2.FILE_SHARE_READ | smb2.FILE_SHARE_WRITE)
 
 	var createmode uint32
 	switch {
@@ -307,7 +308,7 @@ func (fs *Share) OpenFile(name string, flag int, perm os.FileMode) (*File, error
 		SmbCreateFlags:       0,
 		DesiredAccess:        access,
 		FileAttributes:       attrs,
-		ShareAccess:          sharemode,
+		ShareAccess:          fileShareAll,
 		CreateDisposition:    createmode,
 		CreateOptions:        smb2.FILE_SYNCHRONOUS_IO_NONALERT,
 		Mapping:              fs.mapping,
@@ -337,7 +338,7 @@ func (fs *Share) Mkdir(name string, perm os.FileMode) error {
 		SmbCreateFlags:       0,
 		DesiredAccess:        smb2.FILE_WRITE_ATTRIBUTES,
 		FileAttributes:       smb2.FILE_ATTRIBUTE_NORMAL,
-		ShareAccess:          smb2.FILE_SHARE_READ | smb2.FILE_SHARE_WRITE,
+		ShareAccess:          fileShareAll,
 		CreateDisposition:    smb2.FILE_CREATE,
 		CreateOptions:        smb2.FILE_DIRECTORY_FILE,
 		Mapping:              fs.mapping,
@@ -440,7 +441,7 @@ func (fs *Share) remove(name string) error {
 		SmbCreateFlags:       0,
 		DesiredAccess:        smb2.DELETE,
 		FileAttributes:       0,
-		ShareAccess:          smb2.FILE_SHARE_DELETE,
+		ShareAccess:          fileShareAll,
 		CreateDisposition:    smb2.FILE_OPEN,
 		CreateOptions:        smb2.FILE_OPEN_REPARSE_POINT,
 		Mapping:              fs.mapping,
@@ -473,6 +474,23 @@ func (fs *Share) RenameNoReplace(oldpath, newpath string) error {
 	return fs.rename(oldpath, newpath, false)
 }
 
+// Sync providers can briefly open a newly closed file without delete sharing.
+// Retry only a definitive server refusal, never an ambiguous transport failure.
+func retrySharingViolation(ctx context.Context, operation func() error) error {
+	for delay := 50 * time.Millisecond; ; delay *= 2 {
+		err := operation()
+		re, ok := err.(*ResponseError)
+		if !ok || erref.NtStatus(re.Code) != erref.STATUS_SHARING_VIOLATION || delay > 800*time.Millisecond {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
 func (fs *Share) rename(oldpath, newpath string, replace bool) error {
 	oldpath = normPath(oldpath)
 	newpath = normPath(newpath)
@@ -492,13 +510,18 @@ func (fs *Share) rename(oldpath, newpath string, replace bool) error {
 		SmbCreateFlags:       0,
 		DesiredAccess:        smb2.DELETE,
 		FileAttributes:       smb2.FILE_ATTRIBUTE_NORMAL,
-		ShareAccess:          smb2.FILE_SHARE_DELETE,
+		ShareAccess:          fileShareAll,
 		CreateDisposition:    smb2.FILE_OPEN,
 		CreateOptions:        smb2.FILE_OPEN_REPARSE_POINT,
 		Mapping:              fs.mapping,
 	}
 
-	f, err := fs.createFile(oldpath, create, false)
+	var f *File
+	err := retrySharingViolation(fs.ctx, func() error {
+		var err error
+		f, err = fs.createFile(oldpath, create, false)
+		return err
+	})
 	if err != nil {
 		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
 	}
@@ -514,8 +537,11 @@ func (fs *Share) rename(oldpath, newpath string, replace bool) error {
 		},
 	}
 
-	err = f.setInfo(info)
-	if e := f.close(); err == nil {
+	err = retrySharingViolation(fs.ctx, func() error { return f.setInfo(info) })
+	// Cancellation during a sharing violation still leaves an open remote handle.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(fs.ctx), 2*time.Second)
+	defer cancel()
+	if e := f.closeContext(cleanup); err == nil {
 		err = e
 	}
 	if err != nil {
@@ -624,7 +650,7 @@ func (fs *Share) Lstat(name string) (os.FileInfo, error) {
 		SmbCreateFlags:       0,
 		DesiredAccess:        smb2.FILE_READ_ATTRIBUTES,
 		FileAttributes:       smb2.FILE_ATTRIBUTE_NORMAL,
-		ShareAccess:          smb2.FILE_SHARE_READ | smb2.FILE_SHARE_WRITE,
+		ShareAccess:          fileShareAll,
 		CreateDisposition:    smb2.FILE_OPEN,
 		CreateOptions:        smb2.FILE_OPEN_REPARSE_POINT,
 		Mapping:              fs.mapping,
@@ -2205,25 +2231,22 @@ func (f *File) ioctl(req *smb2.IoctlRequest) (output []byte, err error) {
 }
 
 func (f *File) readdir(pattern string) (fi []os.FileInfo, err error) {
+	// A busy share can grant fewer credits than the negotiated transaction
+	// maximum needs. Advertise only the response size covered by those credits.
+	charge, payloadSize, err := f.fs.borrowCredits(f.maxTransactSize())
+	if err != nil {
+		return nil, err
+	}
 	req := &smb2.QueryDirectoryRequest{
 		FileInfoClass:      smb2.FileIdBothDirectoryInformation,
 		Flags:              0,
 		FileIndex:          0,
-		OutputBufferLength: uint32(f.maxTransactSize()),
+		OutputBufferLength: uint32(payloadSize),
 		FileName:           pattern,
 		Mapping:            f.mapping,
 	}
 
-	payloadSize := int(req.OutputBufferLength)
-
-	if f.maxTransactSize() < payloadSize {
-		return nil, &InternalError{fmt.Sprintf("payload size %d exceeds max transact size %d", payloadSize, f.maxTransactSize())}
-	}
-
-	req.CreditCharge, _, err = f.fs.borrowCredits(payloadSize)
-	if err != nil {
-		return nil, err
-	}
+	req.CreditCharge = charge
 
 	req.FileId = f.fd
 

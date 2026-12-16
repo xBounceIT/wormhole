@@ -219,11 +219,91 @@ export type SftpBrowserState = {
   conflict?: SftpConflict;
   transferError?: string;
   transferErrorTransferId?: string;
-  knownTransferIds?: Record<string, true>;
-  transferDestinations?: Record<string, SftpTransferDestination>;
+  pendingTransfers?: Record<string, SftpTransferDestination & { preparing: boolean }>;
   knownOperationIds?: Record<string, true>;
+  treeRevisions?: Partial<Record<'local' | 'remote', string>>;
   refreshRequests?: SftpRefreshRequests;
 };
+
+export function applySftpTransferEvent(
+  browser: SftpBrowserState,
+  event: Extract<WormholeSshEvent, { type: 'sftp.conflict' | 'sftp.transfer' }>,
+): SftpBrowserState {
+  const { transferId } = event;
+  const pending = browser.pendingTransfers;
+  const destination = pending?.[transferId];
+  if (!pending || !destination || browser.status === 'closing') return browser;
+
+  const active = destination.preparing
+    ? { ...pending, [transferId]: { ...destination, preparing: false } }
+    : pending;
+  if (event.type === 'sftp.conflict') {
+    return { ...browser, pendingTransfers: active, conflict: event };
+  }
+  if (
+    event.transferState === 'batch-completed' ||
+    event.transferState === 'batch-cancelled' ||
+    event.transferState === 'batch-failed'
+  ) {
+    const { [transferId]: _, ...remaining } = pending;
+    const failed = event.transferState === 'batch-failed';
+    const currentPath = destination.pane === 'local' ? browser.local?.path : browser.path;
+    return {
+      ...browser,
+      pendingTransfers: remaining,
+      treeRevisions: { ...browser.treeRevisions, [destination.pane]: transferId },
+      refreshRequests: nextSftpTransferRefreshRequests(
+        browser.refreshRequests,
+        transferId,
+        destination,
+        currentPath,
+      ),
+      conflict: browser.conflict?.transferId === transferId ? undefined : browser.conflict,
+      transfers:
+        event.transferState === 'batch-completed'
+          ? browser.transfers
+          : settleSftpTransferRows(
+              browser.transfers ?? [],
+              transferId,
+              failed ? 'failed' : 'cancelled',
+              failed ? event.error : undefined,
+            ),
+      ...updateSftpTransferError(browser, transferId, failed ? event.error : undefined),
+    };
+  }
+
+  const { itemId, direction, displayName } = event;
+  if (!itemId || !direction || !displayName) return browser;
+  const transfers = [...(browser.transfers ?? [])];
+  const index = transfers.findIndex(
+    (row) => row.transferId === transferId && row.itemId === itemId,
+  );
+  const previous = transfers[index];
+  const row: SftpTransferRow = {
+    transferId,
+    itemId,
+    direction,
+    displayName,
+    expectedBytes: event.expectedBytes ?? previous?.expectedBytes ?? 0,
+    bytesTransferred: event.bytesTransferred ?? previous?.bytesTransferred ?? 0,
+    state: event.transferState,
+    error: event.error,
+  };
+  if (index >= 0) transfers[index] = row;
+  else transfers.push(row);
+  return {
+    ...browser,
+    transfers,
+    pendingTransfers: active,
+    ...updateSftpTransferError(browser, transferId),
+    conflict:
+      browser.conflict?.transferId === transferId &&
+      browser.conflict.itemId === itemId &&
+      row.state !== 'failed'
+        ? undefined
+        : browser.conflict,
+  };
+}
 
 export function updateSftpTransferError(
   state: Pick<SftpBrowserState, 'transferError' | 'transferErrorTransferId'>,

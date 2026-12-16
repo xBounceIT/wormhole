@@ -222,7 +222,7 @@ func TestRunCSTPCancelledLifecycle(t *testing.T) {
 	cancel()
 	done := make(chan struct{})
 	go func() {
-		runCSTP(ctx, &session{Conn: connection, Reader: bufio.NewReader(connection), AssignedIP: netip.MustParseAddr("10.0.0.2"), MTU: 1400, DPDSeconds: 1}, endpoint)
+		runCSTP(ctx, cancel, &session{Conn: connection, Reader: bufio.NewReader(connection), AssignedIP: netip.MustParseAddr("10.0.0.2"), MTU: 1400, DPDSeconds: 1}, endpoint)
 		close(done)
 	}()
 	select {

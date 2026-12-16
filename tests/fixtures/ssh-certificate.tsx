@@ -543,6 +543,7 @@ window.runCertificateTests = async () => {
   };
   let workspaceTree: WormholeWorkspaceSnapshot['tree'] = [];
   const nodeWrites: any[] = [];
+  let sessionOpens = 0;
   window.wormhole = undefined;
   await React.act(async () =>
     appRoot.render(
@@ -605,6 +606,8 @@ window.runCertificateTests = async () => {
   assert.equal((document.getElementById('credential-kind') as HTMLButtonElement).disabled, true);
   window.wormhole = {
     ...bridge,
+    hideTreeTooltip: () => {},
+    onDismissTreeMenu: () => () => {},
     createCredential: async (request) => {
       requests.push(request);
       return saved;
@@ -628,6 +631,7 @@ window.runCertificateTests = async () => {
       return { updated: true };
     },
     openSshSession: async () => {
+      sessionOpens++;
       throw new Error('SSH certificate expired on 2026-10-24 14:00 UTC; replace the certificate');
     },
     reportActiveSessionCount: async () => {},
@@ -694,7 +698,9 @@ window.runCertificateTests = async () => {
   const editSaved = async () => {
     const row = button('Saved certificate target', document);
     await React.act(async () =>
-      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 })),
+      row.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }),
+      ),
     );
     await tick();
     const edit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
@@ -734,14 +740,61 @@ window.runCertificateTests = async () => {
     /Inherit from folder/,
   );
   await select('connection-authentication', 'Password');
-  assert.equal(
-    (document.getElementById('connection-inline-password') as HTMLInputElement).value,
-    '',
-  );
+  const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+  assert.equal(field('connection-inline-password').value, '');
+  assert.equal(field('connection-inline-password').required, false);
+  assert.equal(field('connection-username').required, false);
+  assert.equal(button('Save changes').disabled, false);
   await click(button('Cancel'));
+
   await click(document.querySelector<HTMLElement>('[aria-keyshortcuts="Control+K Meta+K"]')!);
   assert.match(document.getElementById('connection-authentication')!.textContent!, /Password/);
-  await select('connection-protocol', 'SFTP');
+  await input('connection-host', '127.0.0.1');
+  const initialSessionOpens = sessionOpens;
+  const toggleSaved = () =>
+    click(
+      [...dialog().querySelectorAll('label')].find(
+        (label) => label.textContent === 'Use saved credentials',
+      )!,
+    );
+  for (const protocol of ['SSH', 'SFTP']) {
+    if (protocol === 'SFTP') await select('connection-protocol', protocol);
+    await input('connection-port', '2222');
+    await toggleSaved();
+    const username = field('connection-username');
+    const password = field('connection-inline-password');
+    for (const control of [username, password]) {
+      assert.equal(control.required, true);
+      assert.match(control.labels![0].textContent!, /required/i);
+      assert.doesNotMatch(control.placeholder, /optional/i);
+    }
+    await input(username.id, '   ');
+    await input(password.id, ' test-only ');
+    assert.equal(button('Connect').disabled, true);
+    await submit();
+    assert.equal(field(password.id).value, ' test-only ');
+    await input(username.id, 'operator');
+    await input(password.id, '');
+    assert.equal(button('Connect').disabled, true);
+    // Exercise the submit handler even when native form validation is bypassed.
+    await submit();
+    assert.equal(field(username.id).value, 'operator');
+    assert.equal(field('connection-host').value, '127.0.0.1');
+    assert.equal(field('connection-port').value, '2222');
+    assert.equal(
+      sessionOpens,
+      initialSessionOpens,
+      'incomplete credentials must not open a session',
+    );
+    await input(password.id, ' ');
+    assert.equal(button('Connect').disabled, false, 'password whitespace must be preserved');
+    await input(password.id, '');
+    await toggleSaved();
+    assert.equal(document.getElementById(password.id), null);
+    assert.equal(button('Connect').disabled, false);
+    await select('connection-credential', 'Saved password · Local');
+    assert.equal(button('Connect').disabled, false);
+  }
   await select('connection-authentication', 'SSH Key');
   await select('connection-credential', 'Bare key · Local');
   await select('connection-protocol', 'RDP');

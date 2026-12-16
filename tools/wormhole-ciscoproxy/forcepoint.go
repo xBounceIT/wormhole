@@ -53,24 +53,27 @@ var (
 )
 
 type forcepointNetwork struct {
-	address netip.Addr
-	dns     []netip.Addr
-	routes  []netip.Prefix
+	address       netip.Addr
+	netmask       netip.Addr
+	ambiguousMask bool
+	dns           []netip.Addr
+	routes        []netip.Prefix
 }
 
 type forcepointSession struct {
-	conn        net.Conn
-	cfg         config
-	network     forcepointNetwork // immutable once configured; shared with the dialer
-	mac         [6]byte           // stable throughout reauthentication/reconfiguration of this session
-	configured  bool              // control state is owned by the reader, including during login
-	configuring bool
-	challenged  bool
-	writeMu     sync.Mutex
-	paused      atomic.Bool
-	pauseSince  atomic.Int64
-	expires     atomic.Int64
-	lastReply   atomic.Int64
+	revokeBrowser func()
+	conn          net.Conn
+	cfg           config
+	network       forcepointNetwork // immutable once configured; shared with the dialer
+	mac           [6]byte           // stable throughout reauthentication/reconfiguration of this session
+	configured    bool              // control state is owned by the reader, including during login
+	configuring   bool
+	challenged    bool
+	writeMu       sync.Mutex
+	paused        atomic.Bool
+	pauseSince    atomic.Int64
+	expires       atomic.Int64
+	lastReply     atomic.Int64
 }
 
 func validateForcepointConfig(cfg config) error {
@@ -247,6 +250,9 @@ func (s *forcepointSession) credential(op byte, value string, requestID *[4]byte
 func (s *forcepointSession) pause() {
 	s.pauseSince.Store(time.Now().UnixNano())
 	s.paused.Store(true)
+	if s.revokeBrowser != nil {
+		s.revokeBrowser()
+	}
 }
 
 func (s *forcepointSession) authenticationExpired(now time.Time) bool {
@@ -380,6 +386,11 @@ func parseForcepointNetwork(body []byte) (forcepointNetwork, error) {
 					return network, errForcepointProtocol
 				}
 				network.address = address
+			} else if kind == 2 {
+				if network.netmask.IsValid() {
+					network.ambiguousMask = true
+				}
+				network.netmask = address
 			} else if kind == 3 {
 				if !validForcepointAddress(address) || len(network.dns) >= 16 {
 					return network, errForcepointProtocol
@@ -414,7 +425,7 @@ func validForcepointAddress(address netip.Addr) bool {
 }
 
 func sameForcepointNetwork(a, b forcepointNetwork) bool {
-	if a.address != b.address || len(a.dns) != len(b.dns) || len(a.routes) != len(b.routes) {
+	if a.address != b.address || a.netmask != b.netmask || a.ambiguousMask != b.ambiguousMask || len(a.dns) != len(b.dns) || len(a.routes) != len(b.routes) {
 		return false
 	}
 	for i := range a.dns {

@@ -187,6 +187,8 @@ interface WormholeWorkspaceNode {
   rdp?: WormholeWorkspaceRdpSettings;
   httpIgnoreCertErrors?: boolean;
   httpPath?: string;
+  browserBookmark?: { url?: string; tunnelConfigId?: string; unavailable?: boolean };
+  browserBookmarks?: { id: string; name: string; url: string }[];
   serialBaudRate?: number;
   serialDataBits?: number;
   serialStopBits?: number;
@@ -269,6 +271,7 @@ interface WormholeWebTarget {
   port: number;
   ignoreCertErrors: boolean;
   browser?: WormholeWebBrowserState;
+  bitwardenVaultAvailable?: boolean;
   bitwarden?: {
     partition: string;
     popupUrl: string;
@@ -1015,6 +1018,7 @@ interface Window {
     openWebSession(request: {
       sessionId: string;
       attempt: number;
+      blank?: true;
       nodeId?: string;
       quickTarget?: import('../electron/vault-quick-target').VaultQuickTarget;
       address?: string;
@@ -1023,6 +1027,17 @@ interface Window {
       ignoreCertErrors?: boolean;
       tunnelConfigId?: string;
     }): Promise<WormholeWebTarget>;
+    browserBookmarkIcons(
+      lookups: import('../electron/browser-bookmark-icons').BookmarkIconLookup[],
+    ): Promise<(string | null)[]>;
+    onBrowserBookmarkIconsChanged(callback: () => void): () => void;
+    browserBookmarkDraft(request: {
+      sessionId: string;
+      tabId: string;
+    }): Promise<import('../electron/web-browser-tabs').BrowserBookmarkDraft>;
+    saveBrowserBookmark(
+      request: import('../electron/web-browser-tabs').BrowserBookmarkWrite,
+    ): Promise<{ id: string }>;
     setWebSessionBounds(request: {
       sessionId: string;
       x: number;
@@ -1036,6 +1051,7 @@ interface Window {
     commandWebSession(
       request: import('../electron/web-browser-tabs').WebBrowserCommand,
     ): Promise<void>;
+    onDismissTreeMenu(listener: () => void): () => void;
     showTreeTooltip(request: import('../electron/tree-tooltip').TreeTooltipRequest): Promise<void>;
     hideTreeTooltip(placement?: 'session-tab'): Promise<void>;
     closeWebSession(sessionId: string): Promise<void>;

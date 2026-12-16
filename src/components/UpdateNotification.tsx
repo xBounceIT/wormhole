@@ -1,4 +1,5 @@
 import { Download, X } from 'lucide-react';
+import { macUpdateInstructions } from '../update-state';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { useNativeSurfaceOverlay } from './ui/context-menu';
@@ -46,6 +47,11 @@ export function UpdateNotification({
           <h3 className="text-sm leading-snug font-semibold" id="update-notification-title">
             Wormhole v{version} is now available
           </h3>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {window.wormhole?.platform === 'darwin'
+              ? macUpdateInstructions
+              : 'Update to use the best version of Wormhole'}
+          </p>
         </div>
       </div>
       {status ? (

@@ -119,7 +119,7 @@ func TestForcepointExpiredInboundDataClosesBeforeNextKeepalive(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runForcepoint(ctx, sess, endpoint, time.Hour)
+		runForcepoint(ctx, cancel, sess, endpoint, time.Hour)
 		close(done)
 	}()
 	defer func() { cancel(); _ = peer.Close(); <-done }()
@@ -160,4 +160,35 @@ func TestForcepointNetworkSnapshotRemainsImmutableDuringReconfiguration(t *testi
 		}
 	}
 	<-done
+}
+
+func TestForcepointBrowserSubnetAndReauthentication(t *testing.T) {
+	attributes := [][]byte{{1, 4, 9, 9, 9, 2}, {2, 4, 255, 255, 255, 0}, fpTestAttributes[2], fpTestAttributes[3]}
+	n, err := parseForcepointNetwork(fpTestNetwork(attributes, fpTestPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := n.browserRoutes()
+	if routes == nil || routes.Direct(netip.MustParseAddr("9.9.9.3")) || !routes.Direct(netip.MustParseAddr("1.1.1.1")) {
+		t.Fatal("incorrect routing for assigned public subnet")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &forcepointSession{}
+	active := s.browserLifetime(ctx)
+	s.expires.Store(time.Now().Add(time.Minute).UnixNano())
+	first := active(ctx)
+	s.pause()
+	if first.Err() == nil || active(ctx) != nil {
+		t.Fatal("pause did not revoke the browser session")
+	}
+	s.paused.Store(false)
+	second := active(ctx)
+	if second == nil || second == first || second.Err() != nil {
+		t.Fatal("reauthentication did not renew browser session")
+	}
+	s.expires.Store(time.Now().Add(-time.Second).UnixNano())
+	if active(ctx) != nil || second.Err() == nil {
+		t.Fatal("expired authentication kept browser connections alive")
+	}
 }

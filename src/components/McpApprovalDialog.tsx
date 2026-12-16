@@ -51,54 +51,8 @@ export function McpApprovalDialog({
         </DialogHeader>
         {approval ? (
           <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3 text-xs">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-400" />
-              <div className="min-w-0 space-y-1">
-                <p className="font-medium">
-                  {approval.approvalKind === 'open_connection' && approval.connectionFolder
-                    ? `${approval.connectionFolder} / ${approval.title}`
-                    : approval.title || 'SSH session'}
-                </p>
-                {approval.approvalKind !== 'tool' ? (
-                  <p className="break-all text-muted-foreground">
-                    {approval.approvalKind === 'open_connection'
-                      ? `${approval.protocol?.toUpperCase()} · ${approval.host}${
-                          approval.port > 0 ? `:${approval.port}` : ''
-                        }${approval.path ?? ''}`
-                      : `${approval.username}@${approval.host}:${approval.port}`}
-                  </p>
-                ) : null}
-                <p className="text-muted-foreground">
-                  Requested tool: <span className="font-mono">{approval.tool}</span>
-                </p>
-              </div>
-            </div>
-            <div className="min-w-0 space-y-2">
-              <p className="font-medium">Requested execution</p>
-              {approval.executionPreview ? (
-                <>
-                  <pre
-                    key={approval.requestId}
-                    aria-label="Requested execution"
-                    className="max-h-64 select-text overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/70 bg-background/70 p-3 font-mono text-xs leading-relaxed"
-                    dir="ltr"
-                    tabIndex={0}
-                  >
-                    {approval.executionPreview.content}
-                  </pre>
-                  {approval.executionPreview.redacted ? (
-                    <p className="text-muted-foreground">Detected sensitive values are hidden.</p>
-                  ) : null}
-                  {approval.executionPreview.truncated ? (
-                    <p className="text-amber-500 dark:text-amber-400">
-                      Preview truncated. Only the beginning of the request is shown.
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <p className="text-muted-foreground">Execution details are unavailable.</p>
-              )}
-            </div>
+            <ApprovalTarget approval={approval} />
+            <ApprovalExecutionPreview approval={approval} />
             <p className="text-[11px] leading-relaxed text-muted-foreground">
               {approval.approvalKind === 'open_connection'
                 ? 'This approval applies only to this open request.'
@@ -118,5 +72,63 @@ export function McpApprovalDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ApprovalTarget({ approval }: { approval: WormholeMcpApproval }) {
+  return (
+    <div className="flex items-start gap-2">
+      <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-400" />
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium">
+          {approval.approvalKind === 'open_connection' && approval.connectionFolder
+            ? `${approval.connectionFolder} / ${approval.title}`
+            : approval.title || 'SSH session'}
+        </p>
+        {approval.approvalKind !== 'tool' ? (
+          <p className="break-all text-muted-foreground">
+            {approval.approvalKind === 'open_connection'
+              ? `${approval.protocol?.toUpperCase()} · ${approval.host}${
+                  approval.port > 0 ? `:${approval.port}` : ''
+                }${approval.path ?? ''}`
+              : `${approval.username}@${approval.host}:${approval.port}`}
+          </p>
+        ) : null}
+        <p className="text-muted-foreground">
+          Requested tool: <span className="font-mono">{approval.tool}</span>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ApprovalExecutionPreview({ approval }: { approval: WormholeMcpApproval }) {
+  return (
+    <div className="min-w-0 space-y-2">
+      <p className="font-medium">Requested execution</p>
+      {approval.executionPreview ? (
+        <>
+          <pre
+            key={approval.requestId}
+            aria-label="Requested execution"
+            className="max-h-64 select-text overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/70 bg-background/70 p-3 font-mono text-xs leading-relaxed"
+            dir="ltr"
+            tabIndex={0}
+          >
+            {approval.executionPreview.content}
+          </pre>
+          {approval.executionPreview.redacted ? (
+            <p className="text-muted-foreground">Detected sensitive values are hidden.</p>
+          ) : null}
+          {approval.executionPreview.truncated ? (
+            <p className="text-amber-500 dark:text-amber-400">
+              Preview truncated. Only the beginning of the request is shown.
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <p className="text-muted-foreground">Execution details are unavailable.</p>
+      )}
+    </div>
   );
 }

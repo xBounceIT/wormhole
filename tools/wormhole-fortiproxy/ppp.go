@@ -20,11 +20,11 @@ import (
 
 // Fortinet PPP encapsulation: a 6-byte header in front of every PPP frame.
 //
-//   bytes 0-1: total length (big-endian) = payload_len + 6
-//   bytes 2-3: magic 0x5050 (constant)
-//   bytes 4-5: payload length (big-endian) = PPP header + payload, NOT including these 6 bytes
-//   bytes 6+ : PPP frame (starts with 2-byte PPP protocol field, e.g. 0xC021 LCP, 0x8021 IPCP,
-//              0x0021 IPv4)
+//	bytes 0-1: total length (big-endian) = payload_len + 6
+//	bytes 2-3: magic 0x5050 (constant)
+//	bytes 4-5: payload length (big-endian) = PPP header + payload, NOT including these 6 bytes
+//	bytes 6+ : PPP frame (starts with 2-byte PPP protocol field, e.g. 0xC021 LCP, 0x8021 IPCP,
+//	           0x0021 IPv4)
 //
 // Per openconnect/ppp.c the validator asserts total_len == payload_len + 6 and magic == 0x5050.
 const (
@@ -52,9 +52,9 @@ const (
 	lcpEchoReply        = 10
 
 	// LCP option types we care about. Types are 1 byte; values are length-prefixed.
-	lcpOptMRU          = 1
-	lcpOptMagicNumber  = 5
-	ipcpOptIPAddress   = 3
+	lcpOptMRU         = 1
+	lcpOptMagicNumber = 5
+	ipcpOptIPAddress  = 3
 
 	// Control-plane queue depth. A handful of pending control frames (Configure-Request /
 	// Echo-Reply / Terminate-Ack) is plenty; if the queue fills we drop and log rather than
@@ -84,6 +84,9 @@ func runPPP(ctx context.Context, sess *session, ch *channel.Endpoint) {
 		cancel:       cancel,
 		controlFrame: make(chan []byte, controlQueueDepth),
 		dataFrame:    make(chan []byte, dataQueueDepth),
+	}
+	if sess.onIPCPReady != nil {
+		state.onIPCPReady = func() { sess.onIPCPReady(pppCtx) }
 	}
 	state.nextID.Store(1)
 
@@ -124,11 +127,12 @@ func runPPP(ctx context.Context, sess *session, ch *channel.Endpoint) {
 }
 
 type pppState struct {
-	conn       net.Conn
-	ch         *channel.Endpoint
-	assignedIP netip.Addr
-	cancel     context.CancelFunc
-	nextID     atomic.Uint32
+	onIPCPReady func()
+	conn        net.Conn
+	ch          *channel.Endpoint
+	assignedIP  netip.Addr
+	cancel      context.CancelFunc
+	nextID      atomic.Uint32
 
 	// Our LCP MagicNumber (set once at startup). Peer Configure-Requests that echo this value
 	// back to us indicate a loopback per RFC 1661 §6.4 and are rejected.
@@ -543,12 +547,13 @@ func (s *pppState) sendOurIPCPRequest() {
 }
 
 // maybeIPCPOpened latches and logs once both halves of IPCP are up (we Ack'd the gateway's
-// Configure-Request AND the gateway Ack'd ours). It gates nothing — injectIPv4/dataLoop
-// forward frames unconditionally — but gives operators one clear "opened" line to tell
-// "IPCP never came up" apart from "IPCP up but the app-layer dial failed" in bug reports.
+// Configure-Request AND the gateway Ack'd ours). The browser can then use its direct routes.
 func (s *pppState) maybeIPCPOpened() {
 	if s.peerAckSent && s.ourAckReceived && !s.ipcpOpened {
 		s.ipcpOpened = true
+		if s.onIPCPReady != nil {
+			s.onIPCPReady()
+		}
 		logf("ppp IPCP opened (gateway %s, assigned %s); IPv4 now flows", s.peerIPCPAddr, s.assignedIP)
 	}
 }

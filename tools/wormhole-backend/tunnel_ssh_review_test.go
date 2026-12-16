@@ -272,7 +272,7 @@ func TestSSHJumpRejectsMalformedPromptBeforeRequestingSecrets(t *testing.T) {
 				prompts++
 				return "sensitive-answer", nil
 			})
-			ready, failures := make(chan string, 1), make(chan error, 1)
+			ready, failures := make(chan tunnelPorts, 1), make(chan error, 1)
 			var output bytes.Buffer
 			// A valid READY after the malformed message prevents EOF from passing the test.
 			readSSHJumpReady(ctx, bufio.NewReader(strings.NewReader("PROMPT "+raw+"\nREADY 1234\n")), &output, ready, failures)
@@ -358,7 +358,7 @@ func (w *jumpRetainingWriter) Write(raw []byte) (int, error) {
 func TestSSHJumpPromptScrubsWrittenAnswersAtAllocationBoundaries(t *testing.T) {
 	for _, failAt := range []int{0, 1, 2} {
 		writer := &jumpRetainingWriter{failAt: failAt}
-		ready, failures := make(chan string, 1), make(chan error, 1)
+		ready, failures := make(chan tunnelPorts, 1), make(chan error, 1)
 		ctx := withTunnelPromptHandler(context.Background(), func(context.Context, tunnelPrompt) (string, error) { return "123", nil })
 		readSSHJumpReady(ctx, bufio.NewReader(strings.NewReader("PROMPT {\"message\":\"OTP\"}\nREADY 1234\n")), writer, ready, failures)
 		for _, written := range writer.writes {

@@ -132,6 +132,8 @@ authentication pages open sibling tabs. Ctrl/Cmd+T, W, L and Ctrl+Tab work insid
 the page as well as the browser controls. The final tab stays open; closing the
 outer Wormhole session closes its browser.
 
+When a VPN advertises split routes, only the browser SOCKS endpoint can use the host TCP stack for public destinations outside those routes. OpenVPN (including WatchGuard, Stormshield and Azure VPN), WireGuard, Cisco CSTP, Forcepoint and Fortinet SSL/IPsec use their own configured or negotiated routes. DNS stays on the VPN. Full-tunnel profiles, incomplete policies and SSH jump hosts retain their configured route. A failed connection never switches networks.
+
 Go resolves inherited connection settings and owns the VPN runtime. Electron holds
 one tunnel lease for the whole browser, configuring its isolated Chromium profile
 with the sidecar's SOCKS5 proxy before any page loads. All tabs share that profile

@@ -28,7 +28,7 @@ import '../../src/index.css';
 declare global {
   interface Window {
     sidebarAssert: typeof import('node:assert/strict');
-    sidebarInput: (event: Record<string, unknown>) => Promise<void>;
+    sidebarInput: (event: Record<string, unknown> | Record<string, unknown>[]) => Promise<void>;
     sidebarReducedMotion: (reduce: boolean) => Promise<void>;
     sidebarViewport: (width?: number) => Promise<void>;
     sidebarObserve: (stage: string) => Promise<void>;
@@ -1207,6 +1207,11 @@ async function runAppIntegrationTests(handleOnly = false) {
   const assert = window.sidebarAssert;
   const root = createRoot(document.getElementById('root')!);
   const query = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+  const setSearchValue = (input: HTMLElement, value: string) =>
+    React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
   const connectionActions = () =>
     [
       'Expand all folders',
@@ -1538,6 +1543,164 @@ async function runAppIntegrationTests(handleOnly = false) {
       window.wormhole = undefined;
     }
   };
+  const checkWorkspaceTreeMenus = async () => {
+    window.wormhole = new Proxy(
+      { platform: 'win32' },
+      {
+        get(target, key) {
+          if (key in target) return Reflect.get(target, key);
+          return typeof key === 'string' && key.startsWith('on')
+            ? () => () => {}
+            : async () => undefined;
+        },
+      },
+    ) as unknown as Window['wormhole'];
+    try {
+      await mount(
+        [
+          {
+            id: 'menu-root',
+            kind: 'folder',
+            name: 'Root folder',
+            children: [
+              { id: 'menu-child', kind: 'folder', name: 'Nested folder' },
+              {
+                id: 'menu-connection',
+                kind: 'connection',
+                name: 'SSH demo',
+                protocol: 'ssh',
+              },
+              {
+                id: 'menu-browser',
+                kind: 'connection',
+                name: 'Browser demo',
+                protocol: 'https',
+                browserBookmark: { url: 'https://example.invalid/' },
+              },
+            ],
+          },
+        ],
+        294,
+        true,
+      );
+      const rows = [...document.querySelectorAll<HTMLElement>('[data-connection-tree-row]')];
+      const menu = () =>
+        document.querySelector<HTMLElement>(
+          '[data-slot="context-menu-content"][data-state="open"]',
+        );
+      const openMenu = async (target: HTMLElement) => {
+        const { x, y } = target.getBoundingClientRect();
+        await React.act(async () => {
+          target.focus();
+          target.dispatchEvent(
+            new MouseEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              button: 2,
+              clientX: x + target.getBoundingClientRect().width - 10,
+              clientY: y + 10,
+            }),
+          );
+        });
+      };
+
+      const rowNamed = (name: string) => rows.find((row) => row.textContent?.trim() === name)!;
+      const selectionFor = (name: string) =>
+        query(`[role="checkbox"][aria-label="Select ${name}"]`);
+      for (const name of ['Root folder', 'Browser demo']) {
+        const row = rowNamed(name);
+        const checkbox = selectionFor(name);
+        assert.ok(!checkbox.closest('button'), 'Selection must be separate from opening');
+        await React.act(async () => row.focus());
+        await keypress('Tab');
+        assert.ok(document.activeElement === checkbox, 'Tab must focus the row selection control');
+        await keypress('Space');
+        assert.equal(checkbox.getAttribute('aria-checked'), 'true');
+        await keypress('Enter');
+        assert.equal(checkbox.getAttribute('aria-checked'), 'false');
+        assert.equal(rowNamed('Root folder').getAttribute('aria-expanded'), 'true');
+        assert.ok(
+          !document.querySelector('[data-session-tab-id]'),
+          'Selection must not open a session',
+        );
+      }
+      const folderActions = ['New subfolder', 'New connection here', 'Edit', 'Delete'];
+      const backgroundActions = ['New folder', 'New connection'];
+      const connectionActions = [
+        ...backgroundActions,
+        'Show credentials',
+        'Duplicate connection',
+        'Edit',
+        'Delete',
+      ];
+      const cases: [HTMLElement, string[]][] = [
+        [rowNamed('Root folder'), folderActions],
+        [rowNamed('Nested folder'), folderActions],
+        [rowNamed('SSH demo'), connectionActions],
+        [rowNamed('Browser demo'), connectionActions],
+        [selectionFor('Browser demo'), connectionActions],
+        [query('[data-connection-tree]'), backgroundActions],
+      ];
+      for (const [target, actions] of cases) {
+        await openMenu(target);
+        await waitFor(() => Boolean(menu()), 'The workspace must open the shared menu');
+        assert.equal(
+          document.querySelectorAll('[data-slot="context-menu-content"][data-state="open"]').length,
+          1,
+        );
+        assert.deepEqual(
+          [...menu()!.querySelectorAll('[role="menuitem"]')].map((item) =>
+            item.textContent?.trim(),
+          ),
+          actions,
+        );
+        await waitFor(() => {
+          const bounds = menu()!.getBoundingClientRect();
+          const sidebar = query('[data-sidebar-surface]').getBoundingClientRect();
+          return bounds.left >= sidebar.left && bounds.right <= sidebar.right;
+        }, 'The tree menu must fit within the sidebar next to native sessions');
+        assert.ok(query('[data-native-overlay-open="false"]'));
+        await keypress('Escape');
+        await waitFor(
+          () =>
+            !menu() &&
+            (!target.matches('[data-connection-tree-row], [role="checkbox"]') ||
+              document.activeElement === target) &&
+            Boolean(query('[data-native-overlay-open="false"]')),
+          'Escape must restore row focus and release shared surface occlusion',
+        );
+      }
+
+      await openMenu(rowNamed('Nested folder'));
+      await waitFor(
+        () => Boolean(menu()),
+        'The folder menu did not open before the keyboard sequence',
+      );
+
+      await React.act(async () => {
+        // The first Tab moves to the folder checkbox and the second to the connection row.
+        const inputs = ['Escape', 'Tab', 'Tab', 'F10'].flatMap((keyCode) =>
+          ['keyDown', 'keyUp'].map((type) => ({
+            type,
+            keyCode,
+            modifiers: keyCode === 'F10' ? ['shift'] : [],
+          })),
+        );
+        await window.sidebarInput(inputs);
+      });
+      await waitFor(
+        () => Boolean(menu()?.textContent?.includes('Duplicate connection')),
+        'A rapid Escape, Tab, and Shift+F10 must open the next row menu',
+      );
+      await keypress('Escape');
+      await waitFor(
+        () => !menu() && document.activeElement === rowNamed('SSH demo'),
+        'The second menu must restore focus to its own row',
+      );
+    } finally {
+      window.wormhole = undefined;
+    }
+  };
   const checkSessionTabContextTooltip = async () => {
     await mount(
       [
@@ -1757,7 +1920,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         'Browser must mount',
       );
       const browser = query('[aria-label="Connection browser"]');
-      const tablist = query('[aria-label="Pane tabs"]');
+      const tablist = query('.session-tab-strip');
       const titlebarStyle = getComputedStyle(titlebar);
       const canvasStyle = getComputedStyle(canvas);
       assert.equal(titlebarStyle.backgroundColor, getComputedStyle(sidebar).backgroundColor);
@@ -1781,6 +1944,12 @@ async function runAppIntegrationTests(handleOnly = false) {
       );
       assertCanvasAlignedWithSearch();
       assert.ok(tablist.contains(tab));
+      assert.equal(
+        query('[role="tablist"][aria-label="Pane tabs"]').getAttribute('aria-owns'),
+        tab.id,
+      );
+      assert.ok(tab.id);
+      assert.ok(!tablist.querySelector('[role="tablist"] button'));
       assert.ok(!canvas.contains(tab));
       assert.ok(tablist.getBoundingClientRect().bottom < bounds.top);
       await move(1000, 400);
@@ -1882,6 +2051,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       assert.equal(image.textContent, pill.textContent);
       assert.equal(image.querySelectorAll('button').length, pill.querySelectorAll('button').length);
       assert.ok(image.inert && !tablist.contains(image));
+      assert.equal(image.querySelector('[data-session-tab-id]')!.id, '');
       assert.deepEqual(hotspot, [
         Math.round(clientX - pillBounds.left),
         Math.round(clientY - pillBounds.top),
@@ -2081,15 +2251,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         assert.match(query('[aria-label="Open tabs"]').textContent!, /Another serverActive/);
         await window.sidebarObserve('tab-search');
 
-        const type = (value: string) =>
-          React.act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
-              input,
-              value,
-            );
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-          });
-        await type('no-such-tab');
+        await setSearchValue(input, 'no-such-tab');
         assert.match(
           query('[data-slot="popover-content"] [role="status"]').textContent!,
           /No matching tabs/,
@@ -2098,7 +2260,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         assert.equal(input.value, '');
         assert.ok(document.activeElement === input);
         assert.equal(document.querySelectorAll('[role="option"]').length, 2);
-        await type('  SERVER ');
+        await setSearchValue(input, '  SERVER ');
         assert.equal(document.querySelectorAll('[role="option"]').length, 2);
         await press(input, 'ArrowDown');
         assert.match(query('[role="option"][aria-selected="true"]').textContent!, /Another server/);
@@ -2139,8 +2301,8 @@ async function runAppIntegrationTests(handleOnly = false) {
           'Clicking a result must focus the tab in the other pane',
         );
       }
-      const connectionSelector = `${rowSelector}:has([aria-label="Select Another server"])`;
-      const folderSelector = `${rowSelector}:has([aria-label="Select Servers"])`;
+      const connectionSelector = `${rowSelector}:has(+ [aria-label="Select Another server"])`;
+      const folderSelector = `${rowSelector}:has(+ [aria-label="Select Servers"])`;
       await React.act(async () => connectionActions()[1].click());
       await waitFor(
         () => Boolean(query(`${rowSelector}[aria-expanded="false"]`)),
@@ -2153,7 +2315,7 @@ async function runAppIntegrationTests(handleOnly = false) {
           [...document.querySelectorAll(`${rowSelector}[aria-current="true"]`)],
           [row],
         );
-        assert.equal(row.querySelector('[role="checkbox"]')?.getAttribute('aria-checked'), 'false');
+        assert.equal(row.nextElementSibling?.getAttribute('aria-checked'), 'false');
       }
     }
   };
@@ -2174,7 +2336,7 @@ async function runAppIntegrationTests(handleOnly = false) {
         connection.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
       );
     }
-    const strip = query('[aria-label="Pane tabs"]');
+    const strip = query('.session-tab-strip');
     assert.ok(strip.scrollWidth > strip.clientWidth, 'Fixture must overflow the tab strip');
     assert.equal(strip.querySelectorAll('[role="tab"]').length, connections.length);
     const visible = (tab: Element) => {
@@ -2266,6 +2428,7 @@ async function runAppIntegrationTests(handleOnly = false) {
       await checkNativeRdpTabOverlays();
       return;
     }
+    await checkWorkspaceTreeMenus();
     await checkSessionTabContextTooltip();
     await window.sidebarObserve('mount');
     await mount([
@@ -2499,6 +2662,26 @@ async function runAppIntegrationTests(handleOnly = false) {
     assert.ok(document.activeElement === pin);
     await window.sidebarObserve('complete');
 
+    // Search temporarily expands matching paths and disables moves. Collapsing a
+    // result must not change the stored expansion when the search is cleared.
+    const search = query('[aria-label="Search connections"]');
+    const treeRows = () => tree.querySelectorAll<HTMLButtonElement>('[data-connection-tree-row]');
+    await setSearchValue(search, 'K3S');
+    await waitFor(() => treeRows().length === 3, 'Search must show only the matching path');
+    assert.deepEqual(
+      [...treeRows()].map((row) => row.textContent),
+      ['DD LAB', 'Nested folder', 'k3s-cp-01'],
+    );
+    assert.ok([...treeRows()].every((row) => !row.draggable));
+    await React.act(async () => treeRows()[0].click());
+    await waitFor(() => treeRows().length === 1, 'Collapsed results must hide descendants');
+    await setSearchValue(search, '');
+    await waitFor(
+      () => treeRows().length === rows.length,
+      'Clearing search must restore expanded folders',
+    );
+    assert.ok([...treeRows()].every((row) => row.draggable));
+
     // Cover viewport-dependent indentation using real row and guide bounds, not just scrollWidth:
     // nested Collapsible overflow can hide oversized rows from the viewport's scroll metrics.
     for (const width of [256, 320, 600]) {
@@ -2581,10 +2764,8 @@ async function runAppIntegrationTests(handleOnly = false) {
           const connector = wrapper
             .querySelector<HTMLElement>(':scope > span.h-px')!
             .getBoundingClientRect();
-          const parentCheckbox = rows[index - 1]
-            .querySelector('[role="checkbox"]')!
-            .getBoundingClientRect();
-          const checkbox = row.querySelector('[role="checkbox"]')!.getBoundingClientRect();
+          const parentCheckbox = rows[index - 1].nextElementSibling!.getBoundingClientRect();
+          const checkbox = row.nextElementSibling!.getBoundingClientRect();
           assert.ok(
             Math.abs(rail.left - (parentCheckbox.left + parentCheckbox.width / 2)) <= 1,
             'Branch must stay aligned with the parent selection slot',

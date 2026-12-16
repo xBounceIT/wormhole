@@ -226,6 +226,7 @@ const wormholeBridge = {
   openWebSession: (request: {
     sessionId: string;
     attempt: number;
+    blank?: true;
     nodeId?: string;
     address?: string;
     port?: number;
@@ -233,6 +234,19 @@ const wormholeBridge = {
     ignoreCertErrors?: boolean;
     tunnelConfigId?: string;
   }) => ipcRenderer.invoke('web:open', request),
+  browserBookmarkIcons: (lookups: import('./browser-bookmark-icons.js').BookmarkIconLookup[]) =>
+    ipcRenderer.invoke('web:bookmark-icons', lookups),
+  onBrowserBookmarkIconsChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('web:bookmark-icons-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('web:bookmark-icons-changed', listener);
+    };
+  },
+  browserBookmarkDraft: (request: { sessionId: string; tabId: string }) =>
+    ipcRenderer.invoke('web:bookmark-draft', request),
+  saveBrowserBookmark: (request: import('./web-browser-tabs.js').BrowserBookmarkWrite) =>
+    ipcRenderer.invoke('workspace:save-browser-bookmark', request),
   setWebSessionBounds: (request: {
     sessionId: string;
     x: number;
@@ -244,6 +258,11 @@ const wormholeBridge = {
     previewId?: string;
   }) => ipcRenderer.invoke('web:set-bounds', request),
   commandWebSession: (request: WebBrowserCommand) => ipcRenderer.invoke('web:command', request),
+  onDismissTreeMenu: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('tree-menu:dismiss', handler);
+    return () => ipcRenderer.removeListener('tree-menu:dismiss', handler);
+  },
   showTreeTooltip: (request: TreeTooltipRequest) =>
     ipcRenderer.invoke('tree-tooltip:show', request),
   hideTreeTooltip: (placement?: 'session-tab') =>

@@ -1,7 +1,7 @@
 const extensionInUseMessage =
-  'Close every HTTPS tab using the Bitwarden browser extension before installing or importing an extension update.';
+  'Close every Browser using the Bitwarden browser extension before installing or importing an extension update.';
 const extensionMutationMessage =
-  'The Bitwarden browser extension is being updated. Retry the HTTPS connection when the update finishes.';
+  'The Bitwarden browser extension is being updated. Try again when the update finishes.';
 
 export class ExtensionMutationGuard {
   private activeUses = 0;

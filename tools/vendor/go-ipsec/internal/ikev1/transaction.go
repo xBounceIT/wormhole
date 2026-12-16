@@ -17,6 +17,7 @@ package ikev1
 // prf(SKEYID_a, M-ID | everything after the HASH payload).
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -379,6 +380,9 @@ func parseCfgReply(c cfgPayload) ModeCfgReply {
 				r.Address = net.IP(append([]byte(nil), a.value...)).To4()
 			}
 		case cfgAttrIP4Netmask:
+			if _, bits := net.IPMask(a.value).Size(); bits != 32 || r.Netmask != nil {
+				r.InvalidSplitInclude = true
+			}
 			if len(a.value) == net.IPv4len {
 				r.Netmask = net.IP(append([]byte(nil), a.value...)).To4()
 			}
@@ -397,7 +401,20 @@ func parseCfgReply(c cfgPayload) ModeCfgReply {
 		case unityDefDomain:
 			r.Domain = string(a.value)
 		case unitySplitInclude:
-			if n := parseSplitInclude(a.value); n != nil {
+			data := a.value
+			if len(data) == 0 || len(data)%splitIncludeLen != 0 {
+				r.InvalidSplitInclude = true
+				continue
+			}
+			for len(data) > 0 {
+				entry := data[:splitIncludeLen]
+				data = data[splitIncludeLen:]
+				n := parseSplitInclude(entry)
+				_, bits := n.Mask.Size()
+				if bits != 32 || !bytes.Equal(entry[8:], make([]byte, splitIncludeLen-8)) {
+					r.InvalidSplitInclude = true
+					continue
+				}
 				r.SplitInclude = append(r.SplitInclude, n)
 			}
 		}

@@ -250,6 +250,7 @@ function harness(protocol: 'ssh' | 'rdp', extra: Record<string, any> = {}) {
           terminalOwners: new Map(),
           terminalAdmissions: new Map(),
           hasProtectedReservation: () => false,
+          retainedMismatchSessions: new Set(),
           pendingConnections: new Map(),
           activeSessions: new Set(),
           closingConnections: new KeyedSingleFlight<string, void>(),
@@ -321,6 +322,7 @@ for (const protocol of ['ssh', 'rdp'] as const) {
       throw new Error('Connection cancelled');
     };
     await assert.rejects(cancelled.open(), /cancelled/);
+    if (protocol === 'ssh') assert.equal(cancelled.ssh.terminalOwners.size, 0);
     assert.ok(!cancelled.trace.includes('credentials'));
     assert.ok(cancelled.trace.includes('release'));
 
@@ -379,6 +381,7 @@ test('SSH keeps direct/manual connections and fails closed on missing or cancell
     throw new Error('service unavailable');
   };
   await assert.rejects(failed.open(), /service unavailable/);
+  assert.equal(failed.ssh.terminalOwners.size, 0);
   assert.ok(failed.trace.includes('release'));
 });
 

@@ -22,17 +22,19 @@ import (
 	"time"
 
 	"github.com/pquerna/otp/totp"
+	"github.com/xBounceIT/wormhole/tools/internal/sockstun"
 )
 
 // session is the outcome of a successful AnyConnect login + CSTP tunnel upgrade. From this
 // point the byte channel on Reader/Conn carries STF-framed packets in both directions.
 type session struct {
-	Conn       *tls.Conn
-	Reader     *bufio.Reader // wraps Conn; may already hold tunnel bytes read past the CONNECT response
-	AssignedIP netip.Addr
-	MTU        int
-	DNS        []netip.Addr
-	DPDSeconds int // gateway dead-peer-detection interval (X-CSTP-DPD); 0 = none advertised
+	browserRoutes *sockstun.BrowserRoutes
+	Conn          *tls.Conn
+	Reader        *bufio.Reader // wraps Conn; may already hold tunnel bytes read past the CONNECT response
+	AssignedIP    netip.Addr
+	MTU           int
+	DNS           []netip.Addr
+	DPDSeconds    int // gateway dead-peer-detection interval (X-CSTP-DPD); 0 = none advertised
 }
 
 // ciscoUserAgent mirrors the official Cisco Secure Client (AnyConnect) Windows User-Agent. Some
@@ -383,7 +385,51 @@ func readCstpConnectResponse(br *bufio.Reader) (*session, error) {
 			}
 		}
 	}
+	sess.browserRoutes = cstpBrowserRoutes(headers, append([]netip.Addr{sess.AssignedIP}, sess.DNS...))
 	return sess, nil
+}
+
+func cstpBrowserRoutes(headers map[string][]string, protected []netip.Addr) *sockstun.BrowserRoutes {
+	var includes, excludes []netip.Prefix
+	for key, values := range headers {
+		if strings.Contains(key, "dynamic-split") || (key == "x-cstp-quarantine" && (len(values) != 1 || !strings.EqualFold(values[0], "false"))) {
+			return nil
+		}
+		if key != "x-cstp-split-include" && key != "x-cstp-split-exclude" {
+			continue
+		}
+		for _, value := range values {
+			address, mask, found := strings.Cut(strings.TrimSpace(value), "/")
+			if !found {
+				return nil
+			}
+			prefix := sockstun.IPv4Route(address, mask)
+			if key == "x-cstp-split-include" {
+				includes = append(includes, prefix)
+			} else {
+				excludes = append(excludes, prefix)
+			}
+		}
+	}
+	routes := sockstun.RoutesFromPrefixes(includes, excludes, protected)
+	if routes != nil {
+		if masks := headers["x-cstp-netmask"]; len(masks) > 0 {
+			if len(masks) != 1 || len(protected) == 0 {
+				return nil
+			}
+			local := sockstun.IPv4Route(protected[0].String(), masks[0])
+			if !local.IsValid() {
+				return nil
+			}
+			routes.Protect(local)
+		}
+		for _, domains := range headers["x-cstp-split-dns"] {
+			if !routes.ProtectDomains(domains) {
+				return nil
+			}
+		}
+	}
+	return routes
 }
 
 // --- aggregate-auth XML ---------------------------------------------------------------------

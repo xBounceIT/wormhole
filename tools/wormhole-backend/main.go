@@ -94,30 +94,32 @@ type startupUnlockSnapshot struct {
 }
 
 type treeNode struct {
-	ID                   string                `json:"id"`
-	RowVersion           string                `json:"rowVersion,omitempty"`
-	Name                 string                `json:"name"`
-	Kind                 string                `json:"kind"`
-	Protocol             string                `json:"protocol,omitempty"`
-	Host                 string                `json:"host,omitempty"`
-	Port                 int                   `json:"port,omitempty"`
-	Username             string                `json:"username,omitempty"`
-	HasInlineCredential  bool                  `json:"hasInlineCredential,omitempty"`
-	RDP                  *workspaceRdpSettings `json:"rdp,omitempty"`
-	SerialBaudRate       *int                  `json:"serialBaudRate,omitempty"`
-	SerialDataBits       *int                  `json:"serialDataBits,omitempty"`
-	SerialStopBits       *int                  `json:"serialStopBits,omitempty"`
-	SerialParity         *int                  `json:"serialParity,omitempty"`
-	SerialFlowControl    *int                  `json:"serialFlowControl,omitempty"`
-	HTTPIgnoreCertErrors *bool                 `json:"httpIgnoreCertErrors,omitempty"`
-	HTTPPath             string                `json:"httpPath,omitempty"`
-	Children             []*treeNode           `json:"children,omitempty"`
-	SshAutoSudo          *bool                 `json:"sshAutoSudo,omitempty"`
-	TunnelEnabled        *bool                 `json:"tunnelEnabled,omitempty"`
-	TunnelConfigID       string                `json:"tunnelConfigId,omitempty"`
-	CredentialMode       *int                  `json:"credentialMode,omitempty"`
-	CredentialID         string                `json:"credentialId,omitempty"`
-	Persisted            bool                  `json:"persisted,omitempty"`
+	ID                   string                 `json:"id"`
+	RowVersion           string                 `json:"rowVersion,omitempty"`
+	Name                 string                 `json:"name"`
+	Kind                 string                 `json:"kind"`
+	Protocol             string                 `json:"protocol,omitempty"`
+	Host                 string                 `json:"host,omitempty"`
+	Port                 int                    `json:"port,omitempty"`
+	Username             string                 `json:"username,omitempty"`
+	HasInlineCredential  bool                   `json:"hasInlineCredential,omitempty"`
+	RDP                  *workspaceRdpSettings  `json:"rdp,omitempty"`
+	SerialBaudRate       *int                   `json:"serialBaudRate,omitempty"`
+	SerialDataBits       *int                   `json:"serialDataBits,omitempty"`
+	SerialStopBits       *int                   `json:"serialStopBits,omitempty"`
+	SerialParity         *int                   `json:"serialParity,omitempty"`
+	SerialFlowControl    *int                   `json:"serialFlowControl,omitempty"`
+	HTTPIgnoreCertErrors *bool                  `json:"httpIgnoreCertErrors,omitempty"`
+	HTTPPath             string                 `json:"httpPath,omitempty"`
+	BrowserBookmark      *browserBookmark       `json:"browserBookmark,omitempty"`
+	BrowserBookmarks     []savedBrowserBookmark `json:"browserBookmarks,omitempty"`
+	Children             []*treeNode            `json:"children,omitempty"`
+	SshAutoSudo          *bool                  `json:"sshAutoSudo,omitempty"`
+	TunnelEnabled        *bool                  `json:"tunnelEnabled,omitempty"`
+	TunnelConfigID       string                 `json:"tunnelConfigId,omitempty"`
+	CredentialMode       *int                   `json:"credentialMode,omitempty"`
+	CredentialID         string                 `json:"credentialId,omitempty"`
+	Persisted            bool                   `json:"persisted,omitempty"`
 }
 
 type workspaceNodeSshSettingsRequest struct {
@@ -233,7 +235,8 @@ type tunnelRow struct {
 func operationNeedsWorkspaceInitialization(operation string) bool {
 	switch operation {
 	case "mcp-status", "logs-info", "open-log-file", "open-logs-folder",
-		"settings-set-log-level", "settings-set-log-retention", "visual-changelog-claim":
+		"settings-set-log-level", "settings-set-log-retention", "visual-changelog-claim",
+		"browser-bookmark-icons-read", "browser-bookmark-icon-save":
 		return false
 	default:
 		return true
@@ -421,7 +424,7 @@ func runBackendCLIWithOwnership(args []string, input io.Reader, output io.Writer
 			writeErrorTo(errorOutput, err.Error())
 			return 1
 		}
-		if json.NewEncoder(output).Encode(map[string]bool{"claimed": claimed}) != nil {
+		if json.NewEncoder(output).Encode(claimed) != nil {
 			return 1
 		}
 		return 0
@@ -619,6 +622,28 @@ func runBackendCLIWithOwnership(args []string, input io.Reader, output io.Writer
 		err = decodeInput(&request)
 		if err == nil {
 			result, err = resolveWebTarget(*databasePath, request)
+		}
+	case "browser-bookmark-icons-read":
+		result = readBookmarkIcons(bookmarkIconCachePath(*databasePath, *electronUserDataPath))
+	case "browser-bookmark-icon-save":
+		var request bookmarkIcon
+		if err = decodeInput(&request); err == nil {
+			err = saveBookmarkIcon(bookmarkIconCachePath(*databasePath, *electronUserDataPath), request)
+			result = struct{}{}
+		}
+	case "browser-bookmark-save":
+		var request browserBookmarkRequest
+		err = decodeInput(&request)
+		if err == nil {
+			var id string
+			var originChanged bool
+			id, originChanged, err = saveBrowserBookmark(*databasePath, request)
+			if err == nil {
+				result = struct {
+					ID            string `json:"id"`
+					OriginChanged bool   `json:"originChanged"`
+				}{id, originChanged}
+			}
 		}
 	case "watchguard-import":
 		var request watchguardImportRequest
@@ -1808,8 +1833,11 @@ func loadTree(database *sql.DB) ([]*treeNode, error) {
 	if _, ok := columns["UseInlinePassword"]; ok {
 		inlinePasswordExpression = "UseInlinePassword"
 	}
+	bookmarkOriginExpression := workspaceColumnExpression(columns, "BrowserBookmarkOrigin")
+	bookmarksExpression := workspaceColumnExpression(columns, "BrowserBookmarks")
 	rows, err := database.Query(`
 SELECT Id, ParentId, Name, Kind, SortOrder, Protocol, Host, ` + portExpression + ` AS Port, ` + usernameExpression + ` AS Username, ` + inlinePasswordExpression + ` AS UseInlinePassword, ` + sshAutoSudoExpression + ` AS SshAutoSudo, ` + httpIgnoreCertErrorsExpression + ` AS HttpIgnoreCertErrors, ` + httpPathExpression + ` AS HttpPath, ` + tunnelEnabledExpression + ` AS TunnelEnabled, ` + tunnelConfigIDExpression + ` AS TunnelConfigId, ` + credentialModeExpression + ` AS CredentialMode, ` + credentialIDExpression + ` AS CredentialId
+       , ` + bookmarkOriginExpression + `, ` + bookmarksExpression + `
 FROM Nodes
 ORDER BY SortOrder, Name, Id;`)
 	if err != nil {
@@ -1822,12 +1850,17 @@ ORDER BY SortOrder, Name, Id;`)
 	byID := map[string]*treeNode{}
 	parentByID := map[string]string{}
 	protocolByID := map[string]sql.NullInt64{}
+	webNodes := map[string]*webNode{}
 	for rows.Next() {
 		var row nodeRow
-		if err := rows.Scan(&row.ID, &row.ParentID, &row.Name, &row.Kind, &row.SortOrder, &row.Protocol, &row.Host, &row.Port, &row.Username, &row.UseInlinePassword, &row.SshAutoSudo, &row.HTTPIgnoreCertErrors, &row.HTTPPath, &row.TunnelEnabled, &row.TunnelConfigID, &row.CredentialMode, &row.CredentialID); err != nil {
+		var bookmarkOrigin, bookmarks sql.NullString
+		if err := rows.Scan(&row.ID, &row.ParentID, &row.Name, &row.Kind, &row.SortOrder, &row.Protocol, &row.Host, &row.Port, &row.Username, &row.UseInlinePassword, &row.SshAutoSudo, &row.HTTPIgnoreCertErrors, &row.HTTPPath, &row.TunnelEnabled, &row.TunnelConfigID, &row.CredentialMode, &row.CredentialID, &bookmarkOrigin, &bookmarks); err != nil {
 			return nil, fmt.Errorf("cannot read a connection: %w", err)
 		}
 		node := &treeNode{ID: strings.TrimSpace(row.ID), Name: row.Name, Persisted: true}
+		if node.BrowserBookmarks, err = decodeBrowserBookmarks(bookmarks); err != nil {
+			return nil, err
+		}
 		if row.SshAutoSudo.Valid {
 			value := row.SshAutoSudo.Int64 != 0
 			node.SshAutoSudo = &value
@@ -1870,6 +1903,11 @@ ORDER BY SortOrder, Name, Id;`)
 		normalizedID := normalizeID(row.ID)
 		byID[normalizedID] = node
 		protocolByID[normalizedID] = row.Protocol
+		webNodes[normalizedID] = &webNode{
+			ID: row.ID, ParentID: row.ParentID, Name: row.Name, Kind: row.Kind, Protocol: row.Protocol,
+			Host: row.Host, Port: row.Port, HTTPPath: row.HTTPPath, TunnelEnabled: row.TunnelEnabled,
+			TunnelConfigID: row.TunnelConfigID, HTTPIgnoreCertErrors: row.HTTPIgnoreCertErrors, BookmarkOrigin: bookmarkOrigin,
+		}
 		if row.ParentID.Valid {
 			parentID := normalizeID(row.ParentID.String)
 			parents[len(parents)-1] = parentID
@@ -1903,6 +1941,13 @@ ORDER BY SortOrder, Name, Id;`)
 			currentID = parentID
 		}
 		node.Protocol = protocolName(resolvedProtocol)
+		if node.Protocol == "http" || node.Protocol == "https" {
+			target, err := resolveWebTargetFromNodes(webNodes[normalizeID(node.ID)], webNodes)
+			node.BrowserBookmark = &browserBookmark{URL: target.URL, TunnelConfigID: target.TunnelConfigID, Unavailable: err != nil}
+			// A malformed legacy Host can contain userinfo. Keep it in the database
+			// for recovery and expose only a validated destination to the workspace.
+			node.Host = target.Host
+		}
 		if node.Protocol == "rdp" {
 			chain, err := loadRdpNodeChain(database, node.ID)
 			if err != nil {
