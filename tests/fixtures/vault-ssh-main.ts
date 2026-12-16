@@ -76,10 +76,10 @@ export function mainSshHarness(Sealed: any, backend: any, extra: Record<string, 
     },
     windowCloseCoordinators: new WeakMap([[parent, true]]),
     parseMcpBackendMessage: () => undefined,
-    parseSshBackendEvent: (line: string) => {
-      const e = JSON.parse(line);
-      return { ...e, sessionId: e.session_id ?? e.sessionId };
-    },
+    parseSshBackendEvent: (event: any) => ({
+      ...event,
+      sessionId: event.session_id ?? event.sessionId,
+    }),
     showCoordinatedMessageBox: async (_parent: any, q: any) => {
       dialogs.push(q);
       return { response: 1 };

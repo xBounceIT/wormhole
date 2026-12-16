@@ -10231,7 +10231,13 @@ class NativeSshBackend {
         );
       },
     },
-    parseEvent: parseSshBackendEvent,
+    parseEvent: (line) => {
+      try {
+        return parseSshBackendEvent(JSON.parse(line));
+      } catch {
+        return undefined;
+      }
+    },
     onLine: (line) => this.handleLine(line),
   });
   private terminalDelivery = new SshTerminalDelivery();

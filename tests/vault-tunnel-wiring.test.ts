@@ -100,12 +100,18 @@ test('Tunnel page routes vault actions by exact revision without calling legacy 
     source.indexOf('  useEffect(() => {', source.indexOf('  useEffect(() => {') + 1),
   );
   assert.match(effect, /if \(onVaultEdit\) return;/);
+  const utilityBindings = app.slice(
+    app.indexOf('<WorkspaceUtilityPages'),
+    app.indexOf('tunnels={tunnels}', app.indexOf('<WorkspaceUtilityPages')),
+  );
+  assert.match(utilityBindings, /onVaultEditTunnel=\{\s*authState\?\.mode === 'vault'/);
+  assert.match(utilityBindings, /onVaultDeleteTunnel=\{\s*authState\?\.mode === 'vault'/);
   const bindings = app.slice(
     app.indexOf('<TunnelsPage'),
     app.indexOf('tunnels={tunnels}', app.indexOf('<TunnelsPage')),
   );
-  assert.match(bindings, /onVaultEdit=\{\s*authState\?\.mode === 'vault'/);
-  assert.match(bindings, /onVaultDelete=\{\s*authState\?\.mode === 'vault'/);
+  assert.match(bindings, /onVaultEdit=\{onVaultEditTunnel\}/);
+  assert.match(bindings, /onVaultDelete=\{onVaultDeleteTunnel\}/);
 });
 
 test('main tunnel entrypoint accepts only the trusted app document and forwards public selection', async () => {

@@ -138,10 +138,11 @@ test('visual changelog claims require the same trusted window through authentica
       if (!authorized) throw Error('locked');
       if (navigate) trusted = false;
     },
+    process: { platform: 'win32' },
     app: { getVersion: () => '2.5.0' },
     runBackend: (name: string, request: unknown) => {
       calls.push(name, JSON.stringify(request));
-      return true;
+      return { claimed: true };
     },
   });
   await assert.rejects(handler(event, 'true'));
@@ -154,7 +155,7 @@ test('visual changelog claims require the same trusted window through authentica
   assert.deepEqual(calls, []);
   trusted = true;
   navigate = false;
-  assert.equal(await handler(event, true), true);
+  assert.equal(JSON.stringify(await handler(event, true)), JSON.stringify({ claimed: true }));
   assert.deepEqual(calls, [
     'visual-changelog-claim',
     JSON.stringify({ appVersion: '2.5.0', hasChangelog: true }),

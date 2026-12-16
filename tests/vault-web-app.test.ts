@@ -94,6 +94,7 @@ test('actual App opens, duplicates and closes saved/Quick browsers through the p
         treeRef: { current: [] },
         quickConnectSubmitInFlight: { current: false },
         connectionAuthenticationSelectionComplete: true,
+        connectionEditorCredentialSelectionComplete: true,
         connectionAuthenticationSelectionError: 'choose',
         canConfigureConnectionSshAutoSudo: false,
         effectiveSshAutoSudoMode: () => 'off',
