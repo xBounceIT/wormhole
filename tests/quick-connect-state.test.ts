@@ -89,7 +89,7 @@ test('Quick Connect and saved connections offer Browser in the shared editor', a
     .join('\n');
   const protocolLabel = source.slice(
     source.indexOf('function protocolLabel('),
-    source.indexOf('function ProtocolIcon('),
+    source.indexOf('function collectFolders('),
   );
   const transformed = await transformWithOxc(
     `
@@ -106,6 +106,7 @@ test('Quick Connect and saved connections offer Browser in the shared editor', a
     function Harness({ mode, initial }) {
       const connectionEditorMode = mode;
       const [, setConnectionAuthenticationOverride] = useState(null);
+      const nativeSavedConnection = false;
       const [newConnectionForm, setNewConnectionForm] = useState({ protocol: 'ssh', host: '', port: '22', credential: 'existing', ...initial });
       state = newConnectionForm;
       return <ConnectionEndpointFields key={${tabsKey}} {...{newConnectionForm, setNewConnectionForm, connectionEditorMode, setConnectionAuthenticationOverride}} />;

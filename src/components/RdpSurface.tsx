@@ -25,9 +25,11 @@ type RdpSurfaceProps = {
   error?: string;
   tunnelProgress?: TunnelProgress | null;
   onConnect: () => void;
-  onOpenSystemClient: () => void;
+  onOpenSystemClient?: () => void;
+  onEnterCredentials?: () => void;
   onRetry: () => void;
   canOpenSystemClient: boolean;
+  onReady?: (bounds: WormholeRdpSurfaceRect) => void;
 };
 
 export function RdpSurface({
@@ -82,8 +84,10 @@ function RdpSurfaceContent({
   onFirstFrame,
   onConnect,
   onOpenSystemClient,
+  onEnterCredentials,
   onRetry,
   canOpenSystemClient,
+  onReady,
 }: RdpSurfaceProps & { connectionCovered: boolean; onFirstFrame: () => void }) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const nativeSurfaceVisible = useRef(false);
@@ -99,14 +103,15 @@ function RdpSurfaceContent({
     const surface = surfaceRef.current;
     const api = window.wormhole;
 
-    const hideNativeSurface = () => {
-      if (!nativeSurfaceVisible.current) return;
+    const hideNativeSurface = (force = false) => {
+      if (!nativeSurfaceVisible.current && !force) return;
       nativeSurfaceVisible.current = false;
       void api?.commandRdpSession({ sessionId, operation: 'hide' }).catch(() => undefined);
     };
 
     if (!surface || !api || !isActive || !isAuthorized || !needsSurfaceBounds) {
-      hideNativeSurface();
+      // A shared session may already own a native surface before this view first sees it.
+      hideNativeSurface(Boolean(onReady));
       return;
     }
 
@@ -136,6 +141,7 @@ function RdpSurfaceContent({
       const signature = JSON.stringify(bounds);
       if (signature === boundsSignature.current && nativeSurfaceVisible.current) return;
       boundsSignature.current = signature;
+      onReady?.(bounds);
       // The native STA host coalesces resize commands just before applying HWND geometry. Do not
       // await an older native acknowledgement here: doing so makes a slow ActiveX layout frame
       // hold the next, newer rectangle outside the only queue that can safely supersede it.
@@ -152,9 +158,17 @@ function RdpSurfaceContent({
     );
     return () => {
       stopObserving();
-      hideNativeSurface();
+      hideNativeSurface(Boolean(onReady));
     };
-  }, [backend, isActive, isAuthorized, needsSurfaceBounds, sessionId, shouldShowNativeSurface]);
+  }, [
+    backend,
+    isActive,
+    isAuthorized,
+    needsSurfaceBounds,
+    onReady,
+    sessionId,
+    shouldShowNativeSurface,
+  ]);
 
   const isFailed = status === 'failed';
 
@@ -196,6 +210,7 @@ function RdpSurfaceContent({
             canOpenSystemClient={canOpenSystemClient}
             onRetry={onRetry}
             onConnect={onConnect}
+            onEnterCredentials={onEnterCredentials}
             onOpenSystemClient={onOpenSystemClient}
           />
         ) : null}
@@ -271,10 +286,16 @@ function RdpConnectionNotice({
   canOpenSystemClient,
   onRetry,
   onConnect,
+  onEnterCredentials,
   onOpenSystemClient,
 }: Pick<
   RdpSurfaceProps,
-  'error' | 'canOpenSystemClient' | 'onRetry' | 'onConnect' | 'onOpenSystemClient'
+  | 'error'
+  | 'canOpenSystemClient'
+  | 'onRetry'
+  | 'onConnect'
+  | 'onEnterCredentials'
+  | 'onOpenSystemClient'
 > & { isFailed: boolean }) {
   return (
     <div className="relative z-10 flex max-w-sm flex-col items-center px-6 text-center text-white">
@@ -295,6 +316,11 @@ function RdpConnectionNotice({
           <RefreshCcw data-icon="inline-start" />
           {isFailed ? 'Retry connection' : 'Connect'}
         </Button>
+        {onEnterCredentials ? (
+          <Button onClick={onEnterCredentials} size="sm" variant="outline">
+            Enter credentials securely
+          </Button>
+        ) : null}
         {canOpenSystemClient ? (
           <Button onClick={onOpenSystemClient} size="sm" variant="outline">
             <ExternalLink data-icon="inline-start" />

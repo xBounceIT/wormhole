@@ -17,9 +17,9 @@ export function UpdateNotification({
   busy: boolean;
   status: string;
   downloadProgress: number | null;
-  onUpdate: () => void;
+  onUpdate?: () => void;
   onDismiss: () => void;
-  onViewChanges: () => void;
+  onViewChanges?: () => void;
 }) {
   useNativeSurfaceOverlay(true);
 
@@ -78,12 +78,16 @@ export function UpdateNotification({
         </div>
       ) : null}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <Button disabled={busy} onClick={onUpdate} size="sm">
-          Update now
-        </Button>
-        <Button onClick={onViewChanges} size="sm" variant="ghost">
-          View changes
-        </Button>
+        {onUpdate ? (
+          <Button disabled={busy} onClick={onUpdate} size="sm">
+            Update now
+          </Button>
+        ) : null}
+        {onViewChanges ? (
+          <Button onClick={onViewChanges} size="sm" variant="ghost">
+            View changes
+          </Button>
+        ) : null}
       </div>
     </Card>
   );

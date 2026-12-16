@@ -4,6 +4,8 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
+export const coverageThreshold = 80;
+
 export interface GoCoverage {
   covered: number;
   total: number;
@@ -63,11 +65,15 @@ const integrationFiles = new Set([
   'rdp-canvas-surface.test.ts',
   'runtime-bitwarden-unlock.test.ts',
   'runtime-diagnostics.test.ts',
+  'sealed-route-retirement-native.test.ts',
+  'sealed-ssh-native.test.ts',
+  'sealed-vnc-native.test.ts',
   'session-close.test.ts',
   'session-tab-state.test.ts',
   'settings-dialog.test.ts',
   'sftp-pane.test.ts',
   'sftp-session.test.ts',
+  'shared-workspace.test.ts',
   'sidebar-layout.test.ts',
   'smb-protocol.test.ts',
   'ssh-certificate-ui.test.ts',
@@ -77,9 +83,77 @@ const integrationFiles = new Set([
   'terminal-clipboard.test.ts',
   'tree-tooltip.test.ts',
   'tunnel-auth.test.ts',
+  'tunnel-capabilities.test.ts',
   'tunnel-route-order.test.ts',
   'tunnels-page.test.ts',
   'update-notification.test.ts',
+  'vault-bitwarden-cli-unlock.test.ts',
+  'vault-bitwarden-endpoint-native.test.ts',
+  'vault-bitwarden-settings.test.ts',
+  'vault-bitwarden-transfer-native.test.ts',
+  'vault-client.test.ts',
+  'vault-connection-editor.test.ts',
+  'vault-create-native.test.ts',
+  'vault-create-screen.test.ts',
+  'vault-credentials-screen.test.ts',
+  'vault-enrollment.test.ts',
+  'vault-hello-settings.test.ts',
+  'vault-host.test.ts',
+  'vault-legacy-startup.test.ts',
+  'vault-linux-clipboard-native.test.ts',
+  'vault-migration-boot-native.test.ts',
+  'vault-migration-browser-paths.test.ts',
+  'vault-migration-panel.test.ts',
+  'vault-migration-setup-native.test.ts',
+  'vault-migration-setup.test.ts',
+  'vault-native.test.ts',
+  'vault-notes-screen.test.ts',
+  'vault-os-migration-native.test.ts',
+  'vault-os-migration.test.ts',
+  'vault-preload.test.ts',
+  'vault-process-exit-native.test.ts',
+  'vault-process-owners.test.ts',
+  'vault-protection-ipc.test.ts',
+  'vault-protection-notice.test.ts',
+  'vault-quick-target-native.test.ts',
+  'vault-rdp-credentials-native.test.ts',
+  'vault-rdp-credentials-screen.test.ts',
+  'vault-reauth-screen.test.ts',
+  'vault-root-enrollment-native.test.ts',
+  'vault-root-enrollment.test.ts',
+  'vault-root-rotation-native.test.ts',
+  'vault-shared-enrollment-postgres.test.ts',
+  'vault-shared-initial-native.test.ts',
+  'vault-shared-join.test.ts',
+  'vault-shared-screen.test.ts',
+  'vault-shared-setup-postgres.test.ts',
+  'vault-shared-setup-screen.test.ts',
+  'vault-shared-unlock.test.ts',
+  'vault-ssh-credentials-screen.test.ts',
+  'vault-ssh-manual-native.test.ts',
+  'vault-startup.test.ts',
+  'vault-tunnel-authentication-native.test.ts',
+  'vault-tunnel-authentication-screen.test.ts',
+  'vault-tunnel-authentication-wiring.test.ts',
+  'vault-tunnel-browser-native.test.ts',
+  'vault-tunnel-cookie-native.test.ts',
+  'vault-tunnel-fallback.test.ts',
+  'vault-tunnel-fields.test.ts',
+  'vault-tunnel-preload.test.ts',
+  'vault-tunnel-screen.test.ts',
+  'vault-unlock-screen.test.ts',
+  'vault-unprotected.test.ts',
+  'vault-upgrade.test.ts',
+  'vault-vnc-password-native.test.ts',
+  'vault-vnc-password-screen.test.ts',
+  'vault-vpn-browser-native.test.ts',
+  'vault-vpn-browser-session-native.test.ts',
+  'vault-vpn-browser-session.test.ts',
+  'vault-vpn-sso-transfer-native.test.ts',
+  'vault-vpn-storage-driver-native.test.ts',
+  'vault-vpn-storage-native.test.ts',
+  'vault-web-native.test.ts',
+  'vnc-surface.test.ts',
   'web-browser-native.test.ts',
   'web-browser-routing.test.ts',
   'web-browser.test.ts',
@@ -230,7 +304,10 @@ ${lane === 'unit' ? 'Node unit' : 'Renderer and platform integration'}: ${tests.
   }
 }
 
-export function parseGoCoverage(contents: string): GoCoverage {
+export function parseGoCoverage(
+  contents: string,
+  visit?: (position: string, statements: number, executed: boolean) => void,
+): GoCoverage {
   const lines = contents.split(/\r?\n/);
   if (!/^mode: (?:atomic|count|set)$/.test(lines[0] ?? '')) {
     throw new Error('Go coverage profile has an invalid header.');
@@ -242,13 +319,13 @@ export function parseGoCoverage(contents: string): GoCoverage {
     if (line.trim() === '') {
       continue;
     }
-    const match = /^.+:\d+\.\d+,\d+\.\d+\s+(\d+)\s+(\d+)$/.exec(line);
+    const match = /^(.+:\d+\.\d+,\d+\.\d+)\s+(\d+)\s+(\d+)$/.exec(line);
     if (!match) {
       throw new Error(`Go coverage profile contains an invalid block: ${line}`);
     }
 
-    const statements = Number(match[1]);
-    const executions = Number(match[2]);
+    const statements = Number(match[2]);
+    const executions = Number(match[3]);
     if (!Number.isSafeInteger(statements) || !Number.isSafeInteger(executions)) {
       throw new Error(`Go coverage profile contains invalid counters: ${line}`);
     }
@@ -259,12 +336,68 @@ export function parseGoCoverage(contents: string): GoCoverage {
     if (executions > 0) {
       covered += statements;
     }
+    visit?.(match[1], statements, executions > 0);
   }
 
   if (total === 0) {
     throw new Error('Go coverage profile contains no statements.');
   }
   return { covered, total };
+}
+
+// All inputs come from the same checkout. Include OS-specific files and count
+// a portable statement once if any runner executed its block.
+export function mergeGoCoverage(profiles: readonly string[]): string {
+  if (profiles.length === 0) throw new Error('No Go coverage profiles to merge.');
+  const blocks = new Map<string, { statements: number; executed: boolean }>();
+  for (const profile of profiles) {
+    parseGoCoverage(profile, (position, statements, executed) => {
+      const previous = blocks.get(position);
+      if (previous && previous.statements !== statements) {
+        throw new Error(`Inconsistent Go statement counts at ${position}`);
+      }
+      blocks.set(position, { statements, executed: executed || previous?.executed === true });
+    });
+  }
+  const lines = ['mode: set'];
+  for (const position of [...blocks.keys()].sort()) {
+    const { statements, executed } = blocks.get(position)!;
+    lines.push(`${position} ${statements} ${Number(executed)}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function mergeVaultCoverageMatrix(directory: string): string {
+  const runners = readdirSync(directory);
+  const profiles: string[] = [];
+  for (const os of ['Linux', 'Windows', 'macOS']) {
+    const native = runners.filter((name) => name.startsWith(`vault-go-${os}-`));
+    if (native.length === 0) throw new Error(`Missing vault coverage from ${os}`);
+    const files = ['vault.coverage', 'vault-entry.coverage'];
+    if (os === 'Linux')
+      files.push(...[16, 17, 18].map((major) => `vault-postgres-${major}.coverage`));
+    if (os === 'Windows') files.push('vault-postgres.coverage', 'vault-desktop.coverage');
+    for (const runner of native) {
+      for (const file of files) profiles.push(readFileSync(join(directory, runner, file), 'utf8'));
+    }
+  }
+  return mergeGoCoverage(profiles);
+}
+
+export function meetsCoverageThreshold(coverage: GoCoverage, threshold: number): boolean {
+  if (
+    !Number.isSafeInteger(coverage.covered) ||
+    !Number.isSafeInteger(coverage.total) ||
+    coverage.covered < 0 ||
+    coverage.total <= 0 ||
+    coverage.covered > coverage.total ||
+    !Number.isFinite(threshold) ||
+    threshold < 0 ||
+    threshold > 100
+  ) {
+    throw new Error('Coverage totals and threshold must be valid.');
+  }
+  return coverage.covered * 100 >= coverage.total * threshold;
 }
 
 export function parseGoTestList(output: string): string[] {
@@ -339,9 +472,9 @@ Go tests: ${selectedModules.length} modules${shard ? `, shard ${shard.index}/${s
         'go',
         [
           'test',
-          '-timeout=10m',
+          ...(modulePath === backend ? ['-count=1', '-timeout=35m'] : ['-timeout=10m']),
           ...args,
-          ...(lane ? ['-count=1'] : []),
+          ...(lane && modulePath !== backend ? ['-count=1'] : []),
           ...(lane === 'backend' ? ['-v'] : []),
           ...(profile ? [`-coverprofile=${profile}`] : []),
         ],

@@ -12,9 +12,8 @@ import (
 	"testing"
 )
 
-// DPAPI already shares the user's protection context across test processes.
-func testFileKey(*testing.T, string) string         { return "" }
-func installTestFileKey(*testing.T, string, string) {}
+// The parent and child already share the Windows user's DPAPI identity.
+func syncForcepointFixtureKey(*testing.T, *forcepointMutationFixture) {}
 
 func TestWindowsVncSavedCredentialIDCase(t *testing.T) {
 	testVncSavedCredentialIDCase(t)

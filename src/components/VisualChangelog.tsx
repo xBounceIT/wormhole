@@ -125,7 +125,7 @@ export function VisualChangelogCarousel({
               </div>
             </>
           )}
-          <Button className="min-w-20" onClick={() => (last ? onClose() : move(1))}>
+          <Button className="min-w-20 only:ml-auto" onClick={() => (last ? onClose() : move(1))}>
             {last ? 'Done' : 'Next'}
             {!last && <ChevronRight aria-hidden="true" />}
           </Button>

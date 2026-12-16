@@ -19,9 +19,12 @@ test('fatal input cleanup releases terminal ownership before forwarding the fina
     stripTypeScriptTypes(`class Harness {
       terminalDelivery = new SshTerminalDelivery();
       terminalOwners = new Map([['session-1', {}]]);
+      terminalAdmissions = new Map([['session-1', {}]]);
+      protectedMembers = new Map();
       activeSessions = new Set(['session-1']);
       retainedMismatchSessions = new Set();
       openWaiters = new Map();
+      editWaiters = new Map();
       events = []; releases = [];
       releaseTunnel(id) { this.releases.push(id); return Promise.resolve(); }
       broadcast(event) { this.events.push(event); }
@@ -33,6 +36,15 @@ test('fatal input cleanup releases terminal ownership before forwarding the fina
     () => undefined,
   );
   const backend = new Harness();
+  let editError: Error | undefined;
+  const editTimeout = setTimeout(() => {}, 60_000).unref();
+  backend.editWaiters.set('edit-1', {
+    sessionId: 'session-1',
+    timeout: editTimeout,
+    reject: (error: Error) => {
+      editError = error;
+    },
+  });
   backend.handleLine('{');
   backend.terminalDelivery.receive(parseSshTerminalOutput(wire)!);
   backend.handleLine(JSON.stringify({ type: 'closed', sessionId: 'session-1' }));
@@ -41,6 +53,8 @@ test('fatal input cleanup releases terminal ownership before forwarding the fina
   );
   assert.equal(backend.activeSessions.has('session-1'), false);
   assert.equal(backend.terminalOwners.has('session-1'), false);
+  assert.equal(backend.editWaiters.size, 0);
+  assert.match(editError?.message ?? '', /working copies are retained/);
   backend.handleLine(JSON.stringify(parseSshTerminalOutput(wire)));
   assert.deepEqual(backend.terminalDelivery.pending(), []);
   assert.deepEqual(backend.releases, ['session-1', 'session-1']);
@@ -222,7 +236,12 @@ test('SSH opens release failed attempts and preserve duplicate and trust ownersh
   const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   const ipcStart = source.indexOf("  ipcMain.handle('ssh:open',");
   const ipcEnd = source.indexOf("  ipcMain.handle('ssh:trust-host-key',", ipcStart);
+  const vault = { unlockedWorkspaceId: undefined as string | undefined };
   new Function(
+    'vaultBackend',
+    'vaultSshIpc',
+    'isRecord',
+    'isTrustedVaultSender',
     'ipcMain',
     'sshBackend',
     'requireNativeResourcesRunning',
@@ -230,6 +249,10 @@ test('SSH opens release failed attempts and preserve duplicate and trust ownersh
     'runAuthorizedOperation',
     stripTypeScriptTypes(source.slice(ipcStart, ipcEnd)),
   )(
+    vault,
+    { handles: () => false },
+    (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value),
+    () => false,
     {
       handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) =>
         handlers.set(name, handler),
@@ -254,6 +277,12 @@ test('SSH opens release failed attempts and preserve duplicate and trust ownersh
     assert.equal(backend.terminalOwners.get('session-1'), owner);
     busy.delete('session-1');
   }
+  vault.unlockedWorkspaceId = 'native-vault';
+  await assert.rejects(
+    open({ sender: otherWindow }, { sessionId: 'session-1' }),
+    /Invalid vault SSH owner/,
+  );
+  assert.equal(backend.terminalOwners.get('session-1'), owner);
 
   // A failed open may never produce a 'closed' event (e.g. tunnel setup
   // failed before Go even saw the SSH open request).

@@ -30,7 +30,7 @@ test('xterm SSH presentation works in Chromium with WebGL and software fallback'
   );
   const protocolLabel = app.slice(
     app.indexOf('function protocolLabel('),
-    app.indexOf('function ProtocolIcon('),
+    app.indexOf('function collectFolders('),
   );
   assert.ok(sessionSurface.length > 0 && protocolLabel.length > 0);
   const result = await build({

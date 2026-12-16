@@ -1,3 +1,6 @@
+import sharedCredentialSlot from './media/shared-credential-slot.png';
+import sharedCredentialWorkflow from './media/shared-credential-workflow.gif';
+
 type ChangelogMedia =
   | { kind: 'image'; src: string; alt: string }
   | { kind: 'gif'; src: string; poster: string; alt: string }
@@ -14,10 +17,22 @@ export type VisualChangelogRelease = {
   slides: readonly [ChangelogSlide, ...ChangelogSlide[]];
 };
 
-export const latestRelease: {
-  version: VisualChangelogRelease['version'];
-  slides: readonly ChangelogSlide[];
-} = { version: '2.6.0', slides: [] };
+export const latestRelease: VisualChangelogRelease = {
+  version: '2.6.0',
+  slides: [
+    {
+      title: 'Set a shared credential for a slot',
+      subtitle:
+        'Choose a slot by name in the connection editor. In Workspace administration, set the credential it uses when someone has no personal assignment.',
+      media: {
+        kind: 'gif',
+        src: sharedCredentialWorkflow,
+        poster: sharedCredentialSlot,
+        alt: 'Windows desktop uses the Operations remote desktop slot. In Workspace administration, Operations RDP account is ready to be confirmed as its shared default.',
+      },
+    },
+  ],
+};
 
 export function getVisualChangelog(currentVersion: string): VisualChangelogRelease | null {
   const {

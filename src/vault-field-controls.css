@@ -1,0 +1,165 @@
+/* Protected documents keep native form state, validation and keyboard navigation.
+   Match components/ui/{select,checkbox}.tsx without loading React or widening CSP. */
+:is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) {
+  --field-font: 0.875rem / 1.25rem var(--wormhole-font-sans);
+  --field-focus: color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+:root :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.5rem 0 0.625rem;
+  border: 1px solid var(--input);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--foreground);
+  font: var(--field-font);
+}
+:root.dark :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select {
+  background: color-mix(in oklab, var(--input) 30%, transparent);
+}
+:root.dark
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  select:hover:enabled {
+  background: color-mix(in oklab, var(--input) 50%, transparent);
+}
+
+@supports (appearance: base-select) {
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select,
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select::picker(select) {
+    appearance: base-select;
+  }
+  :root :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem;
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select::picker-icon {
+    /* Lucide ChevronDown, centered in the same 16px as SelectTrigger. */
+    content: '';
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    background: var(--muted-foreground);
+    clip-path: polygon(20% 41%, 26% 35%, 50% 59%, 74% 35%, 80% 41%, 50% 71%);
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select::picker(select) {
+    min-width: max(9rem, anchor-size(width));
+    max-width: calc(100vw - 1.5rem);
+    margin-block: 0.25rem;
+    padding: 0.25rem;
+    border: 0;
+    border-radius: 0.5rem;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    font: var(--field-font);
+    box-shadow:
+      0 4px 6px -1px rgb(0 0 0 / 10%),
+      0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) option {
+    position: relative;
+    display: flex;
+    padding: 0.25rem 2rem 0.25rem 0.375rem;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: inherit;
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+    option:is(:focus-visible, :hover):not(:disabled) {
+    outline: none;
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) option::checkmark {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-end: 0.5rem;
+    translate: 0 -50%;
+    content: '';
+    width: 1rem;
+    height: 1rem;
+    background: currentColor;
+    clip-path: polygon(11% 52%, 17% 46%, 36% 65%, 78% 24%, 84% 30%, 36% 78%);
+  }
+}
+
+:root
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  input[type='checkbox']:not([role='switch']) {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  align-self: center;
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--input);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--primary-foreground);
+}
+:root.dark
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  input[type='checkbox']:not([role='switch']) {
+  background: color-mix(in oklab, var(--input) 30%, transparent);
+}
+:root
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  input[type='checkbox']:not([role='switch']):checked {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+:root
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  input[type='checkbox']:not([role='switch']):checked::after {
+  /* Lucide Check at size-3.5; CSS keeps the protected document's img-src unchanged. */
+  content: '';
+  width: 0.875rem;
+  height: 0.875rem;
+  background: currentColor;
+  clip-path: polygon(11% 52%, 17% 46%, 36% 65%, 78% 24%, 84% 30%, 36% 78%);
+}
+
+:root
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  :is(select, input[type='checkbox']:not([role='switch'])):focus-visible {
+  border-color: var(--ring);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--field-focus);
+}
+
+:root
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+  :is(select, input[type='checkbox']:not([role='switch'])):disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+@media (forced-colors: active) {
+  :root
+    :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+    input[type='checkbox']:not([role='switch']) {
+    appearance: auto;
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+    input[type='checkbox']::after {
+    display: none;
+  }
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) select::picker-icon,
+  :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor) option::checkmark {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+  :root
+    :is(.vault-dialog .startup-card, .vault-unlock, .shared-node-editor)
+    :is(select, input[type='checkbox']):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

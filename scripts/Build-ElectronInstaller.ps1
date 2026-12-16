@@ -69,6 +69,16 @@ Assert-PathExists $IsccPath "the Inno Setup 6 compiler"
 
 Write-Host "Staging the Electron app -> $stagingDir"
 $appResourcesDir = Join-Path $stagingDir "resources\app"
+$nativeResourcesDir = Join-Path $stagingDir "resources"
+# Refuse to clean a staging tree reached through a junction.
+$parent = [IO.DirectoryInfo]$stagingDir
+while ($parent -and $parent.FullName -ne $repoRoot) {
+    if ($parent.Exists -and ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected staging directory link: $($parent.FullName)"
+    }
+    $parent = $parent.Parent
+}
+if (-not $parent) { throw "Staging directory outside the repository: $stagingDir" }
 if (Test-Path -LiteralPath $stagingDir) {
     Remove-Item -LiteralPath $stagingDir -Recurse -Force
 }
@@ -81,11 +91,8 @@ $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) {
     throw "Node.js is required to patch the Electron executable (resedit)."
 }
-& node (Join-Path $scriptRoot "patch-electron-exe.mjs") (Join-Path $stagingDir "Wormhole.exe") $AppVersion
-if ($LASTEXITCODE -ne 0) { throw "Failed to patch the Electron executable with resedit." }
-
-# The packaged application: package.json (main -> dist-electron/main.js) + renderer + Go backend
-# + sidecars + helpers + runtime Node dependencies + static assets. The staged version is pinned
+# The ASAR contains the renderer, main/preload code, runtime dependencies and static assets.
+# Go and RDP processes launch from resources beside the archive. The staged version is pinned
 # to the release version so app.getVersion() matches the tag, even if the repo's package.json is behind.
 Copy-Item -Path $rendererDir -Destination (Join-Path $appResourcesDir "dist") -Recurse -Force
 $appElectronDir = Join-Path $appResourcesDir "dist-electron"
@@ -96,6 +103,11 @@ New-Item -ItemType Directory -Path $appElectronDir -Force | Out-Null
 foreach ($item in Get-ChildItem -LiteralPath $electronDir) {
     if ($item.PSIsContainer -and $item.Name -like 'rdp-host-*') {
         Write-Host "SKIP  $($item.Name) (redundant publish folder)"
+        continue
+    }
+    if (-not $item.PSIsContainer -and $item.Extension -in '.exe', '.dll') {
+        if ($item.BaseName -match '-(x64|arm64)$' -and $Matches[1] -ne $Architecture) { continue }
+        Copy-Item -LiteralPath $item.FullName -Destination $nativeResourcesDir -Force
         continue
     }
     Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $appElectronDir $item.Name) -Recurse -Force
@@ -114,7 +126,12 @@ $stagedPackage = [ordered]@{
     main    = "dist-electron/main.js"
     type    = "module"
 }
-$stagedPackage | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $appResourcesDir "package.json") -Encoding utf8
+[IO.File]::WriteAllText((Join-Path $appResourcesDir "package.json"), ($stagedPackage | ConvertTo-Json))
+& node (Join-Path $repoRoot "node_modules\@electron\asar\bin\asar.mjs") pack $appResourcesDir (Join-Path $nativeResourcesDir "app.asar")
+if ($LASTEXITCODE -ne 0) { throw "Failed to create app.asar." }
+& node (Join-Path $scriptRoot "patch-electron-exe.mjs") (Join-Path $stagingDir "Wormhole.exe") $AppVersion (Join-Path $assetsDir "Wormhole.ico") $Architecture
+if ($LASTEXITCODE -ne 0) { throw "Failed to seal the Electron executable and app.asar." }
+Remove-Item -LiteralPath $appResourcesDir -Recurse -Force
 
 Write-Host "Compiling installer $installerScript"
 New-Item -ItemType Directory -Force -Path $installerOutputDir | Out-Null

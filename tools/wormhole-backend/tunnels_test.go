@@ -31,6 +31,10 @@ func init() {
 	if mode == "" {
 		return
 	}
+	if mode == "stormshield-profile-cache" && len(os.Args) == 2 && os.Args[1] == "--capabilities" {
+		fmt.Print(`{"version":1,"openVpn":true}`)
+		os.Exit(0)
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	if !scanner.Scan() {
 		os.Exit(3)

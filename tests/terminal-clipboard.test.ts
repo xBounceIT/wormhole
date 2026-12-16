@@ -29,6 +29,15 @@ import {
 } from '../src/terminal-frame.ts';
 
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+const nativeSurfaceSource = readFileSync(
+  new URL('../src/components/NativeTerminalSurface.tsx', import.meta.url),
+  'utf8',
+);
+const nativeFrameSource = readFileSync(
+  new URL('../src/native-terminal-frame.ts', import.meta.url),
+  'utf8',
+);
+const nativeSurfaceStart = nativeSurfaceSource.indexOf('export function NativeTerminalSurface');
 const require = createRequire(import.meta.url);
 const electronExecutable = require('electron') as string;
 const execFileAsync = promisify(execFile);
@@ -312,17 +321,22 @@ test('SSH clipboard IPC forwards paste identity to Go and validates its type', a
   let clipboardText = 'first\r\nsecond';
   let clipboardError: Error | undefined;
   let authorized = true;
+  let clipboardEpoch = 0;
+  let readClipboard: () => Promise<string> = async () => {
+    if (clipboardError) throw clipboardError;
+    return clipboardText;
+  };
   new Function(
     'ipcMain',
     'isSshSessionId',
     'isSshInput',
     'serializeAuthOperation',
     'requireWorkspaceAuth',
-    'authSession',
     'requireAuthorizationEpoch',
     'sshBackend',
     'encodeTerminalClipboardText',
     'clipboard',
+    'authSession',
     transpile(handlersSource),
   )(
     {
@@ -335,16 +349,23 @@ test('SSH clipboard IPC forwards paste identity to Go and validates its type', a
     async () => {
       if (!authorized) throw new Error('locked');
     },
-    { authorizationEpoch: 0 },
     () => {
       if (!authorized) throw new Error('locked');
     },
-    { sendInput: (...args: unknown[]) => calls.push(args) },
-    encodeTerminalClipboardText,
     {
-      readText: async () => {
-        if (clipboardError) throw clipboardError;
-        return clipboardText;
+      // This fixture exercises the legacy workspace; protected generation/owner
+      // fencing is exercised with actual native admissions in vault-ssh-wiring.
+      captureOwner: () => () => {},
+      sendInput: (...args: unknown[]) => calls.push(args),
+    },
+    encodeTerminalClipboardText,
+    { readText: () => readClipboard() },
+    {
+      get authorizationEpoch() {
+        return clipboardEpoch;
+      },
+      requireVerificationEpoch: (epoch: number) => {
+        if (epoch !== clipboardEpoch) throw Error('locked while reading clipboard');
       },
     },
   );
@@ -381,6 +402,25 @@ test('SSH clipboard IPC forwards paste identity to Go and validates its type', a
   authorized = false;
   await assert.rejects(clipboard(null, 'session'), /locked/);
   await assert.rejects(input(null, 'session', 'YQ==', true), /locked/);
+  assert.equal(calls.length, 5);
+  authorized = true;
+  let completeRead!: (value: string) => void;
+  readClipboard = () =>
+    new Promise((resolve) => {
+      completeRead = resolve;
+    });
+  const lateRead = clipboard(null, 'session');
+  await new Promise(setImmediate);
+  authorized = false;
+  completeRead('must not paste after lock');
+  await assert.rejects(lateRead, /locked/);
+  assert.equal(calls.length, 5);
+  authorized = true;
+  const relockedRead = clipboard(null, 'session');
+  await new Promise(setImmediate);
+  clipboardEpoch++;
+  completeRead('stale across lock and unlock');
+  await assert.rejects(relockedRead, /locked/);
   assert.equal(calls.length, 5);
 
   const backendSource = main.slice(main.indexOf('class NativeSshBackend'));
@@ -626,22 +666,26 @@ test('automatic terminal scrolling tracks the applied offset and clamps short co
 });
 
 test('the mounted serial terminal handles clipboard, focus, resize and scrolling in Chromium', async () => {
-  const start = appSource.indexOf('const terminalFontSize');
-  const end = appSource.indexOf('function clearSftpCancelRequestsForTransfer', start);
-  assert.ok(start >= 0 && end > start);
+  const start = nativeSurfaceSource.indexOf('const terminalFontSize');
+  assert.ok(start >= 0);
   const helpers = readFileSync(
     new URL('../src/terminal-frame.ts', import.meta.url),
     'utf8',
   ).replaceAll('export function', 'function');
-  const fixture = readFileSync(new URL('./fixtures/terminal-scroll.tsx', import.meta.url), 'utf8');
+  const fixture = readFileSync(
+    new URL('./fixtures/terminal-scroll.tsx', import.meta.url),
+    'utf8',
+  ).replace(
+    'runTerminalScrollTests();',
+    "runTerminalScrollTests().then(() => 'ok', (error) => String(error?.stack ?? error));",
+  );
   const selectionSource = readFileSync(
     new URL('../src/terminal-selection.ts', import.meta.url),
     'utf8',
   ).replaceAll('export function', 'function');
-  const frameApplicationSource = appSource.slice(
-    appSource.indexOf('function createBlankTerminalCells'),
-    appSource.indexOf('const navItems'),
-  );
+  const frameApplicationSource = nativeFrameSource
+    .slice(nativeFrameSource.indexOf('const terminalMaxScrollbackLines'))
+    .replace(/^export /gm, '');
   const transformed = await transformWithOxc(
     [
       helpers,
@@ -652,12 +696,8 @@ test('the mounted serial terminal handles clipboard, focus, resize and scrolling
           '',
         ),
       ),
-      appSource.slice(
-        appSource.indexOf('async function copyTextToClipboard('),
-        appSource.indexOf('function authSecretLabel('),
-      ),
       frameApplicationSource,
-      appSource.slice(start, end),
+      nativeSurfaceSource.slice(start).replace('export function', 'function'),
       fixture,
     ].join('\n'),
     'terminal-scroll.tsx',
@@ -665,18 +705,19 @@ test('the mounted serial terminal handles clipboard, focus, resize and scrolling
       jsx: { runtime: 'classic' },
     },
   );
-  const renderer = `
-    const assert = require('node:assert/strict');
-    const React = require(${JSON.stringify(require.resolve('react'))});
-    const { createRoot } = require(${JSON.stringify(require.resolve('react-dom/client'))});
-    const { memo, useRef, useEffect, useLayoutEffect } = React;
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    ${transformed.code}
-  `;
   const directory = mkdtempSync(join(tmpdir(), 'wormhole-terminal-scroll-'));
+  const configPath = join(directory, 'scroll-config.json');
   const harnessPath = join(directory, 'scroll.cjs');
   const { ELECTRON_RUN_AS_NODE: _electronRunAsNode, ...environment } = process.env;
   try {
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        react: require.resolve('react'),
+        reactDomClient: require.resolve('react-dom/client'),
+        code: transformed.code,
+      }),
+    );
     writeFileSync(
       harnessPath,
       `
@@ -687,7 +728,17 @@ test('the mounted serial terminal handles clipboard, focus, resize and scrolling
         } });
         try {
           await window.loadURL('data:text/html,' + encodeURIComponent('<style>.terminal-scrollbar{height:180px;width:500px;overflow:auto}.min-w-max{min-width:max-content}.whitespace-pre{white-space:pre}.inline-block{display:inline-block}.overflow-hidden{overflow:hidden}.align-top{vertical-align:top}</style><div id="root"></div>'));
-          await window.webContents.executeJavaScript(${JSON.stringify(renderer)});
+          const result = await window.webContents.executeJavaScript(\`try {
+            const { readFileSync } = require('node:fs');
+            const config = JSON.parse(readFileSync(process.env.WORMHOLE_SCROLL_CONFIG, 'utf8'));
+            const assert = require('node:assert/strict');
+            const React = require(config.react);
+            const { createRoot } = require(config.reactDomClient);
+            const { memo, useRef, useEffect, useLayoutEffect } = React;
+            globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            eval(config.code);
+          } catch (error) { String(error?.stack ?? error) }\`);
+          if (result !== 'ok') throw Error(result);
         } finally { window.destroy(); }
         app.quit();
       }).catch((error) => { console.error(error); app.exit(1); });
@@ -699,7 +750,11 @@ test('the mounted serial terminal handles clipboard, focus, resize and scrolling
       needsDisplay
         ? ['--auto-servernum', electronExecutable, '--no-sandbox', harnessPath]
         : [harnessPath],
-      { env: environment, timeout: 30_000, windowsHide: true },
+      {
+        env: { ...environment, WORMHOLE_SCROLL_CONFIG: configPath },
+        timeout: 30_000,
+        windowsHide: true,
+      },
     );
   } finally {
     assert.equal(resolve(directory, '..'), resolve(tmpdir()));
@@ -708,7 +763,7 @@ test('the mounted serial terminal handles clipboard, focus, resize and scrolling
 });
 
 test('Chromium preserves clipboard highlights, outside clicks, and double-click word selection', async () => {
-  const surfaceSource = appSource.slice(appSource.indexOf('function SerialTerminalSurface'));
+  const surfaceSource = nativeSurfaceSource.slice(nativeSurfaceStart);
   const copyHandler = surfaceSource.match(/onCopy=\{\(event\) => \{([\s\S]*?)\n      \}\}/)![1];
   const pointerStart = surfaceSource.lastIndexOf(
     '  useEffect(() => {',
@@ -716,9 +771,9 @@ test('Chromium preserves clipboard highlights, outside clicks, and double-click 
   );
   const pointerEnd = surfaceSource.indexOf('}, [isActive, session.status]);', pointerStart);
   const browserSetup = stripTypeScriptTypes(
-    appSource.slice(
-      appSource.indexOf('function terminalSelection('),
-      appSource.indexOf('function SshTerminalConnectionState'),
+    nativeSurfaceSource.slice(
+      nativeSurfaceSource.indexOf('function terminalSelection('),
+      nativeSurfaceStart,
     ) +
       copyTerminalSelection.toString() +
       `
@@ -757,29 +812,7 @@ const terminal = document.getElementById('terminal');
       terminal.addEventListener('mousedown', selectTerminalDoubleClick);
       [selectAt(first, 5), selectAt(second, 1), selectAt(second, 2), selectAt(first, 4)];
     `;
-    writeFileSync(
-      harnessPath,
-      String.raw`
-const assert = require('node:assert/strict');
-const { app, BrowserWindow } = require('electron');
-
-const html = encodeURIComponent('<style>.row{display:block;white-space:pre}.run{display:inline-block;overflow:hidden;vertical-align:top}</style><div id="terminal"><div class="row"><span class="run" style="color:white">docker stack deploy -c </span><span class="run" style="color:red">portainer-agent-stack.yml </span><span class="run" style="color:red">portainer</span></div><div class="row"><span class="run">printf done</span></div></div>');
-
-app.whenReady().then(async () => {
-  const window = new BrowserWindow({ show: false });
-  try {
-    await window.loadURL('data:text/html;charset=utf-8,' + html);
-    const result = await window.webContents.executeJavaScript(
-      ${JSON.stringify(browserSetup)} + "const range=document.createRange();range.selectNodeContents(terminal);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);const selectedText=selection.toString();const clipboardData=new DataTransfer();const copyEvent=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData});terminal.dispatchEvent(copyEvent);({clipboardText:clipboardData.getData('text/plain'),defaultPrevented:copyEvent.defaultPrevented,selectedText,remainingText:selection.toString()})",
-    );
-    const expectedText = 'docker stack deploy -c portainer-agent-stack.yml portainer\nprintf done';
-    assert.deepEqual(result, {
-      clipboardText: expectedText,
-      defaultPrevented: true,
-      selectedText: expectedText,
-      remainingText: expectedText,
-    });
-    const outsideResult = await window.webContents.executeJavaScript(${JSON.stringify(`
+    const outsideChecks = `
       terminal.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
       const insideText = selection.toString();
       const outside = document.createElement('div');
@@ -798,33 +831,8 @@ app.whenReady().then(async () => {
       selection.addRange(range);
       outside.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
       ({insideText, clearedText, unrelatedText, afterCleanup: selection.toString()});
-    `)});
-    assert.deepEqual(outsideResult, {insideText: expectedText, clearedText: '', unrelatedText: 'outside text', afterCleanup: expectedText});
-    const doubleClicks = await window.webContents.executeJavaScript(${JSON.stringify(doubleClickChecks)});
-    assert.deepEqual(doubleClicks, [
-      { text: 'time', prevented: true },
-      { text: 'time', prevented: true },
-      { text: 'log: time', prevented: true },
-      { text: 'log: time', prevented: true },
-    ]);
-    // Native mouse input exercises Chromium's default actions, which dispatchEvent skips.
-    const points = await window.webContents.executeJavaScript(
-      "(() => { const hit = document.createRange(); hit.setStart(first, 5); hit.setEnd(first, 6); const glyph = hit.getBoundingClientRect(); const bounds = row.getBoundingClientRect(); return [bounds.top, (bounds.top + bounds.bottom) / 2, bounds.bottom - 1].map(y => ({ x: Math.round((glyph.left + glyph.right) / 2), y: Math.round(y), expected: 'time' })).concat([{ x: Math.round(row.lastElementChild.getBoundingClientRect().right + 10), y: Math.round(bounds.top + 9), expected: row.textContent.trimEnd() }]); })()"
-    );
-    window.webContents.focus();
-    for (const { expected, ...point } of points) {
-      await window.webContents.executeJavaScript("window.nativeSelection = new Promise(resolve => terminal.addEventListener('mouseup', () => setTimeout(() => resolve(window.getSelection().toString()), 0), {once:true})); undefined");
-      window.webContents.sendInputEvent({ type: 'mouseMove', ...point });
-      window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 2, ...point });
-      window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 2, ...point });
-      assert.equal(await window.webContents.executeJavaScript('window.nativeSelection'), expected);
-      if (expected === 'log: time') {
-        assert.equal(await window.webContents.executeJavaScript(
-          'selection.focusNode === second && selection.focusOffset === 2'
-        ), true);
-      }
-    }
-    const rowBoundaries = await window.webContents.executeJavaScript(${JSON.stringify(`
+    `;
+    const rowBoundaryChecks = `
       const cases = [
         ['  log: ', 'time', '   ', '  '],
         ['caffè 😀', '  '],
@@ -858,7 +866,64 @@ app.whenReady().then(async () => {
           endOffset: selected.focusOffset,
         };
       });
-    `)});
+    `;
+    writeFileSync(
+      join(temporaryDirectory, 'scripts.json'),
+      JSON.stringify({ browserSetup, outsideChecks, doubleClickChecks, rowBoundaryChecks }),
+      'utf8',
+    );
+    writeFileSync(
+      harnessPath,
+      String.raw`
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { app, BrowserWindow } = require('electron');
+
+const scripts = JSON.parse(readFileSync(join(__dirname, 'scripts.json'), 'utf8'));
+const html = encodeURIComponent('<style>.row{display:block;white-space:pre}.run{display:inline-block;overflow:hidden;vertical-align:top}</style><div id="terminal"><div class="row"><span class="run" style="color:white">docker stack deploy -c </span><span class="run" style="color:red">portainer-agent-stack.yml </span><span class="run" style="color:red">portainer</span></div><div class="row"><span class="run">printf done</span></div></div>');
+
+app.whenReady().then(async () => {
+  const window = new BrowserWindow({ show: false });
+  try {
+    await window.loadURL('data:text/html;charset=utf-8,' + html);
+    const result = await window.webContents.executeJavaScript(
+      scripts.browserSetup + "const range=document.createRange();range.selectNodeContents(terminal);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);const selectedText=selection.toString();const clipboardData=new DataTransfer();const copyEvent=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData});terminal.dispatchEvent(copyEvent);({clipboardText:clipboardData.getData('text/plain'),defaultPrevented:copyEvent.defaultPrevented,selectedText,remainingText:selection.toString()})",
+    );
+    const expectedText = 'docker stack deploy -c portainer-agent-stack.yml portainer\nprintf done';
+    assert.deepEqual(result, {
+      clipboardText: expectedText,
+      defaultPrevented: true,
+      selectedText: expectedText,
+      remainingText: expectedText,
+    });
+    const outsideResult = await window.webContents.executeJavaScript(scripts.outsideChecks);
+    assert.deepEqual(outsideResult, {insideText: expectedText, clearedText: '', unrelatedText: 'outside text', afterCleanup: expectedText});
+    const doubleClicks = await window.webContents.executeJavaScript(scripts.doubleClickChecks);
+    assert.deepEqual(doubleClicks, [
+      { text: 'time', prevented: true },
+      { text: 'time', prevented: true },
+      { text: 'log: time', prevented: true },
+      { text: 'log: time', prevented: true },
+    ]);
+    // Native mouse input exercises Chromium's default actions, which dispatchEvent skips.
+    const points = await window.webContents.executeJavaScript(
+      "(() => { const hit = document.createRange(); hit.setStart(first, 5); hit.setEnd(first, 6); const glyph = hit.getBoundingClientRect(); const bounds = row.getBoundingClientRect(); return [bounds.top, (bounds.top + bounds.bottom) / 2, bounds.bottom - 1].map(y => ({ x: Math.round((glyph.left + glyph.right) / 2), y: Math.round(y), expected: 'time' })).concat([{ x: Math.round(row.lastElementChild.getBoundingClientRect().right + 10), y: Math.round(bounds.top + 9), expected: row.textContent.trimEnd() }]); })()"
+    );
+    window.webContents.focus();
+    for (const { expected, ...point } of points) {
+      await window.webContents.executeJavaScript("window.nativeSelection = new Promise(resolve => terminal.addEventListener('mouseup', () => setTimeout(() => resolve(window.getSelection().toString()), 0), {once:true})); undefined");
+      window.webContents.sendInputEvent({ type: 'mouseMove', ...point });
+      window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 2, ...point });
+      window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 2, ...point });
+      assert.equal(await window.webContents.executeJavaScript('window.nativeSelection'), expected);
+      if (expected === 'log: time') {
+        assert.equal(await window.webContents.executeJavaScript(
+          'selection.focusNode === second && selection.focusOffset === 2'
+        ), true);
+      }
+    }
+    const rowBoundaries = await window.webContents.executeJavaScript(scripts.rowBoundaryChecks);
     assert.deepEqual(rowBoundaries, [
       { text: '  log: time', copied: '  log: time', endRun: 1, endOffset: 4 },
       { text: 'caffè 😀', copied: 'caffè 😀', endRun: 0, endOffset: 8 },
