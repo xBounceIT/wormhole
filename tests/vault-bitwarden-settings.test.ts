@@ -144,6 +144,7 @@ test('actual settings loading uses native preferences without invoking legacy Bi
     runInNewContext(
       code,
       {
+        AbortController,
         useEffect: (effect: any, deps: any[]) => {
           assert.equal(deps[1], 'vault');
           effects = effect;
@@ -200,7 +201,7 @@ test('actual settings loading uses native preferences without invoking legacy Bi
   assert.equal(execute(undefined), undefined);
   const coverage = await inspector.post('Profiler.takePreciseCoverage');
   const branchStart = code.indexOf("if (authState?.mode === 'vault')"),
-    branchEnd = code.indexOf('const [settingsResult');
+    branchEnd = code.indexOf('void readUnlockedSettings(api');
   const ranges = coverage.result
     .filter((s) => s.url === filename)
     .flatMap((s) => s.functions.flatMap((f) => f.ranges))

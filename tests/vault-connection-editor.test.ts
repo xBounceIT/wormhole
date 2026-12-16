@@ -14,17 +14,11 @@ test('actual native connection fields keep secrets outside React state across ta
     source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replaceAll('\r', '');
   const label = source.indexOf('<Label htmlFor="connection-notes">');
   const notesStart = source.lastIndexOf("{connectionEditorMode === 'saved' ? (", label),
-    notesEnd = source.indexOf(
-      '\n\n                    <div\n                      className={cn(',
-      label,
-    );
+    notesEnd = source.indexOf('\n\n        <ConnectionEndpointFields', label);
   const passwordLabel = source.indexOf('<Label htmlFor="connection-inline-password">');
   const passwordStart = source.lastIndexOf('<div className="grid gap-2">', passwordLabel),
     passwordEnd =
-      source.indexOf(
-        '\n                        </div>\n                      </div>',
-        passwordLabel,
-      ) + '\n                        </div>'.length;
+      source.indexOf('\n      </div>\n    </div>', passwordLabel) + '\n      </div>'.length;
   const tabStart = source.lastIndexOf('<TabsContent', label),
     tabEnd = source.indexOf('>', tabStart) + 1;
   assert.ok(
@@ -34,7 +28,10 @@ test('actual native connection fields keep secrets outside React state across ta
       passwordEnd > passwordStart &&
       tabStart > 0,
   );
-  const tabsStart = source.lastIndexOf('<Tabs\n', label),
+  const tabsStart = source.lastIndexOf(
+      '<Tabs\n',
+      source.indexOf('<ConnectionTabNavigation newConnectionForm={newConnectionForm} />'),
+    ),
     tabsEnd = source.indexOf('>', tabsStart) + 1;
   const tabEffect = source.slice(
     source.indexOf('  useEffect(() => {\n    setNativeConnectionTab('),
@@ -48,7 +45,7 @@ test('actual native connection fields keep secrets outside React state across ta
  const connectionInlinePasswordPlaceholder=has=>has?'Keep stored password':'Enter password';
  let state, controls,notesError; const connectionEditorGeneration={current:1},editingConnectionVersion={current:"1"};
  function Harness({native,edit}) {
-  const editorBusy=false,setEditorError=value=>notesError=value;
+  const editorBusy=false,required=false,setEditorError=value=>notesError=value;
   const nativeSavedConnection=native,connectionEditorMode='saved',connectionNotesReady=true,newConnectionOpen=true;
   const editingConnectionId=edit?'node':null,editingConnectionHasInlineCredential=edit;
   const nativeConnectionPassword=React.useRef(null),nativeConnectionNotes=React.useRef(null);

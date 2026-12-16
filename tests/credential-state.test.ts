@@ -361,7 +361,7 @@ test('credential deletion names its target for assistive technology', () => {
   assert.ok(grid, 'credential grid is missing');
   const button = grid
     .match(/<IconButton\b[\s\S]*?<\/IconButton>/g)
-    ?.find((candidate) => candidate.includes('requestCredentialDeletion([credential.id])'));
+    ?.find((candidate) => candidate.includes('setPendingDeletion([credential.id])'));
   assert.ok(button, 'credential deletion control is missing');
   assert.match(button, /label=\{`Delete \$\{credential\.name\}`\}/);
 });

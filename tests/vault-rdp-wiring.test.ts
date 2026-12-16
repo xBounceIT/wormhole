@@ -1122,6 +1122,7 @@ test('actual protected Quick RDP submit and retry carry public metadata and use 
       authState: { mode: 'vault' },
       newConnectionForm: form,
       connectionAuthenticationSelectionComplete: true,
+      connectionEditorCredentialSelectionComplete: true,
       connectionAuthenticationSelectionError: 'choose',
       quickConnectSubmitInFlight: { current: false },
       canConfigureConnectionSshAutoSudo: false,
@@ -1224,10 +1225,13 @@ test('actual Quick RDP fields keep username, domain and password in the dedicate
   await captureRdpAppCoverage(t);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const fields: string[] = [];
-  let condition = '';
+  let condition = '',
+    inlineCredentials = '';
   visitSyntax(mainSyntax(app, true), (node) => {
     if (node.type === 'VariableDeclarator' && node.id?.name === 'nativeQuickCredentialConnection')
       condition = app.slice(node.init.start, node.init.end);
+    if (node.type === 'FunctionDeclaration' && node.id?.name === 'ConnectionInlineCredentials')
+      inlineCredentials = app.slice(node.start, node.end);
     if (
       node.type === 'JSXExpressionContainer' &&
       node.expression?.type === 'ConditionalExpression' &&
@@ -1238,9 +1242,14 @@ test('actual Quick RDP fields keep username, domain and password in the dedicate
       fields.push(app.slice(node.start, node.end));
   });
   assert.equal(fields.length, 3);
-  assert.ok(condition);
+  assert.ok(condition && inlineCredentials);
   const { code } = await transformWithOxc(
-    'const nativeQuickCredentialConnection = ' + condition + '; <>' + fields.join('\n') + '</>',
+    inlineCredentials +
+      '\nconst nativeQuickCredentialConnection = ' +
+      condition +
+      '; <>' +
+      fields.join('\n') +
+      '</>',
     'quick-rdp-fields.tsx',
     { jsx: { runtime: 'classic' } },
   );
@@ -1255,6 +1264,8 @@ test('actual Quick RDP fields keep username, domain and password in the dedicate
         authState: { mode },
         connectionEditorMode: editor,
         nativeSavedConnection: mode === 'vault' && editor === 'saved',
+        connectionCredentials: { manualSshCredentialsRequired: false },
+        setNewConnectionForm() {},
         newConnectionForm: {
           protocol: 'rdp',
           useSavedCredentials: false,
@@ -1263,7 +1274,8 @@ test('actual Quick RDP fields keep username, domain and password in the dedicate
           rdp: { domain: '' },
         },
         React: {
-          createElement: (type: any, props: any, ...children: any[]) => ({ type, props, children }),
+          createElement: (type: any, props: any, ...children: any[]) =>
+            typeof type === 'function' ? type(props) : { type, props, children },
         },
         Input: 'input',
         Label: 'label',

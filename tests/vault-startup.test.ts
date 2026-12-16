@@ -365,11 +365,8 @@ test('actual connection save helpers consume DOM bytes and preserve empty fields
     verify = await measure(t, filename);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const source = stripTypeScriptTypes(
-    cut(
-      app,
-      '      const saveNativeConnection = async () => {',
-      '      const reconnectEditedSession =',
-    ) + ';({ saveNativeConnection, refreshSavedConnection })',
+    cut(app, '      const saveNativeConnection = async () => {', '      const initialForm =') +
+      ';({ saveNativeConnection, refreshSavedConnection })',
   );
   for (const scenario of [
     'create',
@@ -1458,8 +1455,8 @@ test('native vault actions never open the legacy secret prompt and security UI o
   const { transformWithOxc } = await import('vite');
   const jsx = cut(
     app,
-    '        <SettingsTabPanel value="security">',
-    '        <SettingsTabPanel value="extensions">',
+    '            <SettingsTabPanel value="security">',
+    '\n          ) : (',
   ).trim();
   const transformed = await transformWithOxc(
     `const panel = (${jsx}); panel;`,

@@ -239,6 +239,7 @@ test('application SSH broker routes vault opens, commands and retirement without
   await assert.rejects(native.open(request, 0, owner), /locked/);
   assert.equal(options.authorized(1), false);
   admitted = true;
+  await native.open(request, 0, owner);
   assert.equal(await options.host.plan('host-plan'), 'host-plan');
   const hostPlan = { binding: { host: 'ssh.example', port: 22 }, fingerprint: '' };
   for (const fingerprint of ['', 'SHA256:old']) {
@@ -797,7 +798,7 @@ test('application editor requests correlate sessions, retire waiters and scope c
       },
       clearTimeout: (fn: () => void) => timers.delete(fn),
       parseMcpBackendMessage: () => undefined,
-      parseSshBackendEvent: JSON.parse,
+      parseSshBackendEvent: (value: unknown) => value,
       BrowserWindow: {
         fromWebContents: () => (parentAvailable ? parent : undefined),
         getFocusedWindow: () => undefined,

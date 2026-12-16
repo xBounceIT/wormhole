@@ -284,9 +284,16 @@ func TestVaultLegacyNodeSourceContractAndTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The complete current legacy schema must be represented: 54 metadata
-	// columns plus Notes, CreatedAt and UpdatedAt; owner/slot IDs are new only.
+	// columns plus Notes, CreatedAt and UpdatedAt; owner/slot IDs are new only,
+	// and legacy browser bookmark columns are not migrated into NodeMetadata.
 	cols, targets := legacyVaultNodeColumns(&vaultstore.NodeMetadata{})
-	if len(columns) != len(cols)+3 || len(cols) != len(targets) {
+	unmapped := []string{"Notes", "CreatedAt", "UpdatedAt", "BrowserBookmarkOrigin", "BrowserBookmarks"}
+	for _, name := range unmapped {
+		if _, ok := columns[name]; !ok {
+			t.Fatal("missing expected legacy column", name)
+		}
+	}
+	if len(columns) != len(cols)+len(unmapped) || len(cols) != len(targets) {
 		t.Fatal("unmapped legacy column", len(columns), len(cols))
 	}
 	for _, pair := range [][2]string{{"bad", "2020-01-01T00:00:00Z"}, {"2020-01-01T00:00:00Z", strings.Repeat("x", 129)}, {"9999-12-31T23:59:59-01:00", "2020-01-01T00:00:00Z"}} {

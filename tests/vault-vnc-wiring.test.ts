@@ -463,6 +463,7 @@ test('actual App Quick VNC submit and SessionSurface reach the public native sch
         authState: { mode },
         newConnectionForm: form,
         connectionAuthenticationSelectionComplete: true,
+        connectionEditorCredentialSelectionComplete: true,
         connectionAuthenticationSelectionError: 'choose',
         quickConnectSubmitInFlight: { current: false },
         setEditorError: (v: string) => errors.push(v),

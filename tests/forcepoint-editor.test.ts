@@ -234,6 +234,8 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       const credentialOptions = { ssh: [] };
       const authState = { mode: 'password' };
       const authGate = isAuthorized ? 'unlocked' : 'locked';
+      const onVaultEditTunnel = undefined;
+      const onVaultDeleteTunnel = undefined;
       return <>
         ${tunnelPageMount.replace('<TunnelsPage', '<TunnelsPage key={editorInstance}')}
         <output id="saved-vpns">{tunnels.map(tunnel => tunnel.id).join(',')}</output>

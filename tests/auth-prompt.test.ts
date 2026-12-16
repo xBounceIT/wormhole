@@ -59,9 +59,9 @@ test('authentication prompts and window-close controls work in Chromium', async 
   const notesStart = source.lastIndexOf("{connectionEditorMode === 'saved' ? (", notesLabel);
   const notesEnd =
     source.indexOf(
-      '                    ) : null}',
+      '        ) : null}',
       source.indexOf('value={newConnectionForm.notes}', notesLabel),
-    ) + '                    ) : null}'.length;
+    ) + '        ) : null}'.length;
   assert.ok(notesStart >= 0 && notesEnd > notesLabel);
   const notesEffectStart = source.indexOf(
     '  useEffect(() => {',
