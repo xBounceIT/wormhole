@@ -3231,7 +3231,7 @@ test('vault browser admission bounds pending opens and unconfirmed profile reser
   }
   await assert.rejects(h.manager.stopVaultSessions(), /Web shutdown could not be confirmed/);
   assert.equal(h.manager.vaultSessionOwners.size, 32);
-  assert.equal(h.manager.pendingOpenOwners.size, 0);
+  assert.equal(h.manager.pendingOpens.size, 0);
   assert.ok(warnings > 0, 'failed cleanup remains observable');
   await assert.rejects(h.nativeOpen(h.owner, ids[32]));
   assert.equal(h.preparations.length, 32, 'unconfirmed profiles still consume browser capacity');

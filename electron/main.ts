@@ -6123,10 +6123,7 @@ class WebSurfaceManager {
   ): Promise<WebTargetResponse> {
     const vaultOpen = this.vault?.active() === true;
     if (vaultOpen) {
-      const reserved = new Set([
-        ...this.vaultSessionOwners.keys(),
-        ...this.pendingOpens.keys(),
-      ]);
+      const reserved = new Set([...this.vaultSessionOwners.keys(), ...this.pendingOpens.keys()]);
       if (!reserved.has(request.sessionId) && reserved.size >= 32)
         throw Error('Vault web connection is unavailable.');
       const previous =
@@ -6207,7 +6204,13 @@ class WebSurfaceManager {
         const { proxyUrl, ...publicTarget } = prepared.target;
         target = { ...validateWebTarget(publicTarget), ...(proxyUrl ? { proxyUrl } : {}) };
       } else if (request.blank) {
-        target = { url: 'about:blank', protocol: 'https', host: '', port: 443, ignoreCertErrors: false };
+        target = {
+          url: 'about:blank',
+          protocol: 'https',
+          host: '',
+          port: 443,
+          ignoreCertErrors: false,
+        };
       } else if (!request.nodeId) {
         // Quick Connect has no route-choice prompt; reject invalid destinations before VPN auth.
         target = await resolveTarget();
@@ -6378,7 +6381,8 @@ class WebSurfaceManager {
       });
       if (openingVaultOwner) openingVaultOwner.partition = partition;
       // A persistent partition stays persistent even if extension setup subsequently fails.
-      if (!browserSession.isPersistent()) temporarySession = browserSession;
+      // Vault sessions clear their partition only after confirming every document is destroyed.
+      if (!openingVaultOwner && !browserSession.isPersistent()) temporarySession = browserSession;
       const vaultSession = vaultPartition
         ? electronSession.fromPartition(vaultPartition)
         : undefined;

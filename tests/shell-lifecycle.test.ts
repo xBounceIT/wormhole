@@ -2000,6 +2000,7 @@ test('only a confirmed newer macOS launch displays the running version', async (
     const {ipcMain, runBackend, process, app, BrowserWindow, showCoordinatedMessageBox, reportWarning} = runtime;
     const requireWorkspaceAuth = async () => {};
     const serializeAuthOperation = (action) => action();
+    const isTrustedVaultSender = () => true;
     ${handler}
   `),
   );

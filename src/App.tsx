@@ -18437,48 +18437,67 @@ function SettingsPage({
 
           {authState?.mode === 'vault' ? (
             <SettingsTabPanel value="security">
-                <SettingsSection title="Workspace storage">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={securityBusy}
-                    onClick={() => {
-                      setSecurityBusy(true);
-                      setSecurityError('');
-                      void window.wormhole
-                        ?.createSharedWorkspace()
-                        .then((completion) => {
-                          if (completion && 'switchOnRestart' in completion)
-                            setSharedWorkspaceRestartPending(true);
-                        })
-                        .catch(() => setSecurityError('Shared workspace setup is unavailable.'))
-                        .finally(() => setSecurityBusy(false));
-                    }}
-                  >
-                    Create a shared workspace
-                  </Button>
-                  {sharedWorkspaceRestartPending ? (
-                    <p role="status">Restart Wormhole to use the shared workspace.</p>
-                  ) : null}
-                </SettingsSection>
-                <SettingsSection
-                  title="Encrypted vault"
-                  description="Your vault manages authentication and automatic locking."
+              <SettingsSection title="Workspace storage">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={securityBusy}
+                  onClick={() => {
+                    setSecurityBusy(true);
+                    setSecurityError('');
+                    void window.wormhole
+                      ?.createSharedWorkspace()
+                      .then((completion) => {
+                        if (completion && 'switchOnRestart' in completion)
+                          setSharedWorkspaceRestartPending(true);
+                      })
+                      .catch(() => setSecurityError('Shared workspace setup is unavailable.'))
+                      .finally(() => setSecurityBusy(false));
+                  }}
                 >
-                  {checkingDatabaseEncryption && window.wormhole ? (
-                    <VaultSecurityProfile
-                      api={window.wormhole}
-                      tighten={window.wormhole.tightenLocalVaultProfile}
-                      disabled={securityBusy}
-                    />
-                  ) : null}
-                  <Button
-                    onClick={() => void window.wormhole?.lockAuthentication().catch(() => undefined)}
-                    type="button"
-                    variant="outline"
-                  >
-                    Lock vault
-                  </Button>
+                  Create a shared workspace
+                </Button>
+                {sharedWorkspaceRestartPending ? (
+                  <p role="status">Restart Wormhole to use the shared workspace.</p>
+                ) : null}
+              </SettingsSection>
+              <SettingsSection
+                title="Encrypted vault"
+                description="Your vault manages authentication and automatic locking."
+              >
+                {checkingDatabaseEncryption && window.wormhole ? (
+                  <VaultSecurityProfile
+                    api={window.wormhole}
+                    tighten={window.wormhole.tightenLocalVaultProfile}
+                    disabled={securityBusy}
+                  />
+                ) : null}
+                <Button
+                  onClick={() => void window.wormhole?.lockAuthentication().catch(() => undefined)}
+                  type="button"
+                  variant="outline"
+                >
+                  Lock vault
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={securityBusy}
+                  onClick={() => {
+                    setSecurityBusy(true);
+                    setSecurityError('');
+                    void window.wormhole
+                      ?.protectExistingWorkspace()
+                      .catch(() => setSecurityError('Vault protection could not be prepared.'))
+                      .finally(() => setSecurityBusy(false));
+                  }}
+                >
+                  Change vault password and recovery key
+                </Button>
+                {checkingDatabaseEncryption ? (
+                  <VaultPresenceSettings disabled={securityBusy} />
+                ) : null}
+                {checkingDatabaseEncryption && databaseEncryptionAvailable ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -18487,61 +18506,42 @@ function SettingsPage({
                       setSecurityBusy(true);
                       setSecurityError('');
                       void window.wormhole
-                        ?.protectExistingWorkspace()
-                        .catch(() => setSecurityError('Vault protection could not be prepared.'))
+                        ?.encryptVaultDatabase()
+                        .catch(() => setSecurityError('Database encryption could not be prepared.'))
                         .finally(() => setSecurityBusy(false));
                     }}
                   >
-                    Change vault password and recovery key
+                    Encrypt the vault database
                   </Button>
-                  {checkingDatabaseEncryption ? (
-                    <VaultPresenceSettings disabled={securityBusy} />
-                  ) : null}
-                  {checkingDatabaseEncryption && databaseEncryptionAvailable ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={securityBusy}
-                      onClick={() => {
-                        setSecurityBusy(true);
-                        setSecurityError('');
-                        void window.wormhole
-                          ?.encryptVaultDatabase()
-                          .catch(() => setSecurityError('Database encryption could not be prepared.'))
-                          .finally(() => setSecurityBusy(false));
-                      }}
-                    >
-                      Encrypt the vault database
-                    </Button>
-                  ) : null}
-                  {checkingDatabaseEncryption && localVaultBackupAvailable ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={securityBusy}
-                      onClick={() => {
-                        setSecurityBusy(true);
-                        setSecurityError('');
-                        setLocalVaultBackupSaved(false);
-                        void window.wormhole
-                          ?.exportLocalVaultBackup()
-                          .then(setLocalVaultBackupSaved)
-                          .catch(() => setSecurityError('Could not save the encrypted vault backup.'))
-                          .finally(() => setSecurityBusy(false));
-                      }}
-                    >
-                      Export encrypted vault backup…
-                    </Button>
-                  ) : null}
-                  {localVaultBackupSaved ? (
-                    <p role="status">Backup saved. Keep your recovery key to restore it.</p>
-                  ) : null}
-                  {securityError ? (
-                    <p role="alert" className="text-[11px] text-destructive">
-                      {securityError}
-                    </p>
-                  ) : null}
-                </SettingsSection>
+                ) : null}
+                {checkingDatabaseEncryption && localVaultBackupAvailable ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={securityBusy}
+                    onClick={() => {
+                      setSecurityBusy(true);
+                      setSecurityError('');
+                      setLocalVaultBackupSaved(false);
+                      void window.wormhole
+                        ?.exportLocalVaultBackup()
+                        .then(setLocalVaultBackupSaved)
+                        .catch(() => setSecurityError('Could not save the encrypted vault backup.'))
+                        .finally(() => setSecurityBusy(false));
+                    }}
+                  >
+                    Export encrypted vault backup…
+                  </Button>
+                ) : null}
+                {localVaultBackupSaved ? (
+                  <p role="status">Backup saved. Keep your recovery key to restore it.</p>
+                ) : null}
+                {securityError ? (
+                  <p role="alert" className="text-[11px] text-destructive">
+                    {securityError}
+                  </p>
+                ) : null}
+              </SettingsSection>
             </SettingsTabPanel>
           ) : (
             <SecuritySettingsTab
@@ -18576,45 +18576,45 @@ function SettingsPage({
             ) : (
               <>
                 <BitwardenVaultSettings
-                bitwardenEnabled={bitwardenEnabled}
-                bitwardenBusy={bitwardenBusy}
-                handleBitwardenCliEnabledChange={handleBitwardenCliEnabledChange}
-                cancelScheduledBitwardenCliConfigSave={cancelScheduledBitwardenCliConfigSave}
-                handleBitwardenCliConfigSave={handleBitwardenCliConfigSave}
-                bitwardenServerRegion={bitwardenServerRegion}
-                setBitwardenPath={setBitwardenPath}
-                scheduleBitwardenCliConfigSave={scheduleBitwardenCliConfigSave}
-                bitwardenPath={bitwardenPath}
-                setBitwardenServerRegion={setBitwardenServerRegion}
-                currentBitwardenServerRegion={currentBitwardenServerRegion}
-                bitwardenCliStatus={bitwardenCliStatus}
-                bitwardenInstalledVersion={bitwardenInstalledVersion}
-                bitwardenLastSyncStatus={bitwardenLastSyncStatus}
-                bitwardenAvailableCount={bitwardenAvailableCount}
-                bitwardenInstallError={bitwardenInstallError}
-                bitwardenError={bitwardenError}
-                bitwardenCliDialog={bitwardenCliDialog}
-                refreshBitwardenCliStatus={refreshBitwardenCliStatus}
-                runBitwardenCliInstall={runBitwardenCliInstall}
-                bitwardenInstallBusy={bitwardenInstallBusy}
-                setBitwardenError={setBitwardenError}
-                setBitwardenCliDialog={setBitwardenCliDialog}
-                bitwardenLoggedIn={bitwardenLoggedIn}
-                handleBitwardenCliSync={handleBitwardenCliSync}
-                handleBitwardenCliLogout={handleBitwardenCliLogout}
+                  bitwardenEnabled={bitwardenEnabled}
+                  bitwardenBusy={bitwardenBusy}
+                  handleBitwardenCliEnabledChange={handleBitwardenCliEnabledChange}
+                  cancelScheduledBitwardenCliConfigSave={cancelScheduledBitwardenCliConfigSave}
+                  handleBitwardenCliConfigSave={handleBitwardenCliConfigSave}
+                  bitwardenServerRegion={bitwardenServerRegion}
+                  setBitwardenPath={setBitwardenPath}
+                  scheduleBitwardenCliConfigSave={scheduleBitwardenCliConfigSave}
+                  bitwardenPath={bitwardenPath}
+                  setBitwardenServerRegion={setBitwardenServerRegion}
+                  currentBitwardenServerRegion={currentBitwardenServerRegion}
+                  bitwardenCliStatus={bitwardenCliStatus}
+                  bitwardenInstalledVersion={bitwardenInstalledVersion}
+                  bitwardenLastSyncStatus={bitwardenLastSyncStatus}
+                  bitwardenAvailableCount={bitwardenAvailableCount}
+                  bitwardenInstallError={bitwardenInstallError}
+                  bitwardenError={bitwardenError}
+                  bitwardenCliDialog={bitwardenCliDialog}
+                  refreshBitwardenCliStatus={refreshBitwardenCliStatus}
+                  runBitwardenCliInstall={runBitwardenCliInstall}
+                  bitwardenInstallBusy={bitwardenInstallBusy}
+                  setBitwardenError={setBitwardenError}
+                  setBitwardenCliDialog={setBitwardenCliDialog}
+                  bitwardenLoggedIn={bitwardenLoggedIn}
+                  handleBitwardenCliSync={handleBitwardenCliSync}
+                  handleBitwardenCliLogout={handleBitwardenCliLogout}
                 />
 
-              <BrowserExtensionSettings
-                browserExtensionEnabled={browserExtensionEnabled}
-                browserExtensionBusy={browserExtensionBusy}
-                handleBrowserExtensionEnabledChange={handleBrowserExtensionEnabledChange}
-                browserExtensionError={browserExtensionError}
-                browserExtensionStatus={browserExtensionStatus}
-                runBitwardenExtensionUpdate={runBitwardenExtensionUpdate}
-                browserExtensionUpdateBusy={browserExtensionUpdateBusy}
-                importBitwardenExtensionZip={importBitwardenExtensionZip}
-                importBitwardenExtensionFolder={importBitwardenExtensionFolder}
-              />
+                <BrowserExtensionSettings
+                  browserExtensionEnabled={browserExtensionEnabled}
+                  browserExtensionBusy={browserExtensionBusy}
+                  handleBrowserExtensionEnabledChange={handleBrowserExtensionEnabledChange}
+                  browserExtensionError={browserExtensionError}
+                  browserExtensionStatus={browserExtensionStatus}
+                  runBitwardenExtensionUpdate={runBitwardenExtensionUpdate}
+                  browserExtensionUpdateBusy={browserExtensionUpdateBusy}
+                  importBitwardenExtensionZip={importBitwardenExtensionZip}
+                  importBitwardenExtensionFolder={importBitwardenExtensionFolder}
+                />
               </>
             )}
           </SettingsTabPanel>
