@@ -31,7 +31,7 @@ import {
   WebContentsView,
 } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { stat as statFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -7609,6 +7609,31 @@ class WebSurfaceManager {
     }
   }
 
+  private reportNetworkFailure(
+    record: WebSurfaceRecord,
+    details: NonNullable<ReturnType<typeof browserNetworkFailure>>,
+  ): void {
+    if (details.route === 'direct') {
+      recordDiagnostic('INF', 'Browser network request failed', details, true);
+      return;
+    }
+    // Match the broker's diagnosticTag for this random lease. Group related
+    // failures only within a lease, without logging a host or a stable site ID.
+    const id = record.tunnelLeaseId;
+    const { origin, ...failure } = details;
+    recordDiagnostic(
+      'INF',
+      'Browser network request failed',
+      {
+        ...failure,
+        lease: id && createHash('sha256').update(id).digest('hex').slice(0, 16),
+        originTag: id && createHmac('sha256', id).update(origin).digest('hex').slice(0, 16),
+        vpnState: record.vpn?.status,
+      },
+      true,
+    );
+  }
+
   private observeBrowserRequests(
     view: WebContentsView,
     record: WebSurfaceRecord,
@@ -7745,7 +7770,7 @@ class WebSurfaceManager {
         guest.record.route,
       );
       if (!details) return;
-      recordDiagnostic('INF', 'Browser network request failed', details, true);
+      this.reportNetworkFailure(guest.record, details);
       if (WebSurfaceManager.resourceNetworkErrors.has(details.code)) {
         resourceResult(guest, request, true);
       }
@@ -8182,7 +8207,7 @@ class WebSurfaceManager {
               'favicon',
               record.route,
             );
-            if (details) recordDiagnostic('INF', 'Browser network request failed', details, true);
+            if (details) this.reportNetworkFailure(record, details);
           });
           return nativeRequest;
         },

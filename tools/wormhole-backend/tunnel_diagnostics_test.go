@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -74,5 +79,62 @@ func TestTunnelSidecarDebugNeverExposesUntrustedDiagnostics(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVPNLeaseDiagnosticsJoinSSHWithoutHostOrConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fixture.db")
+	previous := appLog
+	appLog = newAppLogger(path, nil)
+	defer func() { appLog.close(); appLog = previous }()
+	pool := newTunnelRuntimePool(func(context.Context, tunnelConfigSnapshot) (*tunnelProcess, error) {
+		return newTestTunnelProcess(), nil
+	})
+	manager := newVncManager(nil, newBackendLineWriter(io.Discard))
+	defer manager.close()
+	server := newSSHTestServer(io.Discard)
+	defer server.shutdown()
+	for _, reason := range []string{"close-command", "shell-exit", "native-close"} {
+		session := "private-session-" + reason
+		id := "private-lease-" + reason
+		lease, err := pool.acquire(context.Background(), "private-key", tunnelConfigSnapshot{name: "private-config", kind: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := &pendingTunnelStart{}
+		manager.tunnelStarts[id] = start
+		req := backendCommand{ID: "req", SessionID: id, ProgressSessionID: session}
+		manager.finishTunnelAcquire(req, start, lease, nil)
+		native := &sshNativeSession{server: server, id: session, mcpSession: mcpSessionInfo{Host: "private-host", Port: 4567}, shellWaitDone: make(chan struct{})}
+		server.sessions[session] = native
+		if reason == "close-command" {
+			server.close(session)
+		} else {
+			if reason == "native-close" {
+				native.shellWaitErr = errors.New("private-transport-failure")
+			}
+			close(native.shellWaitDone)
+			server.nativeClosed(native)
+		}
+		manager.releaseTunnel(req)
+		manager.cleanup.Wait()
+		data, err := os.ReadFile(currentDayLogFilePath(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"VPN lease acquired (provider=Fortinet, sidecar=0, lease=" + diagnosticTag(id) + ", session=" + diagnosticTag(session) + ", browser=false)",
+			"SSH session closed (session=" + diagnosticTag(session) + ", reason=" + reason + ")",
+			"VPN lease released (provider=Fortinet, sidecar=0, lease=" + diagnosticTag(id) + ")",
+			"VPN final reference released",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing diagnostic %q", want)
+			}
+		}
+		if strings.Contains(text, "private-") || strings.Contains(text, "port=") {
+			t.Fatal("raw identifier, endpoint or error in diagnostics")
+		}
 	}
 }

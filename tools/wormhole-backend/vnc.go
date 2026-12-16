@@ -743,6 +743,8 @@ func (m *vncManager) finishTunnelAcquire(
 		response.TunnelName = lease.name
 		response.TunnelKind = tunnelName(lease.kind)
 		response.SocksEndpoint = lease.socksEndpoint(command.BrowserRoute)
+		logInfo("VPN lease acquired (provider=%s, sidecar=%d, lease=%s, session=%s, browser=%t)",
+			tunnelName(lease.kind), lease.entry.process.sidecarPID(), diagnosticTag(command.SessionID), diagnosticTag(command.ProgressSessionID), command.BrowserRoute)
 	}
 	_ = m.output.write(response)
 	if err == nil && lease != nil {
@@ -766,7 +768,8 @@ func (m *vncManager) watchTunnelLease(id string, lease *tunnelRuntime) {
 	delete(m.tunnelForwarders, id)
 	m.mu.Unlock()
 	forwarder.close()
-	logError("VPN sidecar exited while its lease was active (provider=%s)", tunnelName(lease.kind))
+	logError("VPN sidecar exited while its lease was active (provider=%s, sidecar=%d, lease=%s)",
+		tunnelName(lease.kind), lease.entry.process.sidecarPID(), diagnosticTag(id))
 	lease.close()
 	m.emit(backendEvent{Type: "tunnel.failed", SessionID: id})
 }
@@ -796,6 +799,8 @@ func (m *vncManager) releaseTunnel(command backendCommand) {
 		}
 		if lease != nil {
 			lease.close()
+			logInfo("VPN lease released (provider=%s, sidecar=%d, lease=%s)",
+				tunnelName(lease.kind), lease.entry.process.sidecarPID(), diagnosticTag(command.SessionID))
 		}
 		// A successful release acknowledges that the sidecar reference is gone. In particular, the
 		// final lease or cancelled pending acquire cannot race application shutdown or a subsequent

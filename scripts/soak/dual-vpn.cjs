@@ -12,6 +12,7 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-dual-vpn-'));
 const order = ['Stormshield', 'Fortinet'];
 if (process.argv[2] === 'reverse') order.reverse();
 const [first, second] = order;
+const ssh = process.argv[4] === 'ssh' ? require('./ssh-release.cjs') : undefined;
 const seconds = Number(process.argv[3] || 60);
 assert(Number.isInteger(seconds) && seconds >= 1 && seconds <= 600);
 const pidOf = (name) => Number(fs.readFileSync(path.join(directory, name + '.pid'), 'utf8'));
@@ -65,6 +66,7 @@ async function appliance(provider, name) {
       return request.socket.resetAndDestroy();
     }
     response.setHeader('Cache-Control', 'no-store');
+    if (site.fresh) response.setHeader('Connection', 'close');
     if (asset) return response.end(String(++site.checks));
     site.loads++;
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -103,7 +105,7 @@ async function seed(window, sites) {
         settings: { Host: '127.0.0.1', Username: 'test', Password: crypto.randomUUID() },
       });
       const tunnels = await api.listTunnels();
-      for (const { name, provider, port } of sites) {
+      for (const { name, provider, port, protocol = 'http' } of sites) {
         const tunnel = tunnels.find(
           (t) => t.name === (provider === 'Stormshield' ? 'Alpha' : 'Beta'),
         );
@@ -111,12 +113,12 @@ async function seed(window, sites) {
           parentId: '',
           name,
           kind: 'connection',
-          protocol: 'http',
+          protocol,
           host: '127.0.0.1',
           port,
-          username: '',
-          inlinePasswordAction: 'clear',
-          inlinePassword: '',
+          username: protocol === 'ssh' ? 'test' : '',
+          inlinePasswordAction: protocol === 'ssh' ? 'set' : 'clear',
+          inlinePassword: protocol === 'ssh' ? crypto.randomUUID() : '',
           sshAutoSudo: false,
           httpIgnoreCertErrors: null,
           tunnelEnabled: true,
@@ -131,7 +133,7 @@ async function seed(window, sites) {
         });
       }
     },
-    sites.map(({ name, provider, port }) => ({ name, provider, port })),
+    sites.map(({ name, provider, port, protocol }) => ({ name, provider, port, protocol })),
   );
   await window.reload();
   await window.getByText(sites[0].name, { exact: true }).first().waitFor();
@@ -141,10 +143,12 @@ async function seed(window, sites) {
 async function run() {
   const [a, sibling, b] = await Promise.all([
     appliance(first, 'Gateway A'),
-    appliance(first, 'Service A'),
+    ssh ? undefined : appliance(first, 'Service A'),
     appliance(second, 'Gateway B'),
   ]);
-  const sites = [a, sibling, b];
+  const sites = ssh
+    ? [a, b, ...(await ssh.fixtures(first, second, throughSidecar))]
+    : [a, sibling, b];
   const wrapper = (provider, binary) => {
     const file = path.join(directory, provider);
     fs.writeFileSync(
@@ -165,6 +169,9 @@ async function run() {
       args: [
         ...(process.env.WORMHOLE_SOAK_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
         '--disable-background-networking',
+        ...sites
+          .filter((site) => site.pin)
+          .map((site) => '--ignore-certificate-errors-spki-list=' + site.pin),
         '--user-data-dir=' + directory + '/profile',
         '.',
       ],
@@ -192,6 +199,7 @@ async function run() {
     const tab = (site) => window.locator('button[role=tab][aria-label^="' + site.name + '."]');
     const pane = (site) =>
       window.locator('.connection-browser').filter({ hasText: site.name + ' · Loopback' });
+    if (ssh) return await ssh.exercise({ app, window, sites, seconds, pane, until, pidOf, shot });
     for (const site of sites) {
       await window.getByText(site.name, { exact: true }).first().dblclick();
       await until(() => site.checks >= 2, site.name);
@@ -323,7 +331,7 @@ async function run() {
   } finally {
     await app?.close();
     for (const s of sites) {
-      s.server.closeAllConnections();
+      s.server.closeAllConnections?.();
       s.server.close();
     }
   }

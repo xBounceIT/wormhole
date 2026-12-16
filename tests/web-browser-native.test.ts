@@ -11,7 +11,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test, { before, after } from 'node:test';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import vm from 'node:vm';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { rootCertificates } from 'node:tls';
 import {
   WebBrowserTabs,
@@ -434,6 +434,8 @@ function browserHarness({
     buildBitwardenBrowserContext,
     buildBitwardenPersistentRouteKey,
     getBitwardenBrowserPartition,
+    createHash,
+    createHmac,
     randomUUID,
     URL,
     console,
@@ -1590,9 +1592,14 @@ test('browser request observers log only active managed guests in a shared parti
       {
         code: 'ERR_SOCKS_CONNECTION_FAILED',
         method: 'GET',
-        origin: 'https://cdn.example.test',
         resource: 'subresource',
         route: 'vpn',
+        lease: createHash('sha256').update(record.tunnelLeaseId).digest('hex').slice(0, 16),
+        originTag: createHmac('sha256', record.tunnelLeaseId)
+          .update('https://cdn.example.test')
+          .digest('hex')
+          .slice(0, 16),
+        vpnState: 'active',
       },
       true,
     ],

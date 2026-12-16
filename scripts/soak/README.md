@@ -126,6 +126,39 @@ through Chromium's Fetch domain. Finally it stops the second mock, checks that
 traffic stops only there, reconnects it and closes one shared lease. Set
 `SHOTS` only on a private display to capture these states.
 
+### SSH release during Browser traffic
+
+The optional third argument `ssh` exercises the same built app and mock providers.
+It also needs OpenSSL for an ephemeral, in-memory TLS certificate. Only that
+fixture key is trusted by the isolated test process.
+
+```sh
+run_loopback standard 37 ssh
+run_loopback reverse 37 ssh
+```
+
+The number sets the approximate delay in seconds between SSH A connecting and
+opening SSH B. The fixture opens HTTP/1.1 and HTTPS Browser connections on A,
+then closes SSH B from the tab bar about 3.1 seconds after it connects. It
+reloads the HTTP page at close and again about 830 ms later while eleven
+same-origin HTTP/2 responses span the release on the original TLS socket.
+Both fresh and reused connections must traverse the expected sidecar. A real
+terminal status reply verifies SSH A still works without a new shell.
+
+The first close releases the last B lease. The second leaves a Browser on B
+and checks continued traffic until its own tab closes. A third SSH B shell exits
+normally. Only then does the test reset the local HTTPS peer under eleven partial
+responses, observe Chromium's network errors and retry the failed resources.
+This control checks failure detection independently of SSH cleanup.
+
+For local diagnosis, match a VPN Browser network event's `lease` tag or an SSH
+event's `session` tag with `VPN lease acquired`. That line carries the provider
+and live sidecar PID. The Browser's `originTag` is comparable only within a
+single lease. `vpnState` records the route state at the time of the event.
+`close-command` describes a backend command and does not identify its initiator.
+`shell-exit` indicates a received exit status, and `native-close` covers other
+native closures. A shared PID stops identifying a tunnel when that process exits.
+
 ## Relay and replay controls
 
 ```sh
