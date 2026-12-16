@@ -253,64 +253,109 @@ for (const { tlsMode, profile, askRequired, askUsed, signedTLS, largeTLS } of pr
                 ? await readFile(checkpointPath)
                 : undefined;
             const moduleURL = (name: string) =>
-              JSON.stringify(pathToFileURL(join(root, 'dist-electron', name + '.js')).href);
+              pathToFileURL(join(root, 'dist-electron', name + '.js')).href;
             const document = join(directory, 'parent.html');
             await writeFile(document, '<!doctype html><html><body>Public parent</body></html>');
             const harness = join(directory, 'main.cjs');
             const ask = askUsed ? '2f'.repeat(32) : '';
             const enrollmentASK =
               failure === 'missing-ask' ? '' : failure === 'wrong-ask' ? '30'.repeat(32) : ask;
-            const reopenForm = `document.querySelectorAll('input[type=password]')[0].value='real join password';document.querySelectorAll('input[type=password]')[1].value=${JSON.stringify(ask)};document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}))`;
-            const enrollmentForm = continuation
-              ? `const choice=document.querySelector('[name=continue-enrollment]');choice.checked=true;choice.dispatchEvent(new Event('change'));document.querySelectorAll('input[type=password]')[0].value='real join password';document.querySelectorAll('input[type=password]')[1].value=${JSON.stringify(enrollmentASK)};document.querySelector('[name=code]').value='1f'.repeat(16);document.querySelector('[name=acknowledge-tls-off]').checked=${tlsMode === 'off'};document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}))`
-              : `for(const [name,value] of Object.entries(${JSON.stringify({ code: '1f'.repeat(16), password: 'real join password', 'password-confirm': 'real join password', 'device-name': 'PostgreSQL UI device', ask: enrollmentASK })}))document.querySelector('[name='+name+']').value=value;document.querySelector('[type=checkbox]').checked=${tlsMode === 'off'};document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}))`;
+            await writeFile(
+              join(directory, 'config.json'),
+              JSON.stringify({
+                data,
+                modules: {
+                  client: moduleURL('vault-client'),
+                  host: moduleURL('vault-host'),
+                  dialog: moduleURL('vault-shared-dialog'),
+                  ipc: moduleURL('vault-shared-ipc'),
+                },
+                executable: join(
+                  root,
+                  'dist-electron',
+                  `wormhole-backend-${process.arch}${suffix}`,
+                ),
+                databasePath: join(data, 'workspace.db'),
+                profile,
+                preload: join(root, 'dist-electron', 'preload.cjs'),
+                dialogUrl: pathToFileURL(join(root, 'dist', 'vault-shared.html')).href,
+                dialogPreload: join(root, 'dist-electron', 'vault-shared-preload.cjs'),
+                document,
+                documentUrl: pathToFileURL(document).href,
+                failure,
+                continuation,
+                tlsMode,
+                askUsed,
+                ask,
+                enrollmentASK,
+                invitation,
+              }),
+            );
             await writeFile(
               harness,
               `
-const {app,BrowserWindow,ipcMain}=require('electron'),assert=require('node:assert/strict');
-app.setPath('userData',${JSON.stringify(data)});
+const {app,BrowserWindow,ipcMain}=require('electron'),assert=require('node:assert/strict'),{readFileSync}=require('node:fs'),{join}=require('node:path');
+const config=JSON.parse(readFileSync(join(__dirname,'config.json'),'utf8'));
+const callInWindow=async(webContents,functionDeclaration,args)=>{
+ const attached=!webContents.debugger.isAttached();
+ if(attached)webContents.debugger.attach('1.3');
+ try{
+  const {result}=await webContents.debugger.sendCommand('Runtime.evaluate',{expression:'window'});
+  const call=await webContents.debugger.sendCommand('Runtime.callFunctionOn',{objectId:result.objectId,functionDeclaration,arguments:args.map(value=>({value})),awaitPromise:true,returnByValue:true});
+  if(call.exceptionDetails)throw Error(call.exceptionDetails.text||'Fixture script failed.');
+  return call.result?.value;
+ }finally{if(attached&&!webContents.isDestroyed()&&webContents.debugger.isAttached())webContents.debugger.detach()}
+};
+app.setPath('userData',config.data);
 app.whenReady().then(async()=>{
- const {VaultBackendClient}=await import(${moduleURL('vault-client')}),{VaultBackendHost}=await import(${moduleURL('vault-host')}),{VaultSharedAuthenticationDialog}=await import(${moduleURL('vault-shared-dialog')}),{registerSharedAuthenticationIpc}=await import(${moduleURL('vault-shared-ipc')});
+ const {VaultBackendClient}=await import(config.modules.client),{VaultBackendHost}=await import(config.modules.host),{VaultSharedAuthenticationDialog}=await import(config.modules.dialog),{registerSharedAuthenticationIpc}=await import(config.modules.ipc);
  let policyActivations=0,appActivations=0,child;
- const host=new VaultBackendHost(()=>new VaultBackendClient({executable:${JSON.stringify(join(root, 'dist-electron', `wormhole-backend-${process.arch}${suffix}`))},databasePath:${JSON.stringify(join(data, 'workspace.db'))},userDataPath:${JSON.stringify(data)}}),()=>true,security=>{assert.equal(security.effective,${JSON.stringify(profile)});policyActivations++});
- const parent=new BrowserWindow({show:false,webPreferences:{preload:${JSON.stringify(join(root, 'dist-electron', 'preload.cjs'))},sandbox:true,contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
- const dialog=new VaultSharedAuthenticationDialog({host,ipc:ipcMain,createWindow:options=>{child=new BrowserWindow({...options,webPreferences:{...options.webPreferences,offscreen:true,backgroundThrottling:false}});child.show=()=>{};return child},url:${JSON.stringify(pathToFileURL(join(root, 'dist', 'vault-shared.html')).href)},preload:${JSON.stringify(join(root, 'dist-electron', 'vault-shared-preload.cjs'))},appVersion:'1.2.3'});
- registerSharedAuthenticationIpc({host,dialog,ipc:ipcMain,trusted:event=>event.sender===parent.webContents&&event.senderFrame===parent.webContents.mainFrame&&event.senderFrame.url===${JSON.stringify(pathToFileURL(document).href)},parent:()=>parent,activate:()=>appActivations++});
+ const host=new VaultBackendHost(()=>new VaultBackendClient({executable:config.executable,databasePath:config.databasePath,userDataPath:config.data}),()=>true,security=>{assert.equal(security.effective,config.profile);policyActivations++});
+ const parent=new BrowserWindow({show:false,webPreferences:{preload:config.preload,sandbox:true,contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
+ const dialog=new VaultSharedAuthenticationDialog({host,ipc:ipcMain,createWindow:options=>{child=new BrowserWindow({...options,webPreferences:{...options.webPreferences,offscreen:true,backgroundThrottling:false}});child.show=()=>{};return child},url:config.dialogUrl,preload:config.dialogPreload,appVersion:'1.2.3'});
+ registerSharedAuthenticationIpc({host,dialog,ipc:ipcMain,trusted:event=>event.sender===parent.webContents&&event.senderFrame===parent.webContents.mainFrame&&event.senderFrame.url===config.documentUrl,parent:()=>parent,activate:()=>appActivations++});
  const wait=async check=>{for(let i=0;i<200;i++){if(await check())return;await new Promise(r=>setTimeout(r,25))}throw Error('Protected enrollment document did not become ready.')};
  try{
-  await parent.loadFile(${JSON.stringify(document)});
-  for(let attempt=0;attempt<${failure === 'none' ? 2 : 1};attempt++){
-   const startup=await host.startup();assert.equal(startup.newWorkspace,attempt===0&&!${continuation});if(attempt)assert.ok(startup.shared&&!startup.sharedJoin);else if(${continuation})assert.equal(startup.sharedJoin.canContinue,true);
-   child=undefined;const admission=parent.webContents.executeJavaScript(${JSON.stringify(continuation ? 'window.wormhole.authenticateSharedVault("recover-enrollment")' : 'window.wormhole.authenticateSharedVault("join-initial")')});void admission.catch(()=>{});
+  await parent.loadFile(config.document);
+  for(let attempt=0;attempt<(config.failure==='none'?2:1);attempt++){
+   const startup=await host.startup();assert.equal(startup.newWorkspace,attempt===0&&!config.continuation);if(attempt)assert.ok(startup.shared&&!startup.sharedJoin);else if(config.continuation)assert.equal(startup.sharedJoin.canContinue,true);
+   child=undefined;const admission=parent.webContents.executeJavaScript(config.continuation?'window.wormhole.authenticateSharedVault("recover-enrollment")':'window.wormhole.authenticateSharedVault("join-initial")');void admission.catch(()=>{});
    await wait(async()=>child&&await child.webContents.executeJavaScript('!!document.querySelector("form")').catch(()=>false));
-   if(!attempt&&!${continuation}){
+   if(!attempt&&!config.continuation){
     await wait(()=>child.webContents.executeJavaScript('!!document.querySelector("textarea")'));
-    await child.webContents.executeJavaScript('const token=document.querySelector("textarea");token.value='+${JSON.stringify(JSON.stringify(invitation))}+';token.dispatchEvent(new Event("input"));document.querySelectorAll("button")[1].click()');
+    await callInWindow(child.webContents,'function(invitation){const token=document.querySelector("textarea");token.value=invitation;token.dispatchEvent(new Event("input"));document.querySelectorAll("button")[1].click();}',[config.invitation]);
    }
    await wait(()=>child.webContents.executeJavaScript('!document.querySelector("[type=submit]").disabled'));
-   if(!attempt&&!${continuation})assert.equal(await child.webContents.executeJavaScript('document.querySelector(".shared-invitation-off").hidden'),${tlsMode !== 'off'});
-   if(attempt&&${askUsed})for(const badASK of ['', '30'.repeat(32)]){
-    await child.webContents.executeJavaScript("document.querySelectorAll('input[type=password]')[0].value='real join password';document.querySelectorAll('input[type=password]')[1].value="+JSON.stringify(badASK)+";document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}))");
+   if(!attempt&&!config.continuation)assert.equal(await child.webContents.executeJavaScript('document.querySelector(".shared-invitation-off").hidden'),config.tlsMode!=='off');
+   if(attempt&&config.askUsed)for(const badASK of ['', '30'.repeat(32)]){
+    await callInWindow(child.webContents,"function(badASK){const inputs=document.querySelectorAll('input[type=password]');inputs[0].value='real join password';inputs[1].value=badASK;document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}));}",[badASK]);
     await wait(()=>child.webContents.executeJavaScript('document.querySelector(".startup-status").textContent.includes("Could not sign in")&&!document.querySelector("[type=submit]").disabled'));
     assert.equal(host.unlockedWorkspaceId,undefined);assert.equal(policyActivations,1);assert.equal(appActivations,1);
     assert.equal(await child.webContents.executeJavaScript('[...document.querySelectorAll("input[type=password]")].every(input=>input.value==="")'),true);
     const retained=await host.startup();assert.equal(retained.sharedJoin,undefined);assert.ok(retained.shared);assert.equal(retained.slots.vaultId,startup.slots.vaultId);
    }
-   await child.webContents.executeJavaScript(attempt?${JSON.stringify(reopenForm)}:${JSON.stringify(enrollmentForm)});
-   if(${failure !== 'none'}){
-    await wait(()=>child.webContents.executeJavaScript('document.querySelector(".startup-status").textContent.includes('+${JSON.stringify(JSON.stringify(continuation ? 'Could not sign in' : 'Could not join'))}+')&&!document.querySelector("[type=submit]").disabled'));
+   if(attempt){
+    await callInWindow(child.webContents,"function(ask){const inputs=document.querySelectorAll('input[type=password]');inputs[0].value='real join password';inputs[1].value=ask;document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}));}",[config.ask]);
+   }else if(config.continuation){
+    await callInWindow(child.webContents,"function(enrollmentASK,tlsOff){const choice=document.querySelector('[name=continue-enrollment]');choice.checked=true;choice.dispatchEvent(new Event('change'));const inputs=document.querySelectorAll('input[type=password]');inputs[0].value='real join password';inputs[1].value=enrollmentASK;document.querySelector('[name=code]').value='1f'.repeat(16);document.querySelector('[name=acknowledge-tls-off]').checked=tlsOff;document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}));}",[config.enrollmentASK,config.tlsMode==='off']);
+   }else{
+    await callInWindow(child.webContents,"function(values,tlsOff){for(const [name,value] of Object.entries(values))document.querySelector('[name='+name+']').value=value;document.querySelector('[type=checkbox]').checked=tlsOff;document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true}));}",[{code:'1f'.repeat(16),password:'real join password','password-confirm':'real join password','device-name':'PostgreSQL UI device',ask:config.enrollmentASK},config.tlsMode==='off']);
+   }
+   if(config.failure!=='none'){
+    const expectedStatus=config.continuation?'Could not sign in':'Could not join';
+    await wait(()=>callInWindow(child.webContents,'function(expected){return document.querySelector(".startup-status").textContent.includes(expected)&&!document.querySelector("[type=submit]").disabled;}',[expectedStatus]));
     assert.equal(host.unlockedWorkspaceId,undefined);assert.equal(policyActivations,0);assert.equal(appActivations,0);
     assert.equal(await child.webContents.executeJavaScript('[...document.querySelectorAll("input[type=password]")].every(input=>input.value==="")'),true);
     await dialog.cancel();assert.equal(await admission,null);
-    const retained=await host.startup();assert.equal(retained.newWorkspace,!${continuation});assert.equal(retained.shared,undefined);if(${continuation}){assert.equal(retained.sharedJoin.canContinue,true);assert.equal(retained.slots.vaultId,startup.slots.vaultId)}else{assert.equal(retained.sharedJoin,undefined);assert.equal(retained.slots,null)};
+    const retained=await host.startup();assert.equal(retained.newWorkspace,!config.continuation);assert.equal(retained.shared,undefined);if(config.continuation){assert.equal(retained.sharedJoin.canContinue,true);assert.equal(retained.slots.vaultId,startup.slots.vaultId)}else{assert.equal(retained.sharedJoin,undefined);assert.equal(retained.slots,null)};
     continue;
    }
-   const result=await admission;assert.equal(result.admitted,true);assert.equal(typeof result.lockedMemory,'boolean');assert.equal(result.orgEscrow,true);assert.equal(result.tls,${JSON.stringify(tlsMode)});assert.deepEqual(Object.keys(result).sort(),['admitted','lockedMemory','orgEscrow','tls']);
+   const result=await admission;assert.equal(result.admitted,true);assert.equal(typeof result.lockedMemory,'boolean');assert.equal(result.orgEscrow,true);assert.equal(result.tls,config.tlsMode);assert.deepEqual(Object.keys(result).sort(),['admitted','lockedMemory','orgEscrow','tls']);
    assert.equal(host.isSharedWorkspace,true);assert.equal(host.unlockedWorkspaceId,'12345678-1234-4234-8234-123456789abc');
    const completed=await host.startup();assert.ok(completed.shared&&!completed.sharedJoin);assert.equal(completed.newWorkspace,false);
    await host.stop();
   }
-  assert.equal(policyActivations,${failure === 'none' ? 2 : 0});assert.equal(appActivations,${failure === 'none' ? 2 : 0});
+  assert.equal(policyActivations,config.failure==='none'?2:0);assert.equal(appActivations,config.failure==='none'?2:0);
  }finally{await dialog.cancel();await host.stop();if(child&&!child.isDestroyed())child.destroy();parent.destroy()}
  app.quit();
 }).catch(error=>{console.error(error);app.exit(1)});

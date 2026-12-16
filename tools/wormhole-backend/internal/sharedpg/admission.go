@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"regexp"
 	"strconv"
 
@@ -117,21 +118,17 @@ func parseAdmission(rows [][][]byte, request AdmissionRequest) (*UnverifiedAdmis
 	default:
 		return nil, ErrAdmissionResponse
 	}
-	numbers := [4]int64{}
-	for i := range numbers {
-		value, err := strconv.ParseInt(string(row[5+i]), 10, 64)
-		if err != nil || value < 0 || strconv.FormatInt(value, 10) != string(row[5+i]) {
-			return nil, ErrAdmissionResponse
-		}
-		numbers[i] = value
-	}
-	if numbers[0] < 1 || numbers[1] < numbers[0] || numbers[1] > 2147483647 || int64(request.API) < numbers[0] || int64(request.API) > numbers[1] || numbers[2] < 1 {
+	minAPI, minOK := treeInt32(row[5], 1, math.MaxInt32)
+	maxAPI, maxOK := treeInt32(row[6], 1, math.MaxInt32)
+	epoch, epochOK := treeInt64(row[7], 1, math.MaxInt64)
+	changeSeq, seqOK := treeInt64(row[8], 0, math.MaxInt64)
+	if !minOK || !maxOK || !epochOK || !seqOK || maxAPI < minAPI || request.API < minAPI || request.API > maxAPI {
 		return nil, ErrAdmissionResponse
 	}
-	result.MinAPI = int32(numbers[0])
-	result.MaxAPI = int32(numbers[1])
-	result.Epoch = numbers[2]
-	result.ChangeSeq = numbers[3]
+	result.MinAPI = minAPI
+	result.MaxAPI = maxAPI
+	result.Epoch = epoch
+	result.ChangeSeq = changeSeq
 	if len(row[9]) < 2 || len(row[9]) > 2*65536 || len(row[9])%2 != 0 {
 		return nil, ErrAdmissionResponse
 	}

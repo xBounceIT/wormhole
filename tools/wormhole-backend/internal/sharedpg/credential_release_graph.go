@@ -70,11 +70,11 @@ type UnverifiedCredentialRelease struct {
 
 func releaseKeyRef(row [][]byte, column int) (vault.KeyRef, error) {
 	id, ok := treeID(row[column])
-	version, vok := treeNumber(row[column+1], 1, math.MaxInt32)
+	version, vok := treeUint32(row[column+1], 1, math.MaxInt32)
 	if !ok || !vok {
 		return vault.KeyRef{}, ErrAdmissionResponse
 	}
-	return vault.KeyRef{ID: id, Version: uint32(version)}, nil
+	return vault.KeyRef{ID: id, Version: version}, nil
 }
 
 func releaseRootLabel(ref vault.KeyRef) string {

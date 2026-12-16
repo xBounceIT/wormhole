@@ -10,6 +10,28 @@ const asset = (directory, name) => pathToFileURL(join(root, directory, name)).hr
 const compiled = (name) => asset('dist-electron', name + '.js');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function callInWindow(webContents, functionDeclaration, args) {
+  const attached = !webContents.debugger.isAttached();
+  if (attached) webContents.debugger.attach('1.3');
+  try {
+    const { result } = await webContents.debugger.sendCommand('Runtime.evaluate', {
+      expression: 'window',
+    });
+    const call = await webContents.debugger.sendCommand('Runtime.callFunctionOn', {
+      objectId: result.objectId,
+      functionDeclaration,
+      arguments: args.map((value) => ({ value })),
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (call.exceptionDetails) throw Error(call.exceptionDetails.text || 'Fixture script failed.');
+    return call.result?.value;
+  } finally {
+    if (attached && !webContents.isDestroyed() && webContents.debugger.isAttached())
+      webContents.debugger.detach();
+  }
+}
+
 function readFixture() {
   const data = Buffer.alloc(2 * 1024 * 1024 + 8192 + 49);
   let size = 0;
@@ -123,9 +145,13 @@ async function run() {
     for (const mode of modes) {
       child = undefined;
       const initial = mode === 'join-initial';
-      const admission = parent.webContents.executeJavaScript(
-        `window.wormhole.authenticateSharedVault(${JSON.stringify(mode)})`,
-      );
+      const authenticateExpression =
+        mode === 'join-initial'
+          ? 'window.wormhole.authenticateSharedVault("join-initial")'
+          : mode === 'recover-enrollment'
+            ? 'window.wormhole.authenticateSharedVault("recover-enrollment")'
+            : 'window.wormhole.authenticateSharedVault("admit")';
+      const admission = parent.webContents.executeJavaScript(authenticateExpression);
       void admission.catch(() => {});
       if (initial) {
         await wait('!!document.querySelector("textarea")');
@@ -135,20 +161,36 @@ async function run() {
         `);
       }
       await wait('document.querySelector("[type=submit]")?.disabled === false');
-      const apply = initial
-        ? `for (const [name, value] of Object.entries(${JSON.stringify({
-            code: code.toString('hex'),
-            ask: ask.toString('hex'),
-            password,
-            'password-confirm': password,
-            'device-name': 'Electron reset fixture',
-          })})) document.querySelector('[name="' + name + '"]').value = value;`
-        : `const fields = document.querySelectorAll('input[type=password]');
-           fields[0].value = ${JSON.stringify(password)};
-           fields[1].value = ${JSON.stringify(ask.toString('hex'))};`;
-      await child.webContents.executeJavaScript(`(() => {${apply}
-        document.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }));
-      })()`);
+      if (initial) {
+        await callInWindow(
+          child.webContents,
+          `function(values) {
+            for (const [name, value] of Object.entries(values))
+              document.querySelector('[name="' + name + '"]').value = value;
+            document.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }));
+          }`,
+          [
+            {
+              code: code.toString('hex'),
+              ask: ask.toString('hex'),
+              password,
+              'password-confirm': password,
+              'device-name': 'Electron reset fixture',
+            },
+          ],
+        );
+      } else {
+        await callInWindow(
+          child.webContents,
+          `function(pw, askHex) {
+            const fields = document.querySelectorAll('input[type=password]');
+            fields[0].value = pw;
+            fields[1].value = askHex;
+            document.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }));
+          }`,
+          [password, ask.toString('hex')],
+        );
+      }
       if (registering) {
         await wait(
           'document.querySelector(".startup-status")?.textContent?.startsWith("This device is registered.")',

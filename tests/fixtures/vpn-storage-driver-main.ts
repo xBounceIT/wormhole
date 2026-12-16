@@ -65,21 +65,37 @@ function fixtureNetwork(ses: Electron.Session) {
 async function liveFrame(window: BrowserWindow, top: string, child?: string) {
   await window.loadURL(top + '/sign-in');
   if (!child) return window.webContents.mainFrame;
-  await window.webContents.executeJavaScript(
-    `new Promise((resolve,reject)=>{const f=document.createElement('iframe');f.onload=()=>resolve(true);f.onerror=reject;f.src=${JSON.stringify(child + '/sign-in')};document.body.append(f);})`,
-  );
+  const { result } = await window.webContents.debugger.sendCommand('Runtime.evaluate', {
+    expression: 'window',
+  });
+  const call = await window.webContents.debugger.sendCommand('Runtime.callFunctionOn', {
+    objectId: result.objectId,
+    functionDeclaration:
+      "function(src){return new Promise((resolve,reject)=>{const f=document.createElement('iframe');f.onload=()=>resolve(true);f.onerror=reject;f.src=src;document.body.append(f);});}",
+    arguments: [{ value: child + '/sign-in' }],
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  assert.equal(call.exceptionDetails, undefined);
   const frame = window.webContents.mainFrame.frames.find((f) => f.url === child + '/sign-in');
   assert.ok(frame);
   return frame;
 }
+function escapeJsLiteral(value: string) {
+  return JSON.stringify(value).replace(
+    /[<>/\u2028\u2029]/g,
+    (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'),
+  );
+}
 async function seedFrame(frame: Electron.WebFrameMain, label: string) {
+  const encodedLabel = escapeJsLiteral(label);
   assert.equal(
     await frame.executeJavaScript(`(async()=>{
-    localStorage.setItem('identity',${JSON.stringify(label)});
+    localStorage.setItem('identity',${encodedLabel});
     sessionStorage.setItem('session','session-value');
     const q=indexedDB.open('identity',3);q.onupgradeneeded=()=>q.result.createObjectStore('accounts');
     const db=await new Promise((r,j)=>{q.onsuccess=()=>r(q.result);q.onerror=j;});
-    const tx=db.transaction('accounts','readwrite');tx.objectStore('accounts').put({value:${JSON.stringify(label)}},'account');
+    const tx=db.transaction('accounts','readwrite');tx.objectStore('accounts').put({value:${encodedLabel}},'account');
     await new Promise((r,j)=>{tx.oncomplete=r;tx.onerror=j;});db.close();return true;
   })()`),
     true,

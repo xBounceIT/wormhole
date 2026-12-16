@@ -137,8 +137,11 @@ func TestSealedTunnelBrowserLifecycle(t *testing.T) {
 			t.Fatal("invalid browser config")
 		}
 	}
-	ctx := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, sealedTunnelBrowserPermit{b, sha256.Sum256([]byte("bad"))})
+	ctx := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, newSealedTunnelBrowserPermit(b, []byte("bad")))
 	if _, _, err := sealedTunnelBrowserConfig(ctx, b, []byte("bad")); err == nil {
 		t.Fatal("bad permitted config")
+	}
+	if sealedTunnelBrowserPermitDigest([]byte("bad")) == sha256.Sum256([]byte("bad")) {
+		t.Fatal("browser permit must use HMAC-SHA-256 rather than plain SHA-256")
 	}
 }

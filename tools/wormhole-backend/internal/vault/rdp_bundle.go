@@ -67,13 +67,17 @@ func EncodeRDPBundle(p RDPBundlePayload) ([]byte, error) {
 	if err != nil {
 		return nil, ErrFormat
 	}
-	fields := [][]byte{[]byte(p.Username), []byte(p.GatewayUsername), []byte(p.GatewayDomain), public, p.Password, p.GatewayPassword}
-	size := 2 + 4*len(fields)
+	fields := [6][]byte{[]byte(p.Username), []byte(p.GatewayUsername), []byte(p.GatewayDomain), public, p.Password, p.GatewayPassword}
+	const rdpBundleHeaderBytes = 2 + 4*len(fields)
+	size := rdpBundleHeaderBytes
 	for _, value := range fields {
 		if len(value) > MaxRDPBundleBytes-size {
 			return nil, ErrFormat
 		}
 		size += len(value)
+	}
+	if size < rdpBundleHeaderBytes || size > MaxRDPBundleBytes {
+		return nil, ErrFormat
 	}
 	raw := make([]byte, 2, size)
 	raw[0] = 1

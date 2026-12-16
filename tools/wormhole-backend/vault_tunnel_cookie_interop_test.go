@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vault"
@@ -147,7 +146,7 @@ func TestVaultTunnelCookieInteropFixture(t *testing.T) {
 		if tunnelSettingString(settings, field) != value {
 			t.Fatal("wrong opaque cookie")
 		}
-		launch := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, sealedTunnelBrowserPermit{b, sha256.Sum256(result)})
+		launch := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, newSealedTunnelBrowserPermit(b, result))
 		_, sidecar, e := sealedTunnelBrowserConfig(launch, b, result)
 		defer vault.Wipe(sidecar)
 		if e != nil {

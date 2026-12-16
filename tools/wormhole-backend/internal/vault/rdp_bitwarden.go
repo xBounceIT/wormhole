@@ -86,10 +86,10 @@ func EncodeManualRDPBitwardenBase(base RDPBundlePayload, inner SealedBundle, lin
 }
 
 func encodeRDPBitwardenBase(frame []byte, slots RDPBitwardenSlots, link []byte) ([]byte, error) {
-	if len(link) != rdpBitwardenLinkBytes || len(frame)+2+len(link) > MaxRDPBundleBytes {
+	if len(link) != rdpBitwardenLinkBytes || len(frame) > MaxRDPBundleBytes-2-rdpBitwardenLinkBytes {
 		return nil, ErrFormat
 	}
-	raw := make([]byte, 2, 2+len(link)+len(frame))
+	raw := make([]byte, 2, 2+rdpBitwardenLinkBytes+len(frame))
 	raw[0], raw[1] = 3, byte(slots)
 	raw = append(raw, link...)
 	return append(raw, frame...), nil

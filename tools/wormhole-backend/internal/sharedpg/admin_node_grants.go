@@ -156,7 +156,7 @@ func parseAdminNodeGrantPage(row [][]byte, request AdminNodeGrantRequest) (*Admi
 	for _, columns := range rows {
 		id, label := string(columns[0]), string(columns[1])
 		_, idOK := treeID(columns[0])
-		mask, maskOK := treeNumber(columns[2], 1, uint64(permissions.All))
+		mask, maskOK := treeUint8(columns[2], 1, uint8(permissions.All))
 		_, revisionOK := treeNumber(columns[3], 1, math.MaxInt64)
 		if !idOK || id <= after || !adminGroupText(label, labelLimit) || !maskOK || !revisionOK {
 			return nil, ErrAdmissionResponse

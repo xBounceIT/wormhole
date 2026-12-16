@@ -46,7 +46,7 @@ func (s *Session) ReadGroupMemberRotation(ctx context.Context, trust TrustState,
 		}
 		row := rows[0]
 		id, ok := treeID(row[0])
-		pending, countOK := treeNumber(row[1], 0, 4096)
+		pending, countOK := treeInt(row[1], 0, 4096)
 		if !ok || !countOK || job != uuid.Nil && id != job || job == uuid.Nil && pending == 0 || pending == 0 && row[2] != nil {
 			return ErrAdmissionResponse
 		}
@@ -57,7 +57,7 @@ func (s *Session) ReadGroupMemberRotation(ctx context.Context, trust TrustState,
 				return ErrAdmissionResponse
 			}
 		}
-		result = &GroupMemberRotationProgress{GroupID: group, JobID: id, Pending: int(pending), Next: next}
+		result = &GroupMemberRotationProgress{GroupID: group, JobID: id, Pending: pending, Next: next}
 		return nil
 	})
 	return

@@ -183,9 +183,9 @@ func parseUseIntent(rows [][][]byte, request AdmissionRequest, node uuid.UUID) (
 	ticket, ok := treeID(row[4])
 	epoch, ok2 := treeNumber(row[5], 1, math.MaxInt64)
 	seq, ok3 := treeNumber(row[6], 0, math.MaxInt64)
-	expiry, ok4 := treeNumber(row[7], 1, math.MaxInt64)
+	expiry, ok4 := treeInt64(row[7], 1, math.MaxInt64)
 	if !ok || !ok2 || !ok3 || !ok4 {
 		return nil, ErrAdmissionResponse
 	}
-	return &UseIntent{Ticket: ticket, Node: node, Epoch: epoch, ChangeSeq: seq, ExpiresAt: int64(expiry)}, nil
+	return &UseIntent{Ticket: ticket, Node: node, Epoch: epoch, ChangeSeq: seq, ExpiresAt: expiry}, nil
 }

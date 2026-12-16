@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"math"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -142,19 +141,11 @@ func parseAccountKeys(rows [][][]byte, request AdmissionRequest, epoch uint64) (
 	if ids[0] != request.WorkspaceID || ids[1] != request.UserID || ids[2] == ids[3] {
 		return nil, ErrAdmissionResponse
 	}
-	numbers := [4]uint64{}
-	for i, col := range []int{3, 5, 6, 11} {
-		value, e := strconv.ParseUint(string(row[col]), 10, 64)
-		limit := uint64(math.MaxInt64)
-		if i < 2 {
-			limit = math.MaxInt32
-		}
-		if e != nil || value == 0 || value > limit || strconv.FormatUint(value, 10) != string(row[col]) {
-			return nil, ErrAdmissionResponse
-		}
-		numbers[i] = value
-	}
-	if numbers[3] != epoch {
+	encVersion, encOK := treeUint32(row[3], 1, math.MaxInt32)
+	signVersion, signOK := treeUint32(row[5], 1, math.MaxInt32)
+	revision, revOK := treeNumber(row[6], 1, math.MaxInt64)
+	rowEpoch, epochOK := treeNumber(row[11], 1, math.MaxInt64)
+	if !encOK || !signOK || !revOK || !epochOK || rowEpoch != epoch {
 		return nil, ErrAdmissionResponse
 	}
 	preset := vault.KDFPreset(row[7])
@@ -173,8 +164,8 @@ func parseAccountKeys(rows [][][]byte, request AdmissionRequest, epoch uint64) (
 		return nil, ErrAdmissionResponse
 	}
 	return &UnverifiedAccountKeys{
-		Binding:  vault.UserKeyBinding{WorkspaceID: ids[0], UserID: ids[1], Encryption: vault.KeyRef{ID: ids[2], Version: uint32(numbers[0])}, Signing: vault.KeyRef{ID: ids[3], Version: uint32(numbers[1])}, Revision: numbers[2]},
-		Envelope: vault.Envelope{FormatVersion: vault.FormatVersion, SuiteID: vault.SuiteAES256GCM, KeyID: ids[2].String(), KeyVersion: uint32(numbers[0]), Nonce: nonce, Ciphertext: ciphertext},
+		Binding:  vault.UserKeyBinding{WorkspaceID: ids[0], UserID: ids[1], Encryption: vault.KeyRef{ID: ids[2], Version: encVersion}, Signing: vault.KeyRef{ID: ids[3], Version: signVersion}, Revision: revision},
+		Envelope: vault.Envelope{FormatVersion: vault.FormatVersion, SuiteID: vault.SuiteAES256GCM, KeyID: ids[2].String(), KeyVersion: encVersion, Nonce: nonce, Ciphertext: ciphertext},
 		KDF:      preset, ASKRequired: string(row[8]) == "true",
 	}, nil
 }

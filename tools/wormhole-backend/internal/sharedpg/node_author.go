@@ -86,7 +86,7 @@ func parseNodeAuthor(rows [][][]byte, request AdmissionRequest, node uuid.UUID, 
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
-	version, ok := treeNumber(r[6], 1, math.MaxInt32)
+	version, ok := treeUint32(r[6], 1, math.MaxInt32)
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
@@ -95,7 +95,7 @@ func parseNodeAuthor(rows [][][]byte, request AdmissionRequest, node uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	result := &UnverifiedNodeAuthor{Key: vault.KeyRef{ID: key, Version: uint32(version)}, State: state}
+	result := &UnverifiedNodeAuthor{Key: vault.KeyRef{ID: key, Version: version}, State: state}
 	if len(r) == 16 && r[15] != nil {
 		for _, v := range r[9:15] {
 			if v != nil {
@@ -136,7 +136,7 @@ func parseNodeAuthor(rows [][][]byte, request AdmissionRequest, node uuid.UUID, 
 	if !ok || signer == key {
 		return nil, ErrAdmissionResponse
 	}
-	signerVersion, ok := treeNumber(r[12], 1, math.MaxInt32)
+	signerVersion, ok := treeUint32(r[12], 1, math.MaxInt32)
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
@@ -144,7 +144,7 @@ func parseNodeAuthor(rows [][][]byte, request AdmissionRequest, node uuid.UUID, 
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
-	result.Certificate = &vault.UserKeyCertificate{FormatVersion: vault.FormatVersion, WorkspaceID: request.WorkspaceID, UserID: author, Key: result.Key, Kind: "user-sign", Suite: 1, PublicKey: public, Signer: vault.KeyRef{ID: signer, Version: uint32(signerVersion)}, Revision: revision, Signature: signature}
+	result.Certificate = &vault.UserKeyCertificate{FormatVersion: vault.FormatVersion, WorkspaceID: request.WorkspaceID, UserID: author, Key: result.Key, Kind: "user-sign", Suite: 1, PublicKey: public, Signer: vault.KeyRef{ID: signer, Version: signerVersion}, Revision: revision, Signature: signature}
 	return result, nil
 }
 

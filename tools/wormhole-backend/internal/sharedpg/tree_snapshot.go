@@ -105,6 +105,57 @@ func treeNumber(raw []byte, minimum, maximum uint64) (uint64, bool) {
 	value, err := strconv.ParseUint(string(raw), 10, 64)
 	return value, err == nil && value >= minimum && value <= maximum && strconv.FormatUint(value, 10) == string(raw)
 }
+func treeUint32(raw []byte, minimum, maximum uint32) (uint32, bool) {
+	value, err := strconv.ParseUint(string(raw), 10, 32)
+	if err != nil || value > math.MaxUint32 || strconv.FormatUint(value, 10) != string(raw) {
+		return 0, false
+	}
+	result := uint32(value)
+	if result < minimum || result > maximum {
+		return 0, false
+	}
+	return result, true
+}
+func treeUint8(raw []byte, minimum, maximum uint8) (uint8, bool) {
+	value, err := strconv.ParseUint(string(raw), 10, 8)
+	if err != nil || value > math.MaxUint8 || strconv.FormatUint(value, 10) != string(raw) {
+		return 0, false
+	}
+	result := uint8(value)
+	if result < minimum || result > maximum {
+		return 0, false
+	}
+	return result, true
+}
+func treeInt32(raw []byte, minimum, maximum int32) (int32, bool) {
+	value, err := strconv.ParseInt(string(raw), 10, 32)
+	if err != nil || value < math.MinInt32 || value > math.MaxInt32 || strconv.FormatInt(value, 10) != string(raw) {
+		return 0, false
+	}
+	result := int32(value)
+	if result < minimum || result > maximum {
+		return 0, false
+	}
+	return result, true
+}
+func treeInt(raw []byte, minimum, maximum int) (int, bool) {
+	value, err := strconv.ParseInt(string(raw), 10, 32)
+	if err != nil || value < math.MinInt32 || value > math.MaxInt32 || strconv.FormatInt(value, 10) != string(raw) {
+		return 0, false
+	}
+	result := int(value)
+	if result < minimum || result > maximum {
+		return 0, false
+	}
+	return result, true
+}
+func treeInt64(raw []byte, minimum, maximum int64) (int64, bool) {
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || value < minimum || value > maximum || strconv.FormatInt(value, 10) != string(raw) {
+		return 0, false
+	}
+	return value, true
+}
 func treeID(raw []byte) (uuid.UUID, bool) {
 	id, err := uuid.Parse(string(raw))
 	return id, err == nil && id != uuid.Nil && id.String() == string(raw)
@@ -177,7 +228,7 @@ func parseTreePage(rows [][][]byte, request AdmissionRequest, cursor TreeCursor,
 		if !ok {
 			return nil, ErrAdmissionResponse
 		}
-		keyVersion, ok := treeNumber(row[12], 1, math.MaxInt32)
+		keyVersion, ok := treeUint32(row[12], 1, math.MaxInt32)
 		if !ok {
 			return nil, ErrAdmissionResponse
 		}
@@ -197,7 +248,7 @@ func parseTreePage(rows [][][]byte, request AdmissionRequest, cursor TreeCursor,
 		if err != nil {
 			return nil, ErrAdmissionResponse
 		}
-		page.Nodes = append(page.Nodes, UnverifiedTreeNode{metadata, mask, boundary, vault.RecordSeal{FormatVersion: vault.FormatVersion, SignerKeyID: signer.String(), SignerKeyVersion: uint32(keyVersion), CapabilityID: capability, Revision: revision, Signature: signature}})
+		page.Nodes = append(page.Nodes, UnverifiedTreeNode{metadata, mask, boundary, vault.RecordSeal{FormatVersion: vault.FormatVersion, SignerKeyID: signer.String(), SignerKeyVersion: keyVersion, CapabilityID: capability, Revision: revision, Signature: signature}})
 	}
 	if more {
 		if len(page.Nodes) != limit {

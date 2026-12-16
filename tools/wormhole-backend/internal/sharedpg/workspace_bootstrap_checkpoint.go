@@ -157,6 +157,9 @@ func (c *WorkspaceBootstrapCheckpoint) Seal() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(record) > MaxWorkspaceBootstrapCheckpointBytes-bootstrapFactorsEnd {
+		return nil, vault.ErrFormat
+	}
 	plaintext := make([]byte, bootstrapFactorsEnd+len(record))
 	defer vault.Wipe(plaintext)
 	plaintext[0] = c.phase

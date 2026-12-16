@@ -378,7 +378,7 @@ export class VaultVPNStorageDriver {
     }
     throw unavailable();
   }
-  private async evaluate(located: Located, expression: string) {
+  private async call(located: Located, functionDeclaration: string, args: unknown[] = []) {
     const { executionContextId } = await this.send(
       'Page.createIsolatedWorld',
       {
@@ -388,10 +388,11 @@ export class VaultVPNStorageDriver {
       located.sessionId,
     );
     const response = await this.send(
-      'Runtime.evaluate',
+      'Runtime.callFunctionOn',
       {
-        contextId: executionContextId,
-        expression,
+        executionContextId,
+        functionDeclaration,
+        arguments: args.map((value) => ({ value })),
         awaitPromise: true,
         returnByValue: true,
       },
@@ -410,9 +411,10 @@ export class VaultVPNStorageDriver {
     this.check();
     let found = await this.locate(urls[0]);
     for (const url of urls.slice(1)) {
-      await this.evaluate(
+      await this.call(
         found,
-        `new Promise((resolve,reject)=>{const frame=document.createElement('iframe');frame.onload=()=>resolve(true);frame.onerror=()=>reject(Error('Offline frame unavailable.'));frame.src=${JSON.stringify(url)};document.body.append(frame);})`,
+        "function(url){return new Promise((resolve,reject)=>{const frame=document.createElement('iframe');frame.onload=()=>resolve(true);frame.onerror=()=>reject(Error('Offline frame unavailable.'));frame.src=url;document.body.append(frame);});}",
+        [url],
       );
       await Promise.all([...this.observations]);
       found = await this.locate(url);
@@ -428,7 +430,7 @@ export class VaultVPNStorageDriver {
   private async serialize(c: Context, operation: 'capture' | 'restore', state?: unknown) {
     const located = await this.document(c);
     if (operation === 'capture') {
-      const estimate = await this.evaluate(located, 'navigator.storage.estimate()');
+      const estimate = await this.call(located, 'function(){return navigator.storage.estimate();}');
       if (
         !Number.isFinite(estimate?.usage) ||
         estimate.usage > vpnSSOArchiveBytes ||
@@ -438,9 +440,10 @@ export class VaultVPNStorageDriver {
       )
         throw unavailable();
     }
-    const result = await this.evaluate(
+    const result = await this.call(
       located,
-      `(${vpnStorageDocument.toString()})(JSON.parse(${JSON.stringify(JSON.stringify({ operation, origin: c.origin, ...(state === undefined ? {} : { state }) }))}))`,
+      `function(payload){return (${vpnStorageDocument.toString()})(JSON.parse(payload));}`,
+      [JSON.stringify({ operation, origin: c.origin, ...(state === undefined ? {} : { state }) })],
     );
     if (typeof result !== 'string' || Buffer.byteLength(result) > vpnSSOArchiveBytes)
       throw unavailable();

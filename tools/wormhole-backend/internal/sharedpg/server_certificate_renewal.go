@@ -195,7 +195,7 @@ func parseServerCertificateRenewal(rows [][][]byte) (*serverCertificateRenewalMa
 
 func parseServerCAOrgCopy(row [][]byte) (vault.KeyRef, vault.SignedKeyCopy, error) {
 	id, idOK := treeID(row[0])
-	version, versionOK := treeNumber(row[1], 1, math.MaxInt32)
+	version, versionOK := treeUint32(row[1], 1, math.MaxInt32)
 	if !idOK || !versionOK || len(row[2]) != 64 || len(row[3]) != 96 || len(row[4]) != 128 {
 		return vault.KeyRef{}, vault.SignedKeyCopy{}, ErrAdmissionResponse
 	}
@@ -205,7 +205,7 @@ func parseServerCAOrgCopy(row [][]byte) (vault.KeyRef, vault.SignedKeyCopy, erro
 	if encErr != nil || bodyErr != nil || sigErr != nil {
 		return vault.KeyRef{}, vault.SignedKeyCopy{}, ErrAdmissionResponse
 	}
-	return vault.KeyRef{ID: id, Version: uint32(version)}, vault.SignedKeyCopy{
+	return vault.KeyRef{ID: id, Version: version}, vault.SignedKeyCopy{
 		Envelope:  vault.SealedBundle{FormatVersion: vault.FormatVersion, SuiteID: vault.SuiteX25519HKDFSHA256AES256GCM, Enc: enc, Ciphertext: body},
 		Signature: signature,
 	}, nil

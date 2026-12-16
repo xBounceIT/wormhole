@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -239,7 +238,7 @@ func serveSealedTunnelActor(input io.ReadCloser, output io.Writer, start sealedT
 		vault.Wipe(configuration)
 		configuration = replacement
 		defer vault.Wipe(configuration)
-		launchContext = context.WithValue(ctx, sealedTunnelBrowserKey{}, sealedTunnelBrowserPermit{binding, sha256.Sum256(configuration)})
+		launchContext = context.WithValue(ctx, sealedTunnelBrowserKey{}, newSealedTunnelBrowserPermit(binding, configuration))
 	}
 	process, err := start(launchContext, binding, configuration)
 	vault.Wipe(configuration)

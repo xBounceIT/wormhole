@@ -37,7 +37,7 @@ func parseCatalogProjectionEnvelope(rows [][][]byte, request AdmissionRequest, i
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
-	version, ok := treeNumber(r[9], 1, math.MaxInt32)
+	version, ok := treeUint32(r[9], 1, math.MaxInt32)
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
@@ -63,8 +63,8 @@ func parseCatalogProjectionEnvelope(rows [][][]byte, request AdmissionRequest, i
 		authorRow = append(authorRow, r[23])
 	}
 	author, err := parseNodeAuthor([][][]byte{authorRow}, request, id, epoch, sequence)
-	if err != nil || author.Key.ID != signer || author.Key.Version != uint32(version) {
+	if err != nil || author.Key.ID != signer || author.Key.Version != version {
 		return nil, ErrAdmissionResponse
 	}
-	return &catalogProjectionEnvelope{Boundary: boundary, Seal: vault.RecordSeal{FormatVersion: vault.FormatVersion, SignerKeyID: signer.String(), SignerKeyVersion: uint32(version), CapabilityID: capability, Revision: revision, Signature: signature}, Author: author}, nil
+	return &catalogProjectionEnvelope{Boundary: boundary, Seal: vault.RecordSeal{FormatVersion: vault.FormatVersion, SignerKeyID: signer.String(), SignerKeyVersion: version, CapabilityID: capability, Revision: revision, Signature: signature}, Author: author}, nil
 }

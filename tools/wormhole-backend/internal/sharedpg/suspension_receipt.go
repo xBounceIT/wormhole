@@ -161,7 +161,7 @@ func verifySuspensionReceipts(rows [][][]byte, pin vault.UserKeyTrust, epoch int
 		account, accountOK := treeID(row[1])
 		revision, revisionOK := treeNumber(row[2], 2, math.MaxInt64)
 		signature, err := hex.AppendDecode(nil, row[3])
-		if !actorOK || !accountOK || !revisionOK || err != nil || bytes.Compare(after[:], account[:]) >= 0 || account == pin.UserID {
+		if !actorOK || !accountOK || !revisionOK || revision > math.MaxInt64 || err != nil || bytes.Compare(after[:], account[:]) >= 0 || account == pin.UserID {
 			return nil, ErrAdmissionResponse
 		}
 		receipt := suspensionReceipt{pin.WorkspaceID, epoch, actor, account, int64(revision), pin.Signer}

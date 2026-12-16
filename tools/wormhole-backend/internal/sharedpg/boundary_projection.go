@@ -36,7 +36,7 @@ func parseBoundaryProjection(rows [][][]byte, request AdmissionRequest, id uuid.
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
-	version, ok := treeNumber(r[7], 1, math.MaxInt32)
+	version, ok := treeUint32(r[7], 1, math.MaxInt32)
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
@@ -51,7 +51,7 @@ func parseBoundaryProjection(rows [][][]byte, request AdmissionRequest, id uuid.
 	if err == vault.ErrNewerFormat {
 		return nil, err
 	}
-	if err != nil || m.WorkspaceID != request.WorkspaceID || m.BoundaryID != id || m.Revision != revision || m.Signer.ID != signer || m.Signer.Version != uint32(version) || !bytes.Equal(m.Signature, signature) {
+	if err != nil || m.WorkspaceID != request.WorkspaceID || m.BoundaryID != id || m.Revision != revision || m.Signer.ID != signer || m.Signer.Version != version || !bytes.Equal(m.Signature, signature) {
 		return nil, ErrAdmissionResponse
 	}
 	return &m, nil

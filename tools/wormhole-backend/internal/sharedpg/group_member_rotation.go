@@ -269,7 +269,7 @@ func acceptMemberRotationResult(trust *TrustState, request GroupMemberRotationRe
 		if request.Suspension != 0 && request.Review == nil {
 			return ErrAdmissionResponse
 		}
-		count, ok := treeNumber(pending, 0, 4096)
+		count, ok := treeInt(pending, 0, 4096)
 		group, err := vault.DecodeGroupKeyManifest(manifest)
 		if !ok || err != nil || group.GroupRevision != request.Revision || group.Key.Key.Version < 2 {
 			return ErrAdmissionResponse
@@ -279,7 +279,7 @@ func acceptMemberRotationResult(trust *TrustState, request GroupMemberRotationRe
 		if err != nil {
 			return err
 		}
-		reply.Receipt = &GroupMemberRotationReceipt{JobID: request.JobID, Pending: int(count)}
+		reply.Receipt = &GroupMemberRotationReceipt{JobID: request.JobID, Pending: count}
 		return nil
 	}
 	return ErrAdmissionResponse

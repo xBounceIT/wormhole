@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"strconv"
 	"time"
 
@@ -179,22 +180,18 @@ func parseSessionChallenge(rows [][][]byte, request AdmissionRequest, nonce []by
 			return c, ErrAdmissionResponse
 		}
 	}
-	numbers := [4]int64{}
-	for i, index := range []int{3, 4, 5, 8} {
-		n, e := strconv.ParseInt(string(r[index]), 10, 64)
-		if e != nil || n <= 0 || strconv.FormatInt(n, 10) != string(r[index]) {
-			return c, ErrAdmissionResponse
-		}
-		numbers[i] = n
-	}
-	if numbers[1] > 2147483647 || string(r[4]) != string(r[9]) || numbers[3] < SCRAMIterations || numbers[3] > 1000000 || len(r[6]) != 64 || len(r[7]) < 32 || len(r[7]) > 128 || len(r[7])%2 != 0 {
+	epoch, epochOK := treeNumber(r[3], 1, math.MaxInt64)
+	backendPID, pidOK := treeInt32(r[4], 1, math.MaxInt32)
+	expiresAt, expiryOK := treeInt64(r[5], 1, math.MaxInt64)
+	iterations, iterOK := treeInt(r[8], SCRAMIterations, 1000000)
+	if !epochOK || !pidOK || !expiryOK || !iterOK || string(r[4]) != string(r[9]) || len(r[6]) != 64 || len(r[7]) < 32 || len(r[7]) > 128 || len(r[7])%2 != 0 {
 		return c, ErrAdmissionResponse
 	}
-	c.Binding = SessionProofBinding{WorkspaceID: request.WorkspaceID, UserID: request.UserID, DeviceID: request.DeviceID, Epoch: uint64(numbers[0]), BackendPID: int32(numbers[1]), ExpiresAt: numbers[2], CapabilityHash: commitment}
+	c.Binding = SessionProofBinding{WorkspaceID: request.WorkspaceID, UserID: request.UserID, DeviceID: request.DeviceID, Epoch: epoch, BackendPID: backendPID, ExpiresAt: expiresAt, CapabilityHash: commitment}
 	c.ClientNonce = append([]byte(nil), nonce...)
 	c.ServerNonce = make([]byte, 32)
 	c.Salt = make([]byte, len(r[7])/2)
-	c.Iterations = int(numbers[3])
+	c.Iterations = iterations
 	if _, err := hex.Decode(c.ServerNonce, r[6]); err != nil {
 		return SessionProofChallenge{}, ErrAdmissionResponse
 	}

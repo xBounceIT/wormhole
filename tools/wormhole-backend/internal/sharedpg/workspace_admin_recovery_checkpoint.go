@@ -40,15 +40,18 @@ func adminRecoveryCheckpointKey(target WorkspaceRecoveryTarget, tls *VerifiedTLS
 }
 
 func sealAdminRecoveryCheckpoint(target WorkspaceRecoveryTarget, tls *VerifiedTLSBundle, encryption vault.KeyRef, code, wire, inviteCode []byte) ([]byte, error) {
+	if len(inviteCode) != vault.InviteCodeBytes || len(wire) == 0 || len(wire) > maxAdminRecoveryWire {
+		return nil, vault.ErrFormat
+	}
 	key, binding, err := adminRecoveryCheckpointKey(target, tls, encryption, code)
 	if err != nil {
 		return nil, err
 	}
 	defer vault.Wipe(key)
-	plain := make([]byte, len(inviteCode)+len(wire))
+	plain := make([]byte, vault.InviteCodeBytes+len(wire))
 	defer vault.Wipe(plain)
 	copy(plain, inviteCode)
-	copy(plain[len(inviteCode):], wire)
+	copy(plain[vault.InviteCodeBytes:], wire)
 	envelope, err := vault.Seal(key, binding, plain)
 	if err != nil {
 		return nil, err

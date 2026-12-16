@@ -201,21 +201,21 @@ func verifyGroupKeyRosterRows(trust TrustState, rows [][][]byte) (TrustState, []
 	for _, row := range rows {
 		user, userOK := treeID(row[0])
 		key, keyOK := treeID(row[1])
-		version, versionOK := treeNumber(row[2], 1, math.MaxInt32)
+		version, versionOK := treeUint32(row[2], 1, math.MaxInt32)
 		stateRaw, stateErr := hex.AppendDecode(nil, row[3])
 		certRaw, certErr := hex.AppendDecode(nil, row[4])
 		if !userOK || !keyOK || !versionOK || stateErr != nil || certErr != nil ||
 			bytes.Compare(user[:], previous[:]) <= 0 || seen[key] {
 			return trust, nil, ErrAdmissionResponse
 		}
-		reference := vault.KeyRef{ID: key, Version: uint32(version)}
+		reference := vault.KeyRef{ID: key, Version: version}
 		previous, seen[key] = user, true
 		state, err := vault.DecodeUserKeyState(stateRaw)
 		if err != nil || state.UserID != user {
 			return trust, nil, vault.ErrAuthentication
 		}
 		cert, err := vault.DecodeUserEnrollmentCertificate(certRaw)
-		if err != nil || cert.Rekey.EncryptionKeyID != key || cert.Rekey.KeyVersion != uint32(version) ||
+		if err != nil || cert.Rekey.EncryptionKeyID != key || cert.Rekey.KeyVersion != version ||
 			!adminGroupText(cert.Manifest.Context.LoginName, 256) {
 			return trust, nil, vault.ErrAuthentication
 		}
@@ -257,7 +257,11 @@ func (s TrustState) AdvanceGroupKey(expected uuid.UUID, manifest vault.GroupKeyM
 		return TrustState{}, err
 	}
 	key := "group-key/" + expected.String()
-	if err := vault.VerifyGroupKeyManifest(manifest, s.WorkspaceID, expected, pin.Signer, pin.Organisation, uint32(s.Catalog[key].Revision)); err != nil {
+	minimum := s.Catalog[key].Revision
+	if minimum > math.MaxInt32 {
+		return s, ErrTrustState
+	}
+	if err := vault.VerifyGroupKeyManifest(manifest, s.WorkspaceID, expected, pin.Signer, pin.Organisation, uint32(minimum)); err != nil {
 		return s, err
 	}
 	return s.mergeCatalogObservations(vault.UserKeyState{}, CatalogFloor{}, 0, nil,

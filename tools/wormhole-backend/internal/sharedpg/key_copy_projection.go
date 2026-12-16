@@ -31,7 +31,7 @@ func parseKeyCopyProjection(rows [][][]byte, request AdmissionRequest, key, hold
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
-	version, ok := treeNumber(r[11], 1, math.MaxInt32)
+	version, ok := treeUint32(r[11], 1, math.MaxInt32)
 	if !ok {
 		return nil, ErrAdmissionResponse
 	}
@@ -44,7 +44,7 @@ func parseKeyCopyProjection(rows [][][]byte, request AdmissionRequest, key, hold
 	if e1 != nil || e2 != nil || e3 != nil {
 		return nil, ErrAdmissionResponse
 	}
-	result := &UnverifiedKeyCopy{Binding: vault.KeyCopyBinding{WorkspaceID: request.WorkspaceID, Key: key, Holder: holder, Issuer: vault.KeyRef{ID: issuer, Version: uint32(version)}}, Copy: vault.SignedKeyCopy{Envelope: vault.SealedBundle{FormatVersion: vault.FormatVersion, SuiteID: vault.SuiteX25519HKDFSHA256AES256GCM, Enc: enc, Ciphertext: ciphertext}, Signature: signature}}
+	result := &UnverifiedKeyCopy{Binding: vault.KeyCopyBinding{WorkspaceID: request.WorkspaceID, Key: key, Holder: holder, Issuer: vault.KeyRef{ID: issuer, Version: version}}, Copy: vault.SignedKeyCopy{Envelope: vault.SealedBundle{FormatVersion: vault.FormatVersion, SuiteID: vault.SuiteX25519HKDFSHA256AES256GCM, Enc: enc, Ciphertext: ciphertext}, Signature: signature}}
 	switch string(r[13]) {
 	case "org-sign":
 		for _, v := range r[14:] {

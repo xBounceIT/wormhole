@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"github.com/xBounceIT/wormhole/tools/wormhole-backend/internal/vault"
 	"strings"
@@ -141,7 +140,7 @@ func TestSealedTunnelCookieGates(t *testing.T) {
 	}
 	for _, cfg := range []string{`{`, `{}`, `{"Host":"vpn.test","UseSingleSignOn":true,"SvpnCookie":"bad value"}`, `{"Host":"vpn.test","UseSingleSignOn":true,"SvpnCookie":"valid","SamlAuthId":"old"}`, `{"UseSingleSignOn":true,"SvpnCookie":"valid"}`} {
 		raw := []byte(cfg)
-		ctx := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, sealedTunnelBrowserPermit{b, sha256.Sum256(raw)})
+		ctx := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, newSealedTunnelBrowserPermit(b, raw))
 		if _, _, err := sealedTunnelBrowserConfig(ctx, b, raw); err == nil {
 			t.Fatal("malformed permitted launch")
 		}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -131,7 +130,7 @@ func TestVaultTunnelBrowserInteropFixture(t *testing.T) {
 		if e != nil || len(decoded) != 16 || tunnelSettingString(settings, "SamlUid") != wantUID || tunnelSettingString(settings, "SamlToken") != wantToken {
 			t.Fatal("wrong native account token")
 		}
-		launch := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, sealedTunnelBrowserPermit{b, sha256.Sum256(result)})
+		launch := context.WithValue(context.Background(), sealedTunnelBrowserKey{}, newSealedTunnelBrowserPermit(b, result))
 		_, sidecar, e := sealedTunnelBrowserConfig(launch, b, result)
 		defer vault.Wipe(sidecar)
 		if e != nil {

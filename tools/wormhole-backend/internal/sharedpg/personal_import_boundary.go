@@ -187,7 +187,7 @@ func parsePersonalImportSigner(rows [][][]byte, workspace uuid.UUID) (personalIm
 	r := rows[0]
 	signer, copy, err := parseServerCAOrgCopy(r[:5])
 	holder, ok := treeID(r[5])
-	version, validVersion := treeNumber(r[6], 1, math.MaxInt32)
+	version, validVersion := treeUint32(r[6], 1, math.MaxInt32)
 	if err != nil || !ok || !validVersion || len(r[7]) != 64 || len(r[8]) != 128 {
 		return personalImportSigner{}, ErrAdmissionResponse
 	}
@@ -197,7 +197,7 @@ func parsePersonalImportSigner(rows [][][]byte, workspace uuid.UUID) (personalIm
 		return personalImportSigner{}, ErrAdmissionResponse
 	}
 	return personalImportSigner{recipient: vault.OrganisationRecoveryRecipient{WorkspaceID: workspace,
-		Signer: signer, Encryption: vault.KeyRef{ID: holder, Version: uint32(version)}, PublicKey: public},
+		Signer: signer, Encryption: vault.KeyRef{ID: holder, Version: version}, PublicKey: public},
 		certificate: proof, copy: copy}, nil
 }
 

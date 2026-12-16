@@ -77,51 +77,73 @@ test(
         parentPage,
         '<!doctype html><html><body>Native migration parent</body></html>',
       );
-      const script = join(directory, 'electron-main.mjs');
-      const moduleURL = (name: string) =>
-        JSON.stringify(pathToFileURL(join(root, 'dist-electron', name)).href);
-      const secondary = join(directory, 'secondary.mjs');
+      const script = join(directory, 'electron-main.cjs');
+      const secondary = join(directory, 'secondary.cjs');
+      await writeFile(
+        join(directory, 'config.json'),
+        JSON.stringify({
+          original,
+          databasePath,
+          executable,
+          parentPreload,
+          parentPage,
+          secondary,
+          reauthUrl: pathToFileURL(join(root, 'dist', 'vault-reauth.html')).href,
+          reauthPreload: join(root, 'dist-electron', 'vault-reauth-preload.cjs'),
+          modules: {
+            boot: join(root, 'dist-electron', 'vault-migration-boot.js'),
+            nativePaths: join(root, 'dist-electron', 'vault-native-paths.js'),
+            client: join(root, 'dist-electron', 'vault-client.js'),
+            host: join(root, 'dist-electron', 'vault-host.js'),
+            reauthDialog: join(root, 'dist-electron', 'vault-reauth-dialog.js'),
+            migrationIpc: join(root, 'dist-electron', 'vault-migration-ipc.js'),
+          },
+        }),
+      );
       await writeFile(
         secondary,
-        `import {app} from 'electron';import assert from 'node:assert/strict';import {prepareVaultMigrationBoot} from ${moduleURL('vault-migration-boot.js')};app.setName('Wormhole migration fixture');app.setPath('userData',${JSON.stringify(original)});const boot=prepareVaultMigrationBoot({app,executable:()=>{throw Error('secondary must not probe');},databasePath:${JSON.stringify(databasePath)}});assert.equal(boot.primary,false);process.stdout.write('VAULT_SECONDARY_REJECTED\\n');app.exit(0);`,
+        `const {app}=require('electron');const assert=require('node:assert/strict');const {readFileSync}=require('node:fs');const {join}=require('node:path');const config=JSON.parse(readFileSync(join(__dirname,'config.json'),'utf8'));const {prepareVaultMigrationBoot}=require(config.modules.boot);app.setName('Wormhole migration fixture');app.setPath('userData',config.original);const boot=prepareVaultMigrationBoot({app,executable:()=>{throw Error('secondary must not probe');},databasePath:config.databasePath});assert.equal(boot.primary,false);process.stdout.write('VAULT_SECONDARY_REJECTED\\n');app.exit(0);`,
       );
 
       await writeFile(
         script,
         `
-import {app,BrowserWindow,session,ipcMain} from 'electron';
-import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
-import {prepareVaultMigrationBoot} from ${moduleURL('vault-migration-boot.js')};
-import {selectVaultNativePaths} from ${moduleURL('vault-native-paths.js')};
-import {VaultBackendClient} from ${moduleURL('vault-client.js')};
-import {VaultBackendHost} from ${moduleURL('vault-host.js')};
-import {VaultReauthenticationDialog} from ${moduleURL('vault-reauth-dialog.js')};
-import {registerVaultMigrationIpc} from ${moduleURL('vault-migration-ipc.js')};
+const {app,BrowserWindow,session,ipcMain}=require('electron');
+const assert=require('node:assert/strict');
+const {execFile}=require('node:child_process');
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+const config=JSON.parse(readFileSync(join(__dirname,'config.json'),'utf8'));
+const {prepareVaultMigrationBoot}=require(config.modules.boot);
+const {selectVaultNativePaths}=require(config.modules.nativePaths);
+const {VaultBackendClient}=require(config.modules.client);
+const {VaultBackendHost}=require(config.modules.host);
+const {VaultReauthenticationDialog}=require(config.modules.reauthDialog);
+const {registerVaultMigrationIpc}=require(config.modules.migrationIpc);
 app.setName('Wormhole migration fixture');
-app.setPath('userData',${JSON.stringify(original)});
-app.setPath('sessionData',${JSON.stringify(original)});
+app.setPath('userData',config.original);
+app.setPath('sessionData',config.original);
 app.disableHardwareAcceleration();
-const native=selectVaultNativePaths(app.getPath('userData'),{WORMHOLE_DATABASE:${JSON.stringify(databasePath)}});
-const boot=prepareVaultMigrationBoot({app,executable:()=>${JSON.stringify(executable)},databasePath:native.databasePath});
+const native=selectVaultNativePaths(app.getPath('userData'),{WORMHOLE_DATABASE:config.databasePath});
+const boot=prepareVaultMigrationBoot({app,executable:()=>config.executable,databasePath:native.databasePath});
 assert.equal(boot.primary,true);assert.equal(boot.unavailable,false);assert.ok(boot.migrationSessionData);
 assert.equal(app.isReady(),false);assert.equal(app.getPath('userData'),boot.migrationSessionData);assert.equal(app.getPath('sessionData'),boot.migrationSessionData);
-assert.equal(native.userDataPath,${JSON.stringify(original)});
+assert.equal(native.userDataPath,config.original);
 
 let stage="profile";
 app.whenReady().then(async()=>{
- const host=new VaultBackendHost(()=>new VaultBackendClient({executable:${JSON.stringify(executable)},databasePath:native.databasePath,userDataPath:native.userDataPath,migrationSessionData:boot.migrationSessionData}),()=>true);
+ const host=new VaultBackendHost(()=>new VaultBackendClient({executable:config.executable,databasePath:native.databasePath,userDataPath:native.userDataPath,migrationSessionData:boot.migrationSessionData}),()=>true);
  let window;
  try {
   assert.equal(session.defaultSession.storagePath,boot.migrationSessionData);
-  window=new BrowserWindow({show:false,webPreferences:{preload:${JSON.stringify(parentPreload)},sandbox:true,contextIsolation:true,nodeIntegration:false}});
-  stage='window';await window.loadFile(${JSON.stringify(parentPage)});
+  window=new BrowserWindow({show:false,webPreferences:{preload:config.parentPreload,sandbox:true,contextIsolation:true,nodeIntegration:false}});
+  stage='window';await window.loadFile(config.parentPage);
   stage='metadata';const startup=await host.startup();assert.equal(startup.migration.pending,true);
-  stage='ownership';const rejected=await new Promise((yes,no)=>execFile(process.execPath,[${JSON.stringify(secondary)}],{windowsHide:true,timeout:20_000},(error,stdout)=>error?no(error):yes(stdout)));assert.match(rejected,/VAULT_SECONDARY_REJECTED/);
+  stage='ownership';const rejected=await new Promise((yes,no)=>execFile(process.execPath,[config.secondary],{windowsHide:true,timeout:20_000},(error,stdout)=>error?no(error):yes(stdout)));assert.match(rejected,/VAULT_SECONDARY_REJECTED/);
 
   let child,activated=0,borrowed;
   const resume=host.resumeMigration.bind(host);host.resumeMigration=input=>{borrowed=input.factor;return resume(input);};
-  const dialog=new VaultReauthenticationDialog({ipc:ipcMain,stop:()=>host.stop(),createWindow:options=>{child=new BrowserWindow({...options,webPreferences:{...options.webPreferences,offscreen:true,backgroundThrottling:false}});child.show=()=>{};return child;},url:${JSON.stringify(pathToFileURL(join(root, 'dist', 'vault-reauth.html')).href)},preload:${JSON.stringify(join(root, 'dist-electron', 'vault-reauth-preload.cjs'))}});
+  const dialog=new VaultReauthenticationDialog({ipc:ipcMain,stop:()=>host.stop(),createWindow:options=>{child=new BrowserWindow({...options,webPreferences:{...options.webPreferences,offscreen:true,backgroundThrottling:false}});child.show=()=>{};return child;},url:config.reauthUrl,preload:config.reauthPreload});
   registerVaultMigrationIpc({ipc:ipcMain,host,dialog,parent:event=>BrowserWindow.fromWebContents(event.sender)??undefined,trusted:event=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame,quiesced:()=>!!boot.migrationSessionData,activate:()=>activated++,retire:()=>host.stop()});
   stage='prompt';const admitted=window.webContents.executeJavaScript('window.fixture.start()');admitted.catch(()=>{});
   let ready=false;

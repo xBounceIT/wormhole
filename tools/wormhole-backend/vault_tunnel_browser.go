@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -158,15 +159,35 @@ func (a *sealedTunnelBrowser) complete(ctx context.Context, encoder *json.Encode
 
 // Only successful in-process completion can mint this transient launch witness.
 // An encrypted saved configuration containing token-shaped fields is insufficient.
+// HMAC-SHA-256 with a domain-separation key binds the launch permit without using
+// a plain hash over credential-bearing tunnel configuration JSON.
+var sealedTunnelBrowserPermitKey = []byte("wormhole-sealed-tunnel-browser-permit-v1")
+
 type sealedTunnelBrowserKey struct{}
 type sealedTunnelBrowserPermit struct {
 	binding vault.TunnelBundleBinding
 	digest  [32]byte
 }
 
+func sealedTunnelBrowserPermitDigest(configuration []byte) [32]byte {
+	mac := hmac.New(sha256.New, sealedTunnelBrowserPermitKey)
+	_, _ = mac.Write(configuration)
+	var digest [32]byte
+	copy(digest[:], mac.Sum(nil))
+	return digest
+}
+
+func newSealedTunnelBrowserPermit(binding vault.TunnelBundleBinding, configuration []byte) sealedTunnelBrowserPermit {
+	return sealedTunnelBrowserPermit{
+		binding: binding,
+		digest:  sealedTunnelBrowserPermitDigest(configuration),
+	}
+}
+
 func sealedTunnelBrowserConfig(ctx context.Context, b vault.TunnelBundleBinding, configuration []byte) (string, []byte, error) {
 	permit, ok := ctx.Value(sealedTunnelBrowserKey{}).(sealedTunnelBrowserPermit)
-	if !ok || permit.binding != b || permit.digest != sha256.Sum256(configuration) || (b.Kind != 9 && b.Kind != 2) {
+	expected := sealedTunnelBrowserPermitDigest(configuration)
+	if !ok || permit.binding != b || !hmac.Equal(permit.digest[:], expected[:]) || (b.Kind != 9 && b.Kind != 2) {
 		return "", nil, vault.ErrPolicy
 	}
 	if b.Kind == 2 {

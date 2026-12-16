@@ -55,7 +55,7 @@ func parseManifestValues(rows [][][]byte, request AdmissionRequest, ownerKind st
 		if !ok {
 			return nil, ErrAdmissionResponse
 		}
-		keyVersion, ok := treeNumber(row[7], 1, math.MaxInt32)
+		keyVersion, ok := treeUint32(row[7], 1, math.MaxInt32)
 		if !ok {
 			return nil, ErrAdmissionResponse
 		}
@@ -71,10 +71,10 @@ func parseManifestValues(rows [][][]byte, request AdmissionRequest, ownerKind st
 		if err == vault.ErrNewerFormat {
 			return nil, err
 		}
-		if err != nil || envelope.KeyID != dek.String() || envelope.KeyVersion != uint32(keyVersion) {
+		if err != nil || envelope.KeyID != dek.String() || envelope.KeyVersion != keyVersion {
 			return nil, ErrAdmissionResponse
 		}
-		result = append(result, UnverifiedSharedValue{Binding: vault.SharedValueBinding{WorkspaceID: request.WorkspaceID, OwnerKind: ownerKind, OwnerID: ownerID, Field: expected[i].Field, Version: version, DEK: vault.KeyRef{ID: dek, Version: uint32(keyVersion)}}, Envelope: envelope})
+		result = append(result, UnverifiedSharedValue{Binding: vault.SharedValueBinding{WorkspaceID: request.WorkspaceID, OwnerKind: ownerKind, OwnerID: ownerID, Field: expected[i].Field, Version: version, DEK: vault.KeyRef{ID: dek, Version: keyVersion}}, Envelope: envelope})
 	}
 	return result, nil
 }

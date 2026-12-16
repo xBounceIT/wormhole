@@ -7,6 +7,7 @@ app.disableHardwareAcceleration();
 app.setPath('userData', process.env.WORMHOLE_STORAGE_DIRECTORY!);
 app.setPath('sessionData', process.env.WORMHOLE_STORAGE_DIRECTORY!);
 const windows: BrowserWindow[] = [];
+const isolatedWorlds = new WeakMap<BrowserWindow, number>();
 let phase = 'startup';
 async function windowForOrigin() {
   const ses = session.fromPartition('vpn-storage-fixture-' + randomUUID());
@@ -39,21 +40,30 @@ async function windowForOrigin() {
     callCount: true,
     detailed: true,
   });
-  await win.webContents.executeJavaScriptInIsolatedWorld(1501, [
-    {
-      code: `globalThis.vpnStorageDocument = (${vpnStorageDocument.toString()});true;\n//# sourceURL=wormhole-vpn-storage-document.js`,
-    },
-  ]);
+  await win.webContents.debugger.sendCommand('Page.enable');
+  const { frameTree } = await win.webContents.debugger.sendCommand('Page.getFrameTree');
+  const { executionContextId } = await win.webContents.debugger.sendCommand(
+    'Page.createIsolatedWorld',
+    { frameId: frameTree.frame.id, worldName: 'wormhole-vpn-storage-fixture' },
+  );
+  isolatedWorlds.set(win, executionContextId);
+  await win.webContents.debugger.sendCommand('Runtime.evaluate', {
+    contextId: executionContextId,
+    expression: `globalThis.vpnStorageDocument = (${vpnStorageDocument.toString()});true;\n//# sourceURL=wormhole-vpn-storage-document.js`,
+  });
   return win;
 }
 async function evaluate(win: BrowserWindow, request: any) {
-  const value = await win.webContents.executeJavaScriptInIsolatedWorld(1501, [
-    {
-      code: `(async()=>{try{return await globalThis.vpnStorageDocument(JSON.parse(${JSON.stringify(JSON.stringify(request))}));}catch(e){return JSON.stringify({nativeError:String(e?.name)+': '+String(e?.message)});}})()`,
-      url: 'wormhole-vpn-storage-fixture.js',
-    },
-  ]);
-  const decoded = JSON.parse(value);
+  const executionContextId = isolatedWorlds.get(win)!;
+  const response = await win.webContents.debugger.sendCommand('Runtime.callFunctionOn', {
+    executionContextId,
+    functionDeclaration: `async function(payload){try{return await globalThis.vpnStorageDocument(JSON.parse(payload));}catch(e){return JSON.stringify({nativeError:String(e?.name)+': '+String(e?.message)});}}`,
+    arguments: [{ value: JSON.stringify(request) }],
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (response.exceptionDetails) throw Error(response.exceptionDetails.text);
+  const decoded = JSON.parse(response.result.value);
   if (decoded.nativeError) throw Error(decoded.nativeError);
   return decoded;
 }
@@ -543,17 +553,28 @@ async function storageKeyIsolation(win: BrowserWindow) {
       assert.equal(response.exceptionDetails, undefined);
       return response.result.value;
     };
+    const callDocument = async (request: unknown) => {
+      const response = await win.webContents.debugger.sendCommand(
+        'Runtime.callFunctionOn',
+        {
+          executionContextId,
+          functionDeclaration: `function(payload){return (${vpnStorageDocument.toString()})(JSON.parse(payload));}`,
+          arguments: [{ value: JSON.stringify(request) }],
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        targetSession,
+      );
+      assert.equal(response.exceptionDetails, undefined);
+      return response.result.value;
+    };
     assert.equal(await evaluate('location.origin'), 'https://idp.test');
-    return { key, evaluate };
+    return { key, evaluate, callDocument };
   };
   const first = await context('https://vpn.test');
   await first.evaluate("localStorage.setItem('storage-key-proof','vpn-state');true");
   const request = { operation: 'capture', origin: 'https://idp.test' };
-  const snapshot = JSON.parse(
-    await first.evaluate(
-      `(${vpnStorageDocument.toString()})(JSON.parse(${JSON.stringify(JSON.stringify(request))}))`,
-    ),
-  );
+  const snapshot = JSON.parse(await first.callDocument(request));
   assert.ok(
     snapshot.local.some(
       ([key, value]: string[]) => key === 'storage-key-proof' && value === 'vpn-state',
