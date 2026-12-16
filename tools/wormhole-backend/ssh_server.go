@@ -764,7 +764,7 @@ func (server *sshServer) connectSSH(ctx context.Context, state *sshReconnectStat
 		native.close(false)
 		return
 	}
-	logInfo("SSH session connected (host=%q, port=%d)", target.host, target.port)
+	logInfo("SSH session connected (session=%s)", diagnosticTag(command.SessionID))
 	if server.mcp != nil && !native.sftpOnly {
 		server.mcp.sessionConnected(native)
 	}
@@ -1132,7 +1132,7 @@ func (server *sshServer) close(sessionID string) {
 	}
 	server.cancelTransfersForSession(sessionID)
 	if native != nil {
-		logInfo("SSH session closed (host=%q, port=%d)", native.mcpSession.Host, native.mcpSession.Port)
+		logInfo("SSH session closed (session=%s, reason=close-command)", diagnosticTag(sessionID))
 		native.close(false)
 	}
 	// Retain targets still open in an editor even when close came from native
@@ -1279,6 +1279,18 @@ func (server *sshServer) nativeClosed(native *sshNativeSession) {
 	}
 	server.mu.Unlock()
 	server.cancelTransfersForSession(native.id)
+	// A transport loss can also make Wait return. Only a received exit
+	// status distinguishes a shell exit from an unclassified native close.
+	reason := "native-close"
+	select {
+	case <-native.shellWaitDone:
+		var exit *ssh.ExitError
+		if native.shellWaitErr == nil || errors.As(native.shellWaitErr, &exit) {
+			reason = "shell-exit"
+		}
+	default:
+	}
+	logInfo("SSH session closed (session=%s, reason=%s)", diagnosticTag(native.id), reason)
 	if state == nil || reconnectDisabled {
 		server.output.write(sshWireEvent{Type: "closed", SessionID: native.id})
 		return

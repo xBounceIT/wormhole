@@ -292,7 +292,7 @@ function WebSurfaceContent({
               panelId={panelId}
               command={command}
             />
-            <BrowserVpnStatus session={session} ready={ready} command={command} />
+            <BrowserVpnStatus session={session} tab={tab} ready={ready} command={command} />
           </div>
           <BrowserNavigationToolbar
             ready={ready}
@@ -583,9 +583,15 @@ function StatusOverlay({ children }: { children: ReactNode }) {
   );
 }
 
-function browserVpnPresentation(session: WebSessionSurface) {
+function browserVpnPresentation(session: WebSessionSurface, tab: BrowserTab | undefined) {
   const browser = session.webBrowser;
-  const vpnLabel = `${browser?.tunnel?.name ? `${browser.tunnel.name}'s ` : ''}${browser?.tunnel?.kind || 'VPN tunnel'}${session.status === 'connected' ? ' ACTIVE' : ''}`;
+  const tunnel = `${browser?.tunnel?.name ? `${browser.tunnel.name}'s ` : ''}${browser?.tunnel?.kind || 'VPN tunnel'}`;
+  const pageIssue = tab?.error
+    ? 'Page unavailable'
+    : tab?.resourceUnavailable
+      ? 'Resource unavailable'
+      : undefined;
+  const vpnLabel = `${tunnel}${session.status === 'connected' && !pageIssue && !tab?.isLoading ? ' ACTIVE' : ''}`;
   const vpnReconnecting = browser?.vpnStatus === 'reconnecting';
   const vpnInterrupted = vpnReconnecting || browser?.vpnStatus === 'disconnected';
   const vpnRecoveryLabel = vpnReconnecting ? 'Reconnecting VPN…' : 'VPN disconnected. Reconnect?';
@@ -600,25 +606,38 @@ function browserVpnPresentation(session: WebSessionSurface) {
         : 'No VPN tunnel is attached to this browser. Tabs use the normal network connection.';
   return {
     vpnLabel,
+    pageIssue,
     vpnReconnecting,
     vpnInterrupted,
     vpnRecoveryLabel,
-    vpnDetails,
+    vpnDetails:
+      pageIssue && !vpnInterrupted && browser?.route === 'vpn'
+        ? `${pageIssue}. ${vpnDetails}`
+        : vpnDetails,
     routed: browser?.route === 'vpn',
   };
 }
 
 function BrowserVpnStatus({
   session,
+  tab,
   ready,
   command,
 }: {
   session: WebSessionSurface;
+  tab: BrowserTab | undefined;
   ready: boolean;
   command: BrowserCommand;
 }) {
-  const { vpnLabel, vpnReconnecting, vpnInterrupted, vpnRecoveryLabel, vpnDetails, routed } =
-    browserVpnPresentation(session);
+  const {
+    vpnLabel,
+    pageIssue,
+    vpnReconnecting,
+    vpnInterrupted,
+    vpnRecoveryLabel,
+    vpnDetails,
+    routed,
+  } = browserVpnPresentation(session, tab);
   return (
     <TextTooltip text={vpnDetails}>
       <div aria-live="polite" className="ml-auto min-w-0 max-w-[36%] shrink-0">
@@ -639,12 +658,16 @@ function BrowserVpnStatus({
           </button>
         ) : (
           <span className="flex h-6 items-center gap-1.5 rounded-full bg-[var(--browser-toolbar)] px-2.5 text-[11px] font-medium text-muted-foreground">
-            {routed ? (
+            {routed && pageIssue ? (
+              <ShieldAlert className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+            ) : routed && tab?.isLoading ? (
+              <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+            ) : routed ? (
               <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
             ) : (
               <Globe className="size-3.5 shrink-0" />
             )}
-            <span className="truncate">{routed ? vpnLabel : 'No VPN'}</span>
+            <span className="truncate">{routed ? (pageIssue ?? vpnLabel) : 'No VPN'}</span>
           </span>
         )}
       </div>

@@ -14,7 +14,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test, { before, after } from 'node:test';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import vm from 'node:vm';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { rootCertificates } from 'node:tls';
 import {
   WebBrowserTabs,
@@ -478,6 +478,8 @@ function browserHarness({
     buildBitwardenBrowserContext,
     buildBitwardenPersistentRouteKey,
     getBitwardenBrowserPartition,
+    createHash,
+    createHmac,
     randomUUID,
     URL,
     console,
@@ -1637,9 +1639,14 @@ test('browser request observers log only active managed guests in a shared parti
       {
         code: 'ERR_SOCKS_CONNECTION_FAILED',
         method: 'GET',
-        origin: 'https://cdn.example.test',
         resource: 'subresource',
         route: 'vpn',
+        lease: createHash('sha256').update(record.tunnelLeaseId).digest('hex').slice(0, 16),
+        originTag: createHmac('sha256', record.tunnelLeaseId)
+          .update('https://cdn.example.test')
+          .digest('hex')
+          .slice(0, 16),
+        vpnState: 'active',
       },
       true,
     ],
@@ -1657,6 +1664,57 @@ test('browser request observers log only active managed guests in a shared parti
   h.authSession.isAccessAllowed = true;
   observeNetworkError(request);
   assert.equal(h.diagnostics.length, 2, 'Locked and closed guests are never logged');
+});
+
+test('a failed resource belongs only to its VPN tab until a successful retry or new document', async () => {
+  const h = browserHarness();
+  await h.open();
+  const record = h.manager.surfaces.get('browser-1');
+  const first = record.view.webContents;
+  const { networkObserver: failed, responseObserver: completed } = first.session;
+  const request = {
+    error: 'net::ERR_CONNECTION_TIMED_OUT',
+    url: 'https://router.internal/api?token=fixture-secret',
+    method: 'GET',
+    resourceType: 'xhr',
+    webContentsId: first.id,
+  };
+  const state = () => h.manager.browserState(record);
+  const unavailable = () => state().tabs[0].resourceUnavailable;
+  await h.command('new-tab');
+  await h.command('navigate', { url: 'https://router.internal/other' });
+  failed({ ...request, error: 'net::ERR_ABORTED' });
+  failed({ ...request, error: 'net::ERR_BLOCKED_BY_CLIENT' });
+  failed({ ...request, url: 'https://cdn.example.test/ad' });
+  failed({ ...request, resourceType: 'mainFrame' });
+  failed({ ...request, frame: null });
+  failed({ ...request, resourceType: 'image', url: 'https://router.internal/favicon.ico' });
+  assert.equal(unavailable(), undefined);
+  const before = h.events.length;
+  failed(request);
+  failed({ ...request, error: 'net::ERR_CONNECTION_RESET' });
+  assert.equal(unavailable(), true);
+  assert.equal(h.events.length, before + 1, 'coalesce repeated failures');
+  assert.equal(state().tabs[1].resourceUnavailable, undefined);
+  assert.equal(state().tabs[0].error, undefined);
+  assert.equal(state().vpnStatus, 'active');
+  assert.equal(JSON.stringify(h.events).includes('fixture-secret'), false);
+  const success = { ...request, statusCode: 200 };
+  completed({ ...success, webContentsId: record.view.webContents.id });
+  completed({ ...success, url: 'https://router.internal/favicon.ico' });
+  completed({ ...success, fromCache: true });
+  completed({ ...success, statusCode: 503 });
+  assert.equal(unavailable(), true);
+  completed({ ...success, url: 'https://router.internal/api?retry=1' });
+  assert.equal(unavailable(), undefined);
+  failed({ ...request, error: 'net::ERR_SOCKS_CONNECTION_FAILED' });
+  failed({ ...request, resourceType: 'script', url: 'https://router.internal/app.js' });
+  completed(success);
+  first.emit('did-finish-load');
+  assert.equal(unavailable(), true);
+  await first.loadURL('https://router.internal/other');
+  assert.equal(unavailable(), undefined);
+  assert.equal(h.releases.length, 0);
 });
 
 test('page failures, aborted loads and tab crashes keep the browser route alive', async () => {
@@ -2527,9 +2585,11 @@ test('production navigation errors retain diagnostic codes without copying sensi
   for (const [errno, expected] of [
     [-105, /resolved/],
     [-102, /unreachable/],
+    [-7, /timed out/],
     [-118, /timed out/],
     [-101, /reset/],
-    [-100, /reset/],
+    [-100, /closed/],
+    [-324, /no response/],
     ...[-200, -201, -202, -203, -204].map((value) => [value, /certificate/]),
     [-2, /ERR_FAILED/],
   ] as const) {

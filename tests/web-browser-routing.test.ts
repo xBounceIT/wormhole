@@ -132,7 +132,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       harnessPath,
       `
       const assert = require('node:assert/strict');
-      const { randomUUID, X509Certificate } = require('node:crypto');
+      const { createHash, createHmac, randomUUID, X509Certificate } = require('node:crypto');
       const { VaultWebConnections, parseVaultWebRequest, VaultWebIpc, vaultID, webPlan, webRequest } = require(${JSON.stringify(vaultModule)});
       const net = require('node:net');
       const http = require('node:http');
@@ -565,7 +565,8 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           // A live tunnel can refuse an external destination before any HTTP response.
           const offlineOrigin = 'http://offline-assets.example.com:' + targetPort;
           const offlineIcon = offlineOrigin + '/fixture-secret.svg?token=fixture-secret';
-          const offlineFailures = () => networkFailures().filter(item => item.origin === offlineOrigin);
+          const offlineTag = createHmac('sha256', record.tunnelLeaseId).update(offlineOrigin).digest('hex').slice(0,16);
+          const offlineFailures = () => networkFailures().filter(item => item.originTag === offlineTag);
           const httpCountBeforeOffline = httpFailures().length;
           assert.equal(await first.executeJavaScript('new Promise(resolve => { const image = new Image(); image.onload = () => resolve(true); image.onerror = () => resolve(false); image.src = ' + JSON.stringify(offlineIcon) + '; })'), false);
           await waitFor(() => offlineFailures().some(item => item.resource === 'subresource'), 'VPN image network failure');
@@ -576,6 +577,9 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.equal(httpFailures().length, httpCountBeforeOffline, 'No HTTP response existed for the failed resource');
           for (const item of offlineFailures()) {
             assert.equal(item.route, 'vpn');
+            assert.equal(item.lease, createHash('sha256').update(record.tunnelLeaseId).digest('hex').slice(0,16));
+            assert.equal(item.origin, undefined);
+            assert.equal(item.vpnState, 'active');
             assert.equal(item.method, 'GET');
             assert.match(item.code, /^ERR_SOCKS_CONNECTION_(FAILED|HOST_UNREACHABLE)$/);
           }
