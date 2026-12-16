@@ -100,6 +100,65 @@ events on status 503, zero on status 200. No log lines are copied to the result.
 This measures the whole failure path including Chromium and the synchronous
 logger. Disk latency, caches and background processes can change the result.
 
+## Concurrent Browser VPNs
+
+Use the private Linux display, Secret Service and `run_loopback` function above.
+This fixture needs read access to its child processes in procfs. Use a fresh
+profile for each order. The second argument is the traffic duration in seconds.
+
+```sh
+export QA_SCRIPT="$PWD/scripts/soak/dual-vpn.cjs"
+run_loopback standard 90
+run_loopback reverse 90
+```
+
+The standard run opens two saved Stormshield Browser connections before opening
+Fortinet SSL. The reverse run starts with Fortinet. Both sidecars run with
+`--mock`. Only the local SOCKS paths, Go broker, Browser relay, Chromium and
+renderer are exercised. The test checks the owning process of every HTTP socket
+and keeps the original connections busy across the concurrent phase.
+
+One local server then resets resource requests and, separately, document
+requests. The fixture checks the warning and recovery without disrupting the
+other two pages. A TCP reset can reach Chromium as an empty response, so the
+fixture also injects timeout and reset errors for two reloads of that document
+through Chromium's Fetch domain. Finally it stops the second mock, checks that
+traffic stops only there, reconnects it and closes one shared lease. Set
+`SHOTS` only on a private display to capture these states.
+
+### SSH release during Browser traffic
+
+The optional third argument `ssh` exercises the same built app and mock providers.
+It also needs OpenSSL for an ephemeral, in-memory TLS certificate. Only that
+fixture key is trusted by the isolated test process.
+
+```sh
+run_loopback standard 37 ssh
+run_loopback reverse 37 ssh
+```
+
+The number sets the approximate delay in seconds between SSH A connecting and
+opening SSH B. The fixture opens HTTP/1.1 and HTTPS Browser connections on A,
+then closes SSH B from the tab bar about 3.1 seconds after it connects. It
+reloads the HTTP page at close and again about 830 ms later while eleven
+same-origin HTTP/2 responses span the release on the original TLS socket.
+Both fresh and reused connections must traverse the expected sidecar. A real
+terminal status reply verifies SSH A still works without a new shell.
+
+The first close releases the last B lease. The second leaves a Browser on B
+and checks continued traffic until its own tab closes. A third SSH B shell exits
+normally. Only then does the test reset the local HTTPS peer under eleven partial
+responses, observe Chromium's network errors and retry the failed resources.
+This control checks failure detection independently of SSH cleanup.
+
+For local diagnosis, match a VPN Browser network event's `lease` tag or an SSH
+event's `session` tag with `VPN lease acquired`. That line carries the provider
+and live sidecar PID. The Browser's `originTag` is comparable only within a
+single lease. `vpnState` records the route state at the time of the event.
+`close-command` describes a backend command and does not identify its initiator.
+`shell-exit` indicates a received exit status, and `native-close` covers other
+native closures. A shared PID stops identifying a tunnel when that process exits.
+
 ## Relay and replay controls
 
 ```sh

@@ -350,6 +350,7 @@ export type WebBrowserTabState = {
   canGoBack: boolean;
   canGoForward: boolean;
   error?: string;
+  resourceUnavailable?: boolean;
   certificateWarning?: BrowserCertificateWarning;
   certificateException?: boolean;
   favicon?: string;

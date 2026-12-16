@@ -639,7 +639,7 @@ func (pool *tunnelRuntimePool) progress(entry *sharedTunnelEntry) tunnelProgress
 func (pool *tunnelRuntimePool) establish(entry *sharedTunnelEntry, snapshot tunnelConfigSnapshot) {
 	process, err := pool.start(entry.establish, snapshot)
 	if err == nil {
-		logInfo("VPN tunnel ready (provider=%s)", tunnelName(snapshot.kind))
+		logInfo("VPN tunnel ready (provider=%s, sidecar=%d)", tunnelName(snapshot.kind), process.sidecarPID())
 		_ = pool.progress(entry)(entry.establish, "ready", "")
 	}
 	pool.mu.Lock()
@@ -683,6 +683,7 @@ func (pool *tunnelRuntimePool) release(entry *sharedTunnelEntry) {
 	pool.mu.Unlock()
 	if process != nil {
 		process.close()
+		logInfo("VPN final reference released (sidecar=%d)", process.sidecarPID())
 	} else if settled != nil {
 		select {
 		case <-settled:
@@ -787,7 +788,7 @@ func startSingleTunnelProcess(ctx context.Context, snapshot tunnelConfigSnapshot
 		go readSSHJumpReady(ctx, bufio.NewReaderSize(stdout, 8192), stdin, ready, readErr)
 	} else if executable == "wormhole-ovpnproxy" {
 		go readOpenVPNTunnel(bufio.NewReaderSize(stdout, 1024), ready, readErr, func(stage string) {
-			logInfo("VPN SOCKS dial failed (provider=%s, stage=%s)", tunnelName(snapshot.kind), stage)
+			logInfo("VPN SOCKS dial failed (provider=%s, sidecar=%d, stage=%s)", tunnelName(snapshot.kind), process.sidecarPID(), stage)
 		})
 	} else {
 		go readTunnelReady(bufio.NewReaderSize(stdout, 1024), ready, readErr, sidecarHasBrowserRoutes(executable))

@@ -1,6 +1,29 @@
 package main
 
-import "sync"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"sync"
+)
+
+// Correlate only ephemeral session and lease IDs across the native processes
+// and Electron. Do not pass a saved configuration, host or credential here.
+func diagnosticTag(id string) string {
+	if id == "" {
+		return "none"
+	}
+	digest := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(digest[:8])
+}
+
+// The sidecar PID identifies one live tunnel, including its shared leases.
+// A configuration can have concurrent, independently retiring processes.
+func (process *tunnelProcess) sidecarPID() int {
+	if process == nil || process.command == nil || process.command.Process == nil {
+		return 0
+	}
+	return process.command.Process.Pid
+}
 
 // boundedStderrBuilder drains every write, retaining only the latest diagnostics.
 // A native VPN can emit long lines or more than the limit before readiness; neither
