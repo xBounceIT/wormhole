@@ -173,7 +173,26 @@ async function runWebBrowserTests() {
     webBrowser: { ...session.webBrowser, tunnel: { name: 'Office', kind: 'OpenVPN' } },
   });
   assert.ok(document.body.textContent?.includes("Office's OpenVPN ACTIVE"));
-  await render({ webBrowser: { ...session.webBrowser, vpnStatus: 'disconnected' } });
+  const healthyBrowser = session.webBrowser;
+  await render({
+    webBrowser: {
+      ...healthyBrowser,
+      tabs: [{ ...first, resourceUnavailable: true }, second, third],
+    },
+  });
+  assert.match(document.body.textContent!, /Resource unavailable/);
+  assert.doesNotMatch(
+    document.body.textContent!,
+    /ACTIVE|This page could not load|VPN disconnected/,
+  );
+  assert.equal(nativeVisible, true, 'An unavailable resource must not hide a usable page');
+  await render({ webBrowser: { ...session.webBrowser, activeTabId: 'two' } });
+  assert.match(document.body.textContent!, /OpenVPN ACTIVE/);
+  await render({
+    webBrowser: { ...session.webBrowser, activeTabId: 'one', vpnStatus: 'disconnected' },
+  });
+  assert.doesNotMatch(document.body.textContent!, /Resource unavailable/);
+  await render({ webBrowser: { ...healthyBrowser, vpnStatus: 'disconnected' } });
   const recovery = document.querySelector<HTMLButtonElement>(
     'button[aria-label="VPN disconnected. Reconnect?"]',
   )!;
@@ -570,6 +589,8 @@ async function runWebBrowserTests() {
     },
   });
   assert.match(document.body.textContent!, /This page could not load/);
+  assert.match(document.body.textContent!, /Page unavailable/);
+  assert.doesNotMatch(document.body.textContent!, /ACTIVE|VPN disconnected/);
   await textClick('Reload page');
   assert.equal(commands.at(-1).operation, 'reload');
   assert.equal(reconnects.length, 0);

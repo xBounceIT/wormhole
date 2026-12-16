@@ -5021,9 +5021,25 @@ class WebSurfaceManager {
   private readonly certificateTabs = new WeakMap<WebContentsView, BrowserCertificateTab>();
   private readonly surfaces = new Map<string, WebSurfaceRecord>();
   private readonly diagnosticSessions = new WeakSet<Electron.Session>();
+  private static readonly resourceNetworkErrors = new Set([
+    'ERR_TIMED_OUT',
+    'ERR_CONNECTION_TIMED_OUT',
+    'ERR_CONNECTION_RESET',
+    'ERR_CONNECTION_CLOSED',
+    'ERR_CONNECTION_ABORTED',
+    'ERR_CONNECTION_REFUSED',
+    'ERR_EMPTY_RESPONSE',
+    'ERR_SOCKS_CONNECTION_FAILED',
+    'ERR_SOCKS_CONNECTION_HOST_UNREACHABLE',
+    'ERR_PROXY_CONNECTION_FAILED',
+    'ERR_ADDRESS_UNREACHABLE',
+    'ERR_NETWORK_CHANGED',
+    'ERR_INTERNET_DISCONNECTED',
+    'ERR_NAME_NOT_RESOLVED',
+  ]);
   private readonly diagnosticGuests = new Map<
     number,
-    { record: WebSurfaceRecord; tabId: string; view: WebContentsView }
+    { record: WebSurfaceRecord; tabId: string; view: WebContentsView; failedResources: Set<string> }
   >();
   private readonly tunnelProxy = new WebTunnelProxy();
   private readonly pendingOpens = new Map<
@@ -7601,7 +7617,9 @@ class WebSurfaceManager {
   ) {
     const contents = view.webContents;
     const { id, session } = contents;
-    this.diagnosticGuests.set(id, { record, tabId, view });
+    const failedResources = new Set<string>();
+    this.diagnosticGuests.set(id, { record, tabId, view, failedResources });
+    contents.on('did-navigate', () => failedResources.clear());
     contents.once('destroyed', () => this.diagnosticGuests.delete(id));
     const activeGuest = (id: number | undefined) => {
       const guest = id === undefined ? undefined : this.diagnosticGuests.get(id);
@@ -7663,9 +7681,49 @@ class WebSurfaceManager {
     }
     if (this.diagnosticSessions.has(session)) return;
     this.diagnosticSessions.add(session);
+    // A live lease only establishes the route. Track delivery failures on the requesting
+    // document without disconnecting its siblings or hiding a partially usable page.
+    const resourceResult = (
+      guest: NonNullable<ReturnType<typeof activeGuest>>,
+      request: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails,
+      failed: boolean,
+    ) => {
+      const { record, tabId, view, failedResources } = guest;
+      if (
+        record.vpn?.status !== 'active' ||
+        (!failed && !failedResources.size) ||
+        record.tabs.get(tabId) !== view ||
+        request.frame === null ||
+        request.fromCache ||
+        !['xhr', 'script', 'stylesheet', 'image', 'font'].includes(request.resourceType)
+      )
+        return;
+      const resource = URL.parse(request.url);
+      if (
+        !resource ||
+        resource.origin !== URL.parse(view.webContents.getURL())?.origin ||
+        resource.pathname === '/favicon.ico'
+      )
+        return;
+      // Bound private retry keys per document. Never send paths or query strings to the UI.
+      const key = request.method.slice(0, 16) + ' ' + resource.pathname.slice(0, webMaxUrlLength);
+      const wasUnavailable = failedResources.size > 0;
+      if (failed) {
+        if (failedResources.size < 32) failedResources.add(key);
+      } else {
+        failedResources.delete(key);
+      }
+      const unavailable = failedResources.size > 0;
+      if (wasUnavailable === unavailable) return;
+      record.tabs.update(tabId, { resourceUnavailable: unavailable || undefined });
+      this.sendEvent(record.sessionId, record, 'navigation');
+    };
     // Report failures from the guest without copying paths, credentials, or query parameters.
-    session.webRequest.onCompleted(({ webContentsId, statusCode, method, url, resourceType }) => {
-      if (!activeGuest(webContentsId)) return;
+    session.webRequest.onCompleted((request) => {
+      const { webContentsId, statusCode, method, url, resourceType } = request;
+      const guest = activeGuest(webContentsId);
+      if (!guest) return;
+      if (statusCode >= 200 && statusCode < 300) resourceResult(guest, request, false);
       const details = browserHttpFailure(
         statusCode,
         method,
@@ -7675,7 +7733,8 @@ class WebSurfaceManager {
       // Persist each completed response, even when multiple independent requests fail alike.
       if (details) recordDiagnostic('INF', 'Browser HTTP request failed', details, true);
     });
-    session.webRequest.onErrorOccurred(({ webContentsId, error, method, url, resourceType }) => {
+    session.webRequest.onErrorOccurred((request) => {
+      const { webContentsId, error, method, url, resourceType } = request;
       const guest = activeGuest(webContentsId);
       if (!guest) return;
       const details = browserNetworkFailure(
@@ -7687,6 +7746,9 @@ class WebSurfaceManager {
       );
       if (!details) return;
       recordDiagnostic('INF', 'Browser network request failed', details, true);
+      if (WebSurfaceManager.resourceNetworkErrors.has(details.code)) {
+        resourceResult(guest, request, true);
+      }
       const certificate = this.certificateTabs.get(guest.view);
       if (resourceType === 'mainFrame' && certificate && details.code.startsWith('ERR_CERT_')) {
         this.matchBrowserCertificateFailure(
@@ -8039,7 +8101,7 @@ class WebSurfaceManager {
       }
       bookmarkNavigation.activated = undefined;
       bookmarkNavigation.fromGuest = undefined;
-      update({ favicon: undefined });
+      update({ favicon: undefined, resourceUnavailable: undefined });
       if (httpResponseCode > 0 && certificate.restoreBoundsOnCommit) {
         certificate.restoreBoundsOnCommit = false;
         if (isLiveGuest() && record.tabs.activeId === tabId) this.showBrowserTab(record);
@@ -8658,10 +8720,14 @@ function describeWebLoadFailure(errorCode: number, description: string): string 
       return 'The host name could not be resolved.';
     case -102:
       return 'The server is unreachable.';
+    case -7:
     case -118:
       return 'The connection timed out.';
-    case -101:
+    case -324:
+      return 'The server sent no response.';
     case -100:
+      return 'The connection was closed.';
+    case -101:
       return 'The connection was reset.';
     case -200:
     case -201:

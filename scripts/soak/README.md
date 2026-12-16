@@ -100,6 +100,32 @@ events on status 503, zero on status 200. No log lines are copied to the result.
 This measures the whole failure path including Chromium and the synchronous
 logger. Disk latency, caches and background processes can change the result.
 
+## Concurrent Browser VPNs
+
+Use the private Linux display, Secret Service and `run_loopback` function above.
+This fixture needs read access to its child processes in procfs. Use a fresh
+profile for each order. The second argument is the traffic duration in seconds.
+
+```sh
+export QA_SCRIPT="$PWD/scripts/soak/dual-vpn.cjs"
+run_loopback standard 90
+run_loopback reverse 90
+```
+
+The standard run opens two saved Stormshield Browser connections before opening
+Fortinet SSL. The reverse run starts with Fortinet. Both sidecars run with
+`--mock`. Only the local SOCKS paths, Go broker, Browser relay, Chromium and
+renderer are exercised. The test checks the owning process of every HTTP socket
+and keeps the original connections busy across the concurrent phase.
+
+One local server then resets resource requests and, separately, document
+requests. The fixture checks the warning and recovery without disrupting the
+other two pages. A TCP reset can reach Chromium as an empty response, so the
+fixture also injects timeout and reset errors for two reloads of that document
+through Chromium's Fetch domain. Finally it stops the second mock, checks that
+traffic stops only there, reconnects it and closes one shared lease. Set
+`SHOTS` only on a private display to capture these states.
+
 ## Relay and replay controls
 
 ```sh
