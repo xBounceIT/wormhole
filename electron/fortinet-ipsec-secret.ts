@@ -24,15 +24,12 @@ const certificateLabels = {
   CaCert: 'Trusted CA certificates (PEM; leave blank for system trust)',
 };
 export type FortinetIPsecCertificate = keyof typeof certificateLabels;
-type FortinetIPsecSecret = FortinetIPsecEditableSecret | FortinetIPsecCertificate;
 
 export function isFortinetIPsecEditableSecret(
   value: unknown,
 ): value is FortinetIPsecEditableSecret {
   return value === 'PreSharedKey' || value === 'Password';
 }
-
-export class FortinetIPsecEntryCancelled extends Error {}
 
 type CredentialDraft = {
   id: string;
@@ -54,10 +51,10 @@ export class FortinetIPsecCredentialDrafts {
     id: string,
     epoch: number,
     key: FortinetIPsecEditableSecret,
-    stage: (reference: string, isCurrent: () => boolean) => Promise<void>,
+    stage: (reference: string) => Promise<void>,
   ): Promise<boolean> {
     const current = this.drafts.get(owner);
-    if (current?.pending) throw new Error('A Fortinet IPsec credential window is already open.');
+    if (current?.pending) throw new Error('A Fortinet IPsec credential is already being staged.');
     const draft =
       current?.id === id && current.epoch === epoch
         ? current
@@ -65,20 +62,16 @@ export class FortinetIPsecCredentialDrafts {
     if (current && current !== draft) this.discard(owner);
     this.drafts.set(owner, draft);
     draft.pending = true;
-    const isCurrent = () => this.drafts.get(owner) === draft;
     const reference = randomUUID();
     let accepted = false;
     try {
-      await stage(reference, isCurrent);
-      if (!isCurrent()) return false;
+      await stage(reference);
+      if (this.drafts.get(owner) !== draft) return false;
       const previous = draft.references[key];
       draft.references[key] = reference;
       accepted = true;
       if (previous) this.discardReference(previous);
       return true;
-    } catch (error) {
-      if (error instanceof FortinetIPsecEntryCancelled) return false;
-      throw error;
     } finally {
       draft.pending = false;
       if (!accepted) this.discardReference(reference);
@@ -108,32 +101,31 @@ export class FortinetIPsecCredentialDrafts {
   }
 }
 
-function secretPage(kind: FortinetIPsecSecret): string {
-  const password = isFortinetIPsecEditableSecret(kind);
-  const label =
-    kind === 'PreSharedKey'
-      ? 'Gateway pre-shared key (PSK)'
-      : kind === 'Password'
-        ? 'VPN user password'
-        : certificateLabels[kind];
+function secretPage(kind: FortinetIPsecCertificate): string {
+  const label = certificateLabels[kind];
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-<style>body{font:14px system-ui;margin:28px;color-scheme:light dark}input{box-sizing:border-box;width:100%;margin:12px 0;padding:8px}footer{display:flex;justify-content:flex-end;gap:8px}button{padding:7px 16px}</style>
+<style>body{font:14px system-ui;margin:28px;color-scheme:light dark}footer{display:flex;justify-content:flex-end;gap:8px}button{padding:7px 16px}</style>
 </head><body><form><h2>Fortinet IPsec credentials</h2>
 <label for="secret">${label}</label>
-${password ? '<input id="secret" type="password" autocomplete="off" spellcheck="false" maxlength="4096" autofocus required>' : `<textarea id="secret" autocomplete="off" spellcheck="false" maxlength="131072" autofocus ${kind === 'CaCert' ? '' : 'required'} style="width:100%;height:150px"></textarea>`}
-<p>${password ? 'This value will be applied when you save the VPN tunnel.' : 'Certificate material is stored securely.'}</p>
+<textarea id="secret" autocomplete="off" spellcheck="false" maxlength="131072" autofocus ${kind === 'CaCert' ? '' : 'required'} style="width:100%;height:150px"></textarea>
+<p>Certificate material is stored securely.</p>
 <footer><button id="cancel" type="button">Cancel</button><button type="submit">Continue</button></footer>
 </form></body></html>`;
 }
 
-function validFortinetIPsecSecret(value: unknown, kind: FortinetIPsecSecret): value is string {
-  if (kind === 'ClientCert' || kind === 'ClientKey' || kind === 'CaCert')
-    return (
-      typeof value === 'string' &&
-      Buffer.byteLength(value, 'utf8') <= 131072 &&
-      ((kind === 'CaCert' && value === '') || value.includes('-----BEGIN '))
-    );
+function validFortinetIPsecCertificate(
+  value: unknown,
+  kind: FortinetIPsecCertificate,
+): value is string {
+  return (
+    typeof value === 'string' &&
+    Buffer.byteLength(value, 'utf8') <= 131072 &&
+    ((kind === 'CaCert' && value === '') || value.includes('-----BEGIN '))
+  );
+}
+
+export function validFortinetIPsecCredential(value: unknown): value is string {
   if (
     typeof value !== 'string' ||
     value.length > 4096 ||
@@ -183,14 +175,14 @@ export async function prepareFortinetIPsecWrite(
       continue;
     }
     const pem = await prompt(secret);
-    if (!validFortinetIPsecSecret(pem, secret))
+    if (!validFortinetIPsecCertificate(pem, secret))
       throw new Error('The Fortinet IPsec credential is invalid.');
     settings[secret] = pem;
   }
   return { ...request, settings };
 }
 
-// Only this isolated window handles input. The workspace gets a draft reference and status.
+// Certificate material stays in the isolated native prompt.
 export function promptFortinetIPsecSecret(options: {
   createWindow: (options: BrowserWindowConstructorOptions) => BrowserWindow;
   ipc: Pick<IpcMain, 'on' | 'removeListener'>;
@@ -199,12 +191,12 @@ export function promptFortinetIPsecSecret(options: {
   isAuthorized: () => boolean;
   present: (window: BrowserWindow) => void;
   forget: (window: BrowserWindow) => void;
-  kind: FortinetIPsecSecret;
+  kind: FortinetIPsecCertificate;
 }): Promise<string> {
   if (!options.isAuthorized()) return Promise.reject(new Error('Authentication is required.'));
   const window = options.createWindow({
     width: 480,
-    height: isFortinetIPsecEditableSecret(options.kind) ? 360 : 560,
+    height: 560,
     resizable: false,
     show: false,
     parent: options.parent,
@@ -234,8 +226,7 @@ export function promptFortinetIPsecSecret(options: {
       if (error) reject(error);
       else resolve(value);
     };
-    const cancel = () =>
-      finish(new FortinetIPsecEntryCancelled('Fortinet IPsec credential entry was cancelled.'));
+    const cancel = () => finish(new Error('Fortinet IPsec credential entry was cancelled.'));
     const receive = (event: IpcMainEvent, message: unknown) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
         return;
@@ -249,7 +240,7 @@ export function promptFortinetIPsecSecret(options: {
         cancel();
         return;
       }
-      if (!validFortinetIPsecSecret(input.value, options.kind)) {
+      if (!validFortinetIPsecCertificate(input.value, options.kind)) {
         finish(new Error('The Fortinet IPsec credential is invalid.'));
         return;
       }

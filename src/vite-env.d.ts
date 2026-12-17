@@ -1066,9 +1066,10 @@ interface Window {
             tunnelConfigId: string;
           },
     ): Promise<{ updated: boolean }>;
-    enterFortinetIPsecCredential(
+    stageFortinetIPsecCredential(
       draftId: string,
       field: 'PreSharedKey' | 'Password',
+      value: string,
     ): Promise<boolean>;
     discardFortinetIPsecCredentials(draftId: string): Promise<void>;
     createTunnel(

@@ -303,8 +303,11 @@ const wormholeBridge = {
           tunnelConfigId: string;
         },
   ) => ipcRenderer.invoke('workspace:update-node-tunnel', request),
-  enterFortinetIPsecCredential: (draftId: string, field: FortinetIPsecEditableSecret) =>
-    ipcRenderer.invoke('tunnel:enter-ipsec-credential', draftId, field),
+  stageFortinetIPsecCredential: (
+    draftId: string,
+    field: FortinetIPsecEditableSecret,
+    value: string,
+  ) => ipcRenderer.invoke('tunnel:stage-ipsec-credential', draftId, field, value),
   discardFortinetIPsecCredentials: (draftId: string) =>
     ipcRenderer.invoke('tunnel:discard-ipsec-credentials', draftId),
   createTunnel: (request: TunnelWriteRequest, draftId?: string) =>

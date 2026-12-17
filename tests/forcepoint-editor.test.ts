@@ -71,6 +71,7 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
     ${section(read('../src/components/ui/context-menu.tsx'), 'type ContextMenuOverlayContextValue', 'function ContextMenu({')}
     ${controls}
     const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } = React;
+    ${read('../src/secret-input.ts').replace(/^export /gm, '')}
     ${read('../src/fortinet-ipsec-state.ts').replace(/^export /gm, '')}
     ${section(read('../src/tunnel-state.ts'), 'function userFacingTunnelError(', '// Only treat a test')}
     ${section(app, 'const tunnelKinds =', 'function TunnelRouteField(')}
@@ -184,11 +185,16 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
         assert.ok(Math.abs(ike.left - address.left) < 1, 'Fortinet stacked fields have different insets');
       }
     }
+    const typeCredential = (input, value) => React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     async function checkFortinetCredentialControls(root) {
       const render = async (settings) => {
         await React.act(async () => {
           root.render(<form id="tunnel-editor-form">
-            <FortinetIPsecCredentialFields settings={settings} draft={null} disabled={false} onEnter={() => {}} />
+            <FortinetIpsecSections value={{kind: 9, settings}} rows={() => []} busy={false}
+              setEntered={() => {}} tunnels={[]} advancedOpen={false} />
           </form>);
         });
         return document.getElementById('tunnel-editor-form');
@@ -198,22 +204,52 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       const psk = form.querySelector('#tunnel-ipsec-PreSharedKey');
       const password = form.querySelector('#tunnel-ipsec-Password');
       for (const field of [psk, password]) {
-        assert.equal(field.type, 'button');
+        assert.equal(field.type, 'password');
+        assert.equal(field.maxLength, 4096);
+        assert.equal(field.autocomplete, 'new-password');
+        assert.equal(field.required, true);
         assert.ok(field.labels[0]?.textContent);
+        await typeCredential(field, '   ');
+        assert.equal(field.validity.valid, false);
+        await typeCredential(field, newSessionToken());
+        assert.equal(field.validity.valid, true);
       }
-      assert.equal(form.querySelector('input'), null, 'workspace mounted a credential input');
+      assert.equal(new FormData(form).entries().next().done, true);
+      const toggle = form.querySelector('[aria-controls="tunnel-ipsec-Password"]');
+      await React.act(async () => { toggle.click(); });
+      assert.equal(password.type, 'text');
+      const setTimer = window.setTimeout;
+      let expire;
+      try {
+        window.setTimeout = (fn, delay, ...args) => {
+          if (delay === 120000) expire = fn;
+          else return setTimer(fn, delay, ...args);
+        };
+        await typeCredential(password, newSessionToken());
+      } finally {
+        window.setTimeout = setTimer;
+      }
+      await React.act(async () => { expire(); });
+      assert.ok(!password.value && password.type === 'password');
+      assert.ok(form.querySelector('[role="status"]'));
+      await typeCredential(password, newSessionToken());
+      assert.equal(form.querySelector('[role="status"]'), null);
       for (const auth of [0, 1, 3]) {
         await render({ AuthMethod: 0, UserAuth: auth });
         assert.equal(form.querySelector('#tunnel-ipsec-Password'), null);
+        assert.ok(!password.value, 'hidden password was retained');
       }
       await render({ AuthMethod: 1, UserAuth: 2 });
       assert.equal(form.querySelector('#tunnel-ipsec-PreSharedKey'), null);
+      assert.ok(!psk.value, 'hidden PSK was retained');
       assert.ok(form.querySelector('#tunnel-ipsec-Password'));
 
       await render({ AuthMethod: 0, UserAuth: 2, HasPreSharedKey: true, HasPassword: true });
       for (const key of ['PreSharedKey', 'Password']) {
         const field = form.querySelector('#tunnel-ipsec-' + key);
-        assert.equal(field.textContent, 'Replace stored value');
+        assert.equal(field.required, false);
+        assert.ok(!field.value);
+        assert.match(field.placeholder, /keep the stored value/);
       }
     }
     function TunnelsPage({ credentials, isAuthorized, onTunnelCreated, tree, tunnels }) {
@@ -240,7 +276,8 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       const entered = [];
       const discarded = [];
       window.wormhole = {
-        enterFortinetIPsecCredential: async (id, field) => {
+        stageFortinetIPsecCredential: async (id, field, value) => {
+          assert.ok(value);
           entered.push({ id, field });
           return true;
         },
@@ -254,15 +291,22 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
         },
       };
       await React.act(async () => { root.render(<FortinetEditorHarness />); });
-      const form = document.getElementById('tunnel-editor-form');
-      const psk = form.querySelector('#tunnel-ipsec-PreSharedKey');
+      let form = document.getElementById('tunnel-editor-form');
+      let psk = form.querySelector('#tunnel-ipsec-PreSharedKey');
       assert.ok(document.querySelector('[data-slot="dialog-close"]'));
       await React.act(async () => { form.requestSubmit(); });
       assert.equal(saves, 0);
-      await React.act(async () => { psk.click(); });
-      assert.equal(entered[0].field, 'PreSharedKey');
+      await typeCredential(psk, newSessionToken());
+      await React.act(async () => { root.render(<FortinetEditorHarness isAuthorized={false} />); });
+      assert.ok(!psk.value, 'unsubmitted input survived lock');
+      await React.act(async () => { root.render(<FortinetEditorHarness />); });
+      form = document.getElementById('tunnel-editor-form');
+      psk = form.querySelector('#tunnel-ipsec-PreSharedKey');
+      await typeCredential(psk, newSessionToken());
+      assert.equal(entered.length, 0, 'credentials must only be staged on submit');
       assert.equal(saves, 0, 'entering a credential submitted the tunnel');
       await React.act(async () => { form.requestSubmit(); });
+      assert.equal(entered[0].field, 'PreSharedKey');
       assert.equal(saves, 1);
       assert.equal(document.querySelector('[data-slot="dialog-close"]'), null);
       await React.act(async () => {
@@ -272,11 +316,16 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       assert.equal(document.getElementById('tunnel-editor-form'), form);
       assert.equal(saves, 1);
       await React.act(async () => { failSave(new Error("Error invoking remote method 'tunnel:create': Error: Save failed.")); });
-      assert.equal(document.querySelector('[role="alert"]').textContent, 'Save failed.');
-      assert.equal(psk.textContent, 'Change entered value');
+      assert.match(document.querySelector('[role="alert"]').textContent, /^Save failed. Re-enter/);
+      assert.ok(!psk.value, 'failed saves must clear new input');
+      assert.deepEqual(discarded, [entered[0].id]);
       assert.ok(document.querySelector('[data-slot="dialog-close"]'));
       await React.act(async () => { form.requestSubmit(); });
+      assert.equal(saves, 1, 'a new tunnel cannot reuse the failed draft');
+      await typeCredential(psk, newSessionToken());
+      await React.act(async () => { form.requestSubmit(); });
       assert.equal(saves, 2);
+      assert.notEqual(entered[1].id, entered[0].id);
       const finishBeforeLock = completeSave;
       await React.act(async () => { root.render(<FortinetEditorHarness isAuthorized={false} />); });
       assert.equal(document.getElementById('tunnel-editor-form'), null);
@@ -284,7 +333,7 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       await React.act(async () => { root.render(<FortinetEditorHarness />); });
       const reopened = document.getElementById('tunnel-editor-form');
       const reopenedPsk = reopened.querySelector('#tunnel-ipsec-PreSharedKey');
-      assert.equal(reopenedPsk.textContent, 'Enter securely');
+      assert.ok(!psk.value && !reopenedPsk.value, 'lock must clear credential inputs');
       assert.equal(reopenedPsk.disabled, true);
       await React.act(async () => { reopened.requestSubmit(); });
       assert.equal(saves, 2);
@@ -293,7 +342,7 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       assert.equal(document.getElementById('saved-vpns').textContent, 'saved');
 
       await React.act(async () => { root.render(<FortinetEditorHarness editorInstance="second" />); });
-      await React.act(async () => { document.querySelector('#tunnel-ipsec-PreSharedKey').click(); });
+      await typeCredential(document.querySelector('#tunnel-ipsec-PreSharedKey'), newSessionToken());
       await React.act(async () => { document.getElementById('tunnel-editor-form').requestSubmit(); });
       assert.equal(saves, 3);
       await React.act(async () => { root.render(<FortinetEditorHarness editorInstance="third" />); });
@@ -301,6 +350,74 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       await React.act(async () => { completeSave({ kind: 9, name: 'VPN', id: 'saved-before-replacement' }); });
       assert.equal(document.getElementById('tunnel-editor-form'), replacement);
       assert.equal(document.getElementById('saved-vpns').textContent, 'saved,saved-before-replacement');
+    }
+    async function checkFortinetEdit(root) {
+      const initial = {
+        id: 'existing', kind: 9, name: 'Existing',
+        settings: { ...fortinetIPsecDefaults, Host: 'vpn.test', UserAuth: 2,
+          Username: 'demo', HasPreSharedKey: true, HasPassword: true },
+      };
+      const staged = [];
+      const discarded = [];
+      const saved = [];
+      window.wormhole = {
+        stageFortinetIPsecCredential: async (id, field) => { staged.push({id, field}); return true; },
+        discardFortinetIPsecCredentials: async id => { discarded.push(id); },
+        updateTunnel: async (request, draft) => {
+          saved.push({request, draft});
+          if (saved.length === 1) throw Error('Try again.');
+          return initial;
+        },
+      };
+      const render = async key => React.act(async () => {
+        root.render(<TunnelEditorDialog key={key} initial={initial} open isAuthorized
+          tunnels={[]} credentials={[]} tree={[]} onOpenChange={() => {}} onSaved={() => {}} />);
+      });
+      const submit = () => React.act(async () => { document.getElementById('tunnel-editor-form').requestSubmit(); });
+      const psk = () => document.querySelector('#tunnel-ipsec-PreSharedKey');
+      const password = () => document.querySelector('#tunnel-ipsec-Password');
+      await render('first');
+      await typeCredential(psk(), newSessionToken());
+      await typeCredential(password(), newSessionToken());
+      await submit();
+      assert.match(document.querySelector('[role="alert"]').textContent, /^Try again. Re-enter/);
+      assert.ok(!psk().value && !password().value);
+      assert.deepEqual(staged.map(item => item.field), ['PreSharedKey', 'Password']);
+      assert.deepEqual(discarded, [saved[0].draft]);
+      await typeCredential(psk(), newSessionToken());
+      await typeCredential(psk(), '');
+      await typeCredential(password(), newSessionToken());
+      await submit();
+      assert.notEqual(saved[1].draft, saved[0].draft);
+      assert.deepEqual(staged.slice(2), [{id: saved[1].draft, field: 'Password'}]);
+      await render('second');
+      await typeCredential(psk(), newSessionToken());
+      await submit();
+      assert.deepEqual(staged.slice(3), [{id: saved[2].draft, field: 'PreSharedKey'}]);
+      await render('third');
+      // DOM content alone must not authorize replacing a stored credential.
+      psk().value = newSessionToken();
+      await submit();
+      assert.equal(saved[3].draft, undefined);
+      assert.equal(staged.length, 4);
+      for (const {request} of saved) {
+        assert.deepEqual(request.settings, initial.settings, 'public settings must retain only presence flags');
+      }
+      await render('stage-failure');
+      window.wormhole.stageFortinetIPsecCredential = async (id, field) => field === 'PreSharedKey';
+      await typeCredential(psk(), newSessionToken());
+      await typeCredential(password(), newSessionToken());
+      await submit();
+      assert.equal(saved.length, 4);
+      assert.equal(discarded.length, 4);
+      assert.ok(!psk().value && !password().value);
+      await render('cancel');
+      const cancelled = psk();
+      await typeCredential(cancelled, newSessionToken());
+      await React.act(async () => { root.render(null); });
+      assert.ok(!cancelled.value);
+      assert.equal(staged.length, 4);
+      assert.equal(saved.length, 4);
     }
     async function runForcepointEditorTests() {
       const root = createRoot(document.getElementById('root'));
@@ -339,6 +456,7 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       if (runCredentialChecks) {
         await checkFortinetCredentialControls(root);
         await checkFortinetSave(root);
+        await checkFortinetEdit(root);
       }
       await checkFortinetAlignment(root);
     }
@@ -368,6 +486,7 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
     const React = require(${JSON.stringify(require.resolve('react'))});
     const { createRoot } = require(${JSON.stringify(require.resolve('react-dom/client'))});
     const TextTooltip = ({ children }) => children;
+    const Checkbox = () => null;
     const { Label: LabelPrimitive, Collapsible: CollapsiblePrimitive, Dialog: DialogPrimitive, Select: SelectPrimitive, Slot } = require(${JSON.stringify(require.resolve('radix-ui'))});
     const { ChevronDown, ChevronDownIcon, ChevronUpIcon, Check, CheckIcon, Eye, EyeOff, Plus, XIcon } = require(${JSON.stringify(require.resolve('lucide-react'))});
     const { cva } = require(${JSON.stringify(require.resolve('class-variance-authority'))});
@@ -420,7 +539,7 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
             const fortinetHarness = script.functions.find(item => item.functionName === 'FortinetVpnSettingsHarness');
             if (!fortinetHarness || fortinetHarness.ranges.some(item => item.count === 0)) throw new Error('Modified Fortinet section was not fully covered.');
             if (width === 1024) {
-              const passwordFields = script.functions.find(item => item.functionName === 'FortinetIPsecCredentialFields')?.ranges[0];
+              const passwordFields = script.functions.find(item => item.functionName === 'FortinetIPsecCredentialField')?.ranges[0];
               if (!passwordFields) throw new Error('Missing Fortinet IPsec password fields coverage.');
               const passwordBlocks = script.functions.filter(item => item.ranges[0].startOffset >= passwordFields.startOffset && item.ranges[0].endOffset <= passwordFields.endOffset).flatMap(item => item.ranges);
               const passwordPercent = 100 * passwordBlocks.filter(item => item.count > 0).length / passwordBlocks.length;

@@ -14,10 +14,10 @@ import test from 'node:test';
 import { AuthSession } from '../electron/auth-session.ts';
 import {
   FortinetIPsecCredentialDrafts,
-  FortinetIPsecEntryCancelled,
   isFortinetIPsecEditableSecret,
   prepareFortinetIPsecWrite,
   promptFortinetIPsecSecret,
+  validFortinetIPsecCredential,
 } from '../electron/fortinet-ipsec-secret.ts';
 import {
   isTunnelIdentifier,
@@ -98,7 +98,7 @@ function fixture(
   };
 }
 
-test('the isolated password window preserves valid Unicode and rejects invalid native responses', async () => {
+test('inline IPsec credentials preserve valid Unicode and reject invalid input', () => {
   for (const value of [
     null,
     undefined,
@@ -114,10 +114,7 @@ test('the isolated password window preserves valid Unicode and rejects invalid n
     'x'.repeat(4097),
     'é'.repeat(2049),
   ]) {
-    const f = fixture({ kind: 'Password' });
-    const rejected = assert.rejects(f.promise, /credential is invalid/);
-    f.send({ value });
-    await rejected;
+    assert.equal(validFortinetIPsecCredential(value), false);
   }
   for (const value of [
     ' key with spaces ',
@@ -127,9 +124,7 @@ test('the isolated password window preserves valid Unicode and rejects invalid n
     'x'.repeat(4096),
     'é'.repeat(2048),
   ]) {
-    const f = fixture({ kind: 'PreSharedKey' });
-    f.send({ value });
-    assert.equal(await f.promise, value);
+    assert.equal(validFortinetIPsecCredential(value), true);
   }
 });
 
@@ -146,11 +141,11 @@ test('credential drafts are bound to one workspace, editor and authorization epo
     }),
     true,
   );
-  assert.equal(
-    await drafts.enter(owner, id, 1, 'PreSharedKey', async () => {
-      throw new FortinetIPsecEntryCancelled();
+  await assert.rejects(
+    drafts.enter(owner, id, 1, 'PreSharedKey', async () => {
+      throw new Error('Failed to stage');
     }),
-    false,
+    /Failed to stage/,
   );
   assert.deepEqual(drafts.read(owner, id, 1), { PreSharedKey: reference });
   assert.throws(() => drafts.read(other, id, 1), /draft expired/);
@@ -158,25 +153,21 @@ test('credential drafts are bound to one workspace, editor and authorization epo
   assert.throws(() => drafts.read(owner, id, 2), /draft expired/);
 
   let resolveEntry!: () => void;
-  let canFinish!: () => boolean;
   let pendingReference = '';
-  const pending = drafts.enter(owner, id, 1, 'Password', (value, isCurrent) => {
+  const pending = drafts.enter(owner, id, 1, 'Password', (value) => {
     pendingReference = value;
-    canFinish = isCurrent;
     return new Promise((resolve) => {
       resolveEntry = resolve;
     });
   });
-  assert.equal(canFinish(), true);
   await assert.rejects(
     drafts.enter(owner, id, 1, 'Password', async () => {}),
-    /already open/,
+    /already being staged/,
   );
   assert.throws(() => drafts.read(owner, id, 1), /before saving/);
   drafts.discard(owner, 'other-editor');
-  assert.equal(canFinish(), true);
+  assert.throws(() => drafts.read(owner, id, 1), /before saving/);
   drafts.clear();
-  assert.equal(canFinish(), false);
   resolveEntry();
   assert.equal(await pending, false);
   assert.ok(discarded.includes(pendingReference));
@@ -292,11 +283,14 @@ test('the workspace bridge collects draft status and saves without prompting for
   const registrations = [
     'create',
     'update',
-    'enter-ipsec-credential',
+    'stage-ipsec-credential',
     'discard-ipsec-credentials',
   ].map((action) => {
-    const start = main.indexOf("ipcMain.handle('tunnel:" + action + "'");
-    return main.slice(start, main.indexOf('\n  });', start) + '\n  });'.length);
+    const channel = main.indexOf("'tunnel:" + action + "'");
+    const start = main.lastIndexOf('ipcMain.handle(', channel);
+    assert.ok(start >= 0);
+    const end = main.indexOf('\n  ipcMain.handle(', channel);
+    return main.slice(start, end);
   });
   const nativeSave = main.slice(
     main.indexOf('function queueFortinetIPsecSecret('),
@@ -320,10 +314,12 @@ test('the workspace bridge collects draft status and saves without prompting for
   const staged: { reference: string; field: string; secret: string }[] = [];
   const authSession = new AuthSession();
   authSession.remember({ configured: true }, true);
-  const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+  const trustedUrl = 'file:///wormhole/index.html';
+  const sender = Object.assign(new EventEmitter(), { mainFrame: { url: trustedUrl } });
   const event = { sender, senderFrame: sender.mainFrame };
-  const owner = { isDestroyed: () => false };
+  const owner = { webContents: sender, isDestroyed: () => false };
   const opened: string[] = [];
+  let failStage = false;
   let failSave = false;
   let replyToSave: (() => void) | undefined;
   let delaySave = false;
@@ -337,6 +333,10 @@ test('the workspace bridge collects draft status and saves without prompting for
         const reply = (response: object) =>
           stdout.emit('data', `${JSON.stringify({ id: commandId, ...response })}\n`);
         if (message.action === 'tunnel.ipsec-stage') {
+          if (failStage) {
+            reply({ ok: false, error: 'private diagnostic' });
+            return;
+          }
           staged.push({
             reference: message.sessionId,
             field: message.ipsecField,
@@ -382,7 +382,6 @@ test('the workspace bridge collects draft status and saves without prompting for
       authSession,
       authLockRequested: false,
       fortinetIPsecDrafts: new FortinetIPsecCredentialDrafts(() => {}),
-      FortinetIPsecEntryCancelled,
       tunnelBrowserAuthQueue: Promise.resolve(),
       __dirname: '/electron',
       path,
@@ -390,6 +389,8 @@ test('the workspace bridge collects draft status and saves without prompting for
         fromWebContents: (contents: unknown) => (contents === sender ? owner : undefined),
       },
       windowCloseCoordinators: new Map([[owner, {}]]),
+      productionRendererPath: '/wormhole/index.html',
+      isTrustedRendererNavigation: (url: string) => url === trustedUrl,
       mcpApprovalWindowCoordinator: {},
       AbortController,
       Buffer,
@@ -420,6 +421,7 @@ test('the workspace bridge collects draft status and saves without prompting for
       ipcMain: { handle: handlers.set.bind(handlers) },
       isTunnelIdentifier,
       isFortinetIPsecEditableSecret,
+      validFortinetIPsecCredential,
       parseTunnelWriteRequest,
       parseTunnelDetailsResponse,
       prepareFortinetIPsecWrite,
@@ -431,8 +433,6 @@ test('the workspace bridge collects draft status and saves without prompting for
       promptFortinetIPsecSecret: async (options: { kind: string; isAuthorized: () => boolean }) => {
         assert.ok(options.isAuthorized());
         opened.push(options.kind);
-        if (options.kind === 'PreSharedKey') return ' gateway-key ';
-        if (options.kind === 'Password') return 'vpn-password';
         if (options.kind !== 'CaCert') return '-----BEGIN FIXTURE-----';
         authSession.lock();
         authSession.markUnlocked();
@@ -465,16 +465,31 @@ test('the workspace bridge collects draft status and saves without prompting for
 
   const request = { kind: 9, name: 'VPN', settings: { UserAuth: 2 } };
   await assert.rejects(api.createTunnel(request), /gateway PSK in the editor/);
-  const enter = handlers.get('tunnel:enter-ipsec-credential')!;
+  const stage = handlers.get('tunnel:stage-ipsec-credential')!;
+  const stageKey = () => api.stageFortinetIPsecCredential(draftId, 'PreSharedKey', ' gateway-key ');
+  const stagePassword = () => api.stageFortinetIPsecCredential(draftId, 'Password', 'vpn-password');
   await assert.rejects(
-    enter({ ...event, senderFrame: {} }, draftId, 'Password'),
+    stage({ ...event, senderFrame: {} }, draftId, 'Password', 'test'),
     /editor is unavailable/,
   );
-  await assert.rejects(enter(event, draftId, 'ClientKey'), /credential request is invalid/);
+  await assert.rejects(stage(event, draftId, 'ClientKey', 'test'), /credential request is invalid/);
+  await assert.rejects(stage(event, draftId, 'Password', ' '), /credential is invalid/);
+  sender.mainFrame.url = 'https://example.invalid/';
+  await assert.rejects(stagePassword(), /editor is unavailable/);
+  sender.mainFrame.url = trustedUrl;
+  failStage = true;
+  await assert.rejects(stagePassword(), {
+    message: 'Could not stage the Fortinet IPsec credential.',
+  });
+  failStage = false;
+  authSession.lock();
+  await assert.rejects(stagePassword(), /Authentication is required/);
+  authSession.markUnlocked();
+  assert.equal(staged.length, 0);
   assert.deepEqual(opened, []);
 
-  assert.equal(await api.enterFortinetIPsecCredential(draftId, 'PreSharedKey'), true);
-  assert.equal(await api.enterFortinetIPsecCredential(draftId, 'Password'), true);
+  assert.equal(await stageKey(), true);
+  assert.equal(await stagePassword(), true);
   assert.deepEqual(
     staged.map(({ field, secret }) => [field, secret]),
     [
@@ -536,16 +551,24 @@ test('the workspace bridge collects draft status and saves without prompting for
   );
 
   const edit = { ...request, id, settings: { UserAuth: 2, HasPreSharedKey: true } };
-  assert.equal(await api.enterFortinetIPsecCredential(draftId, 'Password'), true);
+  assert.equal(await stagePassword(), true);
   await api.updateTunnel(edit, draftId);
   assert.deepEqual(saves.at(-1), {
     action: 'tunnel.ipsec-update',
     ipsecWrite: edit,
     ipsecReferences: { Password: staged[2].reference },
   });
-  assert.deepEqual(opened, ['PreSharedKey', 'Password', 'Password']);
+  const editKey = { ...edit, settings: { ...edit.settings, HasPassword: true } };
+  assert.equal(await stageKey(), true);
+  await api.updateTunnel(editKey, draftId);
+  assert.deepEqual(saves.at(-1), {
+    action: 'tunnel.ipsec-update',
+    ipsecWrite: { ...editKey, settings: { UserAuth: 2, HasPassword: true } },
+    ipsecReferences: { PreSharedKey: staged[3].reference },
+  });
+  assert.deepEqual(opened, []);
 
-  await api.enterFortinetIPsecCredential(draftId, 'PreSharedKey');
+  await stageKey();
   await api.discardFortinetIPsecCredentials(draftId);
   await assert.rejects(api.createTunnel(request, draftId), /draft expired/);
   await assert.rejects(api.createTunnel({ ...request, kind: 2 }, draftId), /draft is invalid/);
@@ -554,10 +577,10 @@ test('the workspace bridge collects draft status and saves without prompting for
     api.createTunnel({ ...request, settings: { AuthMethod: 1 } }),
     /Authentication expired/,
   );
-  assert.equal(saves.length, 3);
+  assert.equal(saves.length, 4);
 
-  await api.enterFortinetIPsecCredential(draftId, 'PreSharedKey');
-  await api.enterFortinetIPsecCredential(draftId, 'Password');
+  await stageKey();
+  await stagePassword();
   delaySave = true;
   replyToSave = undefined;
   const navigatedSave = api.createTunnel(request, draftId);
@@ -572,8 +595,8 @@ test('the workspace bridge collects draft status and saves without prompting for
   assert.equal(sender.listenerCount('destroyed'), 0);
   authSession.markUnlocked();
 
-  await api.enterFortinetIPsecCredential(draftId, 'PreSharedKey');
-  await api.enterFortinetIPsecCredential(draftId, 'Password');
+  await stageKey();
+  await stagePassword();
   replyToSave = undefined;
   const disconnectedSave = api.createTunnel(request, draftId);
   const stopped = assert.rejects(disconnectedSave, /Wormhole service stopped/);
@@ -583,7 +606,7 @@ test('the workspace bridge collects draft status and saves without prompting for
   await stopped;
 });
 
-test('real Chromium credential prompts are separate from the workspace and expose no bridge', async () => {
+test('real Chromium certificate prompts are separate from the workspace and expose no bridge', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'wormhole-ipsec-key-'));
   try {
     const helper = readFileSync(
@@ -616,8 +639,7 @@ app.whenReady().then(async () => {
   const workspace = new BrowserWindow({ show: false });
   await workspace.loadURL('data:text/html,<h1>VPN editor</h1>');
   for (const [kind, secret] of [
-    ['PreSharedKey', ' gateway key '],
-    ['Password', 'vpn password'],
+    ['ClientCert', '-----BEGIN FIXTURE-----'],
     ['ClientKey', ['-----BEGIN FIXTURE-----', 'pem-body', '-----END FIXTURE-----'].join('\\n')],
     ['CaCert', ''],
   ]) {
