@@ -11278,14 +11278,14 @@ function registerIpcHandlers(
   });
 
   const tunnelFileFilters = [{ name: 'Wormhole VPN', extensions: ['wormhole-tunnels'] }];
-  const italian = app.getLocale().toLowerCase().startsWith('it');
+  const isItalianLocale = () => app.getLocale().toLowerCase().startsWith('it');
   ipcMain.handle('tunnel:export', (event, value: unknown) => {
     const request = parseTunnelTransferRequest(value, true);
     return runAuthorizedOperation(async (epoch) => {
       const selection = await showCoordinatedSaveDialog(
         BrowserWindow.fromWebContents(event.sender),
         {
-          title: italian ? 'Esporta tunnel VPN' : 'Export VPN tunnels',
+          title: isItalianLocale() ? 'Esporta tunnel VPN' : 'Export VPN tunnels',
           defaultPath: path.join(app.getPath('documents'), 'Wormhole.wormhole-tunnels'),
           filters: tunnelFileFilters,
         },
@@ -11308,7 +11308,7 @@ function registerIpcHandlers(
         const selection = await showCoordinatedOpenDialog(
           BrowserWindow.fromWebContents(event.sender),
           {
-            title: italian ? 'Importa tunnel VPN' : 'Import VPN tunnels',
+            title: isItalianLocale() ? 'Importa tunnel VPN' : 'Import VPN tunnels',
             properties: ['openFile'],
             filters: tunnelFileFilters,
           },
