@@ -574,13 +574,48 @@ export async function run(columns: number, paneWidth = window.innerWidth) {
     listTunnels: async () => [...tunnels.filter((t) => t.id !== '5'), importedTunnel],
   });
   const exportDialog = await openTransfer('Export tunnels');
-  const choices = exportDialog.querySelectorAll<HTMLElement>('[role=checkbox]');
-  await click(choices[1]!);
-  await click(choices[2]!);
+  const filter = exportDialog.querySelector<HTMLInputElement>('input[type=search]')!;
+  const choices = () => exportDialog.querySelectorAll<HTMLButtonElement>('[role=checkbox]');
+  const selectionCount = () => exportDialog.querySelector('[aria-live=polite]')!.textContent;
+  const filterBy = (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        filter,
+        value,
+      );
+      filter.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  assert.equal(document.activeElement, filter);
+  await filterBy('  aMsTeR  ');
+  assert.equal(choices().length, 2);
+  await click(choices()[1]!);
+  await filterBy('AZURE vpn');
+  assert.equal(choices().length, 4);
+  assert.equal(selectionCount(), '1 / 14 selected · 1 hidden');
+  await click(choices()[0]!);
+  assert.equal(selectionCount(), '4 / 14 selected · 1 hidden');
+  await click(choices()[0]!);
+  assert.equal(selectionCount(), '1 / 14 selected · 1 hidden');
+  await filterBy('example.test');
+  assert.match(exportDialog.textContent!, /No matching tunnels/);
+  assert.equal(choices()[0]!.disabled, true);
+  await click(exportDialog.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!);
+  assert.equal(document.activeElement, filter);
+  assert.equal(filter.value, '');
+  assert.equal(choices()[1]!.getAttribute('aria-checked'), 'true');
+  await filterBy('Gateway');
+  await click(choices()[0]!);
+  assert.equal(selectionCount(), '2 / 14 selected · 1 hidden');
   await fill('#transfer-password', passphrase);
   await fill('#transfer-confirm', 'mismatch');
   assert.equal(submitTransfer().disabled, true);
   await fill('#transfer-confirm', passphrase);
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  await act(async () => {
+    filter.dispatchEvent(enter);
+  });
+  assert.ok(enter.defaultPrevented, 'Searching should never submit the export form');
+  assert.equal(exported.length, 0);
   await click(submitTransfer());
   assert.deepEqual(exported, [['1', '2']]);
   assert.equal(exportDialog.querySelector('input[type=password]'), null);

@@ -7,6 +7,8 @@ import {
   LoaderCircle,
 } from 'lucide-react';
 import { backupExportPasswordIsValid } from '@/backup-state';
+import { normalizeListSearch } from '@/list-search';
+import { SearchField } from './SearchField';
 import { TunnelProviderIcon } from './TunnelProviderIcon';
 import { Button } from './ui/button';
 import { Checkbox } from './ui/checkbox';
@@ -45,7 +47,12 @@ const english = {
     'Save selected tunnels and their stored credentials in one encrypted file. Saved connections stay here.',
   importHint:
     'Use the master password chosen when the file was exported. Existing tunnels and workspace security settings stay unchanged.',
+  search: 'Search by tunnel name or provider',
+  clearSearch: 'Clear search',
+  noMatches: 'No matching tunnels',
   select: 'Select all',
+  selectResults: 'Select all results',
+  hidden: (count: number) => `${count} hidden`,
   selected: 'selected',
   limit: 'Select up to 256 tunnels.',
   password: 'Master password',
@@ -85,7 +92,12 @@ const italian: typeof english = {
     'Salva i tunnel selezionati e le relative credenziali in un unico file cifrato. Le connessioni salvate restano qui.',
   importHint:
     'Usa la master password scelta durante l’esportazione. I tunnel esistenti e le impostazioni di sicurezza restano invariati.',
+  search: 'Cerca per nome del tunnel o provider',
+  clearSearch: 'Cancella ricerca',
+  noMatches: 'Nessun tunnel trovato',
   select: 'Seleziona tutti',
+  selectResults: 'Seleziona i risultati',
+  hidden: (count) => (count === 1 ? '1 nascosto' : `${count} nascosti`),
   selected: 'selezionati',
   limit: 'Seleziona fino a 256 tunnel.',
   password: 'Master password',
@@ -199,14 +211,39 @@ function TransferDialog({
 }: Props & { action: Action; close: () => void; restoreFocus: (event: Event) => void }) {
   const exporting = action.mode === 'export';
   const [selection, setSelection] = useState(new Set<string>());
+  const [search, setSearch] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<WormholeTunnelPreview | null>(null);
   const [result, setResult] = useState<WormholeTunnelTransferResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [passwordState, setPasswordState] = useState<'empty' | 'mismatch' | 'ready'>('empty');
+  // The filter scopes only the visible checkboxes. Export always uses the full selection.
   const selected = tunnels.filter((t) => selection.has(t.id));
+  const query = normalizeListSearch(search);
+  const visible = query
+    ? tunnels.filter(
+        ({ name, kind }) =>
+          name.toLowerCase().includes(query) || kind.toLowerCase().includes(query),
+      )
+    : tunnels;
+  const visibleSelected = query
+    ? visible.filter((t) => selection.has(t.id)).length
+    : selected.length;
+  const hiddenSelected = selected.length - visibleSelected;
+  const exceedsLimit = hiddenSelected + visible.length > 256;
   const valid =
     passwordState === 'ready' && (!exporting || (selected.length > 0 && selected.length <= 256));
+  function select(items: WormholeWorkspaceTunnel[], checked: boolean) {
+    setSelection((current) => {
+      const next = new Set(current);
+      for (const { id } of items) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
   function validate(form: HTMLFormElement) {
     const values = new FormData(form);
     const password = String(values.get('password') ?? '');
@@ -281,6 +318,12 @@ function TransferDialog({
     >
       <DialogContent
         onCloseAutoFocus={restoreFocus}
+        onEscapeKeyDown={(event) => {
+          if (search && event.target === searchInput.current) {
+            event.preventDefault();
+            setSearch('');
+          }
+        }}
         showCloseButton={!busy}
         className="max-h-[calc(100vh-2rem)] overflow-y-auto border-border/70 bg-card text-card-foreground sm:max-w-lg"
       >
@@ -337,7 +380,9 @@ function TransferDialog({
         ) : (
           <form
             className="grid min-w-0 gap-4"
-            onInput={(e) => validate(e.currentTarget)}
+            onInput={(e) => {
+              if (e.target !== searchInput.current) validate(e.currentTarget);
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               void submit(e.currentTarget);
@@ -345,27 +390,46 @@ function TransferDialog({
           >
             {exporting && (
               <div className="grid min-w-0 gap-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  {tunnels.length <= 256 ? (
-                    <Label className="gap-2 text-xs">
-                      <Checkbox
-                        disabled={busy}
-                        checked={selected.length === tunnels.length}
-                        onCheckedChange={(checked) =>
-                          setSelection(new Set(checked ? tunnels.map((t) => t.id) : []))
-                        }
-                      />
-                      {labels.select}
-                    </Label>
-                  ) : (
-                    <span>{labels.limit}</span>
-                  )}
-                  <span className="text-muted-foreground tabular-nums">
+                <SearchField
+                  ref={searchInput}
+                  type="search"
+                  aria-label={labels.search}
+                  placeholder={labels.search}
+                  clearLabel={labels.clearSearch}
+                  autoComplete="off"
+                  disabled={busy}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onClear={() => setSearch('')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault();
+                  }}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <Label className="gap-2 text-xs">
+                    <Checkbox
+                      disabled={busy || !visible.length || exceedsLimit}
+                      checked={visible.length > 0 && visibleSelected === visible.length}
+                      onCheckedChange={(checked) => select(visible, checked === true)}
+                    />
+                    {query ? `${labels.selectResults} (${visible.length})` : labels.select}
+                  </Label>
+                  <span className="text-muted-foreground tabular-nums" aria-live="polite">
                     {selected.length} / {tunnels.length} {labels.selected}
+                    {hiddenSelected > 0 && ` · ${labels.hidden(hiddenSelected)}`}
                   </span>
                 </div>
-                <div className="max-h-[min(26vh,13rem)] min-w-0 divide-y overflow-y-auto rounded-lg border">
-                  {tunnels.map((t) => (
+                {exceedsLimit && <p className="text-xs text-muted-foreground">{labels.limit}</p>}
+                <div className="h-[min(26vh,13rem)] min-w-0 divide-y overflow-y-auto rounded-lg border">
+                  {!visible.length && (
+                    <p
+                      aria-live="polite"
+                      className="grid h-full place-items-center text-xs text-muted-foreground"
+                    >
+                      {labels.noMatches}
+                    </p>
+                  )}
+                  {visible.map((t) => (
                     <Label
                       key={t.id}
                       className="flex min-w-0 cursor-pointer gap-2 px-3 py-2 text-xs hover:bg-muted/50"
@@ -373,14 +437,7 @@ function TransferDialog({
                       <Checkbox
                         checked={selection.has(t.id)}
                         disabled={busy || (!selection.has(t.id) && selected.length >= 256)}
-                        onCheckedChange={(checked) =>
-                          setSelection((current) => {
-                            const next = new Set(current);
-                            if (checked) next.add(t.id);
-                            else next.delete(t.id);
-                            return next;
-                          })
-                        }
+                        onCheckedChange={(checked) => select([t], checked === true)}
                       />
                       <TunnelProviderIcon kind={t.kind} />
                       <span className="min-w-0 flex-1 truncate">{t.name}</span>
