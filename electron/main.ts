@@ -184,10 +184,10 @@ import {
 } from './tunnel-auth.js';
 import {
   FortinetIPsecCredentialDrafts,
-  FortinetIPsecEntryCancelled,
   isFortinetIPsecEditableSecret,
   prepareFortinetIPsecWrite,
   promptFortinetIPsecSecret,
+  validFortinetIPsecCredential,
   type FortinetIPsecCertificate,
   type FortinetIPsecDraftReferences,
   type FortinetIPsecEditableSecret,
@@ -9850,7 +9850,7 @@ function clearFortinetIPsecDrafts(): void {
 }
 
 function queueFortinetIPsecSecret(
-  kind: FortinetIPsecEditableSecret | FortinetIPsecCertificate,
+  kind: FortinetIPsecCertificate,
   owner: BrowserWindow,
   isCurrent: () => boolean,
 ) {
@@ -11154,22 +11154,20 @@ function registerIpcHandlers(
     );
   });
 
-  ipcMain.handle('tunnel:enter-ipsec-credential', async (event, draftId: unknown, key: unknown) => {
-    if (!isTunnelIdentifier(draftId) || !isFortinetIPsecEditableSecret(key))
-      throw new Error('Fortinet IPsec credential request is invalid.');
-    await requireWorkspaceAuth();
-    const owner = fortinetIPsecEditorOwner(event);
-    const frame = event.senderFrame;
-    const epoch = authSession.authorizationEpoch;
-    return fortinetIPsecDrafts.enter(event.sender, draftId, epoch, key, (reference, isCurrent) => {
-      const authorized = () =>
-        isCurrent() &&
-        !owner.isDestroyed() &&
-        !authLockRequested &&
-        isAuthorizationEpochCurrent(epoch) &&
-        frame === event.sender.mainFrame;
-      return queueFortinetIPsecSecret(key, owner, authorized).then((value) => {
-        if (!authorized()) throw new FortinetIPsecEntryCancelled();
+  ipcMain.handle(
+    'tunnel:stage-ipsec-credential',
+    async (event, draftId: unknown, key: unknown, value: unknown) => {
+      if (!isTunnelIdentifier(draftId) || !isFortinetIPsecEditableSecret(key))
+        throw new Error('Fortinet IPsec credential request is invalid.');
+      if (!validFortinetIPsecCredential(value))
+        throw new Error('The Fortinet IPsec credential is invalid.');
+      const owner = fortinetIPsecEditorOwner(event);
+      const epoch = authSession.authorizationEpoch;
+      await requireWorkspaceAuth();
+      requireAuthorizationEpoch(epoch);
+      if (authLockRequested || owner.isDestroyed() || event.senderFrame !== event.sender.mainFrame)
+        throw new Error('Fortinet IPsec editor is unavailable.');
+      return fortinetIPsecDrafts.enter(event.sender, draftId, epoch, key, (reference) => {
         const bytes = Buffer.from(value, 'utf8');
         try {
           return getNativeBackend()
@@ -11187,8 +11185,8 @@ function registerIpcHandlers(
           bytes.fill(0);
         }
       });
-    });
-  });
+    },
+  );
 
   ipcMain.handle('tunnel:discard-ipsec-credentials', (event, draftId: unknown) => {
     if (!isTunnelIdentifier(draftId))

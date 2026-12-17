@@ -127,7 +127,7 @@ function createWormholeMock(options: {
     closeWebSession: async () => {},
     onWebEvent: () => () => {},
     updateWorkspaceNodeTunnelSettings: async () => ({ updated: true }),
-    enterFortinetIPsecCredential: async () => false,
+    stageFortinetIPsecCredential: async () => false,
     discardFortinetIPsecCredentials: async () => {},
     createTunnel: async () => {
       throw new Error('Not used');

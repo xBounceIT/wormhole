@@ -14455,47 +14455,86 @@ function TunnelAdvanced({
   );
 }
 
-const fortinetIPsecEditableFields = [
-  ['PreSharedKey', 'Gateway pre-shared key (PSK)'],
-  ['Password', 'VPN user password'],
-] as const;
-
-type FortinetIPsecEditorField = (typeof fortinetIPsecEditableFields)[number][0];
-type FortinetIPsecCredentialDraft = {
-  id: string;
-  entered: Partial<Record<FortinetIPsecEditorField, boolean>>;
+const fortinetIPsecLabels = {
+  PreSharedKey: 'Gateway pre-shared key (PSK)',
+  Password: 'VPN user password',
 };
+type FortinetIPsecEditorField = keyof typeof fortinetIPsecLabels;
+const fortinetIPsecEditableFields = Object.keys(fortinetIPsecLabels) as FortinetIPsecEditorField[];
+type FortinetIPsecPresence = Partial<Record<FortinetIPsecEditorField, boolean>>;
+type SetFortinetIPsecPresence = Dispatch<SetStateAction<FortinetIPsecPresence>>;
 
-function FortinetIPsecCredentialFields({
-  settings,
-  draft,
+function FortinetIPsecCredentialField({
+  field,
+  stored,
   disabled,
-  onEnter,
+  setEntered,
 }: {
-  settings: Record<string, unknown>;
-  draft: FortinetIPsecCredentialDraft | null;
+  field: FortinetIPsecEditorField;
+  stored: boolean;
   disabled: boolean;
-  onEnter: (field: FortinetIPsecEditorField) => void;
+  setEntered: SetFortinetIPsecPresence;
 }) {
-  return fortinetIPsecEditableFields.map(([secret, label]) => {
-    if (!fortinetIPsecFieldVisible(secret, settings)) return null;
-    const stored = settings[`Has${secret}`] === true;
-    const entered = draft?.entered[secret] === true;
-    return (
-      <div className="grid gap-2" key={secret}>
-        <Label htmlFor={`tunnel-ipsec-${secret}`}>{label}</Label>
-        <Button
-          disabled={disabled}
-          id={`tunnel-ipsec-${secret}`}
-          onClick={() => onEnter(secret)}
-          type="button"
-          variant="outline"
-        >
-          {entered ? 'Change entered value' : stored ? 'Replace stored value' : 'Enter securely'}
-        </Button>
-      </div>
-    );
-  });
+  const id = `tunnel-ipsec-${field}`;
+  const expiry = useRef<number | undefined>(undefined);
+  const [mode, setMode] = useState<'masked' | 'visible' | 'expired'>('masked');
+  if (disabled && mode === 'visible') setMode('masked');
+
+  const clearInput = useCallback(
+    (input: HTMLInputElement) => {
+      window.clearTimeout(expiry.current);
+      clearSecretInput(input);
+      input.setCustomValidity('');
+      setEntered((current) => (current[field] ? { ...current, [field]: false } : current));
+    },
+    [field, setEntered],
+  );
+  const bindInput = useCallback(
+    (input: HTMLInputElement | null) => {
+      if (input) return () => clearInput(input);
+    },
+    [clearInput],
+  );
+
+  return (
+    <div className={cn('grid gap-2', field === 'PreSharedKey' && 'col-span-full')}>
+      <Label htmlFor={id}>{fortinetIPsecLabels[field]}</Label>
+      <PasswordInput
+        ref={bindInput}
+        id={id}
+        disabled={disabled}
+        autoComplete="new-password"
+        maxLength={4096}
+        placeholder={stored ? 'Leave blank to keep the stored value' : undefined}
+        required={!stored}
+        visible={mode === 'visible'}
+        onVisibilityChange={(show) => setMode(show ? 'visible' : 'masked')}
+        onChange={({ currentTarget: input }) => {
+          if (mode === 'expired') setMode('masked');
+          window.clearTimeout(expiry.current);
+          if (input.value) {
+            expiry.current = window.setTimeout(() => {
+              if (!input.value) return;
+              clearInput(input);
+              setMode('expired');
+            }, 120_000);
+          }
+          const present = /\P{White_Space}/u.test(input.value);
+          input.setCustomValidity(
+            !present && input.value ? 'Enter a value other than spaces.' : '',
+          );
+          setEntered((current) =>
+            current[field] === present ? current : { ...current, [field]: present },
+          );
+        }}
+      />
+      {mode === 'expired' && (
+        <p role="status" className="text-[11px] text-muted-foreground">
+          Unsaved value cleared after two minutes of inactivity.
+        </p>
+      )}
+    </div>
+  );
 }
 
 // Provider-specific tunnel fields are schema-driven branches of one editor transaction; separate
@@ -14526,7 +14565,7 @@ function TunnelEditorDialog({
   const { confirm, confirmationDialog } = useConfirmationDialog(isAuthorized && open);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [credentialDraft, setCredentialDraft] = useState<FortinetIPsecCredentialDraft | null>(null);
+  const [entered, setEntered] = useState<FortinetIPsecPresence>({});
   const mounted = useRef(true);
   const [advancedOpen, setAdvancedOpen] = useState(
     () =>
@@ -14537,16 +14576,6 @@ function TunnelEditorDialog({
       ),
   );
 
-  const draftId = credentialDraft?.id;
-  if (credentialDraft && (value.kind !== 9 || !isAuthorized || !open)) {
-    setCredentialDraft(null);
-  }
-  useEffect(() => {
-    if (!draftId) return;
-    return () => {
-      void window.wormhole?.discardFortinetIPsecCredentials(draftId).catch(() => undefined);
-    };
-  }, [draftId]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -14560,14 +14589,14 @@ function TunnelEditorDialog({
     return fields.concat(
       fortinetIPsecEditableFields
         .filter(
-          ([field]) =>
+          (field) =>
             fortinetIPsecFieldVisible(field, value.settings) &&
             value.settings[`Has${field}`] !== true &&
-            credentialDraft?.entered[field] !== true,
+            entered[field] !== true,
         )
-        .map(([, label]) => label),
+        .map((field) => fortinetIPsecLabels[field]),
     );
-  }, [value, credentialDraft]);
+  }, [value, entered]);
   const canSave = missing.length === 0;
   const fields = tunnelEditorFields(value.kind);
   const rows = (
@@ -14686,31 +14715,10 @@ function TunnelEditorDialog({
     }));
   }
 
-  async function enterFortinetIPsecCredential(field: FortinetIPsecEditorField) {
-    const api = window.wormhole;
-    if (!api || busy || !isAuthorized) return;
-    const draft = credentialDraft ?? { id: newSessionToken(), entered: {} };
-    setCredentialDraft(draft);
-    setBusy(true);
-    setError('');
-    try {
-      if (await api.enterFortinetIPsecCredential(draft.id, field)) {
-        setCredentialDraft((current) =>
-          current?.id === draft.id
-            ? { ...current, entered: { ...current.entered, [field]: true } }
-            : current,
-        );
-      }
-    } catch (entryError) {
-      setError(userFacingTunnelError(entryError));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !canSave) return;
+    const form = event.currentTarget;
     if (
       value.id &&
       value.kind !== initial.kind &&
@@ -14730,16 +14738,33 @@ function TunnelEditorDialog({
     }
     setBusy(true);
     setError('');
+    let saveDraftId: string | undefined;
     try {
       const request = {
         name: value.name,
         kind: value.kind,
         settings: normalizeTunnelEditorSettings(value.kind, value.settings),
       };
-      const saveDraftId =
-        credentialDraft && Object.values(credentialDraft.entered).some(Boolean)
-          ? credentialDraft.id
-          : undefined;
+      // Keep new credentials in the uncontrolled inputs only. Each attempt stages just
+      // the active, nonempty fields so a cleared replacement cannot survive a failed save.
+      if (value.kind === 9) {
+        for (const field of fortinetIPsecEditableFields) {
+          if (!fortinetIPsecFieldVisible(field, value.settings)) continue;
+          const input = form.querySelector<HTMLInputElement>(`#tunnel-ipsec-${field}`);
+          if (!input?.value) {
+            if (entered[field]) throw new Error('The Fortinet IPsec credential expired.');
+            continue;
+          }
+          saveDraftId ??= newSessionToken();
+          const staged = await api.stageFortinetIPsecCredential(
+            saveDraftId,
+            field,
+            takeOneShotSecret(input),
+          );
+          if (!staged || !form.isConnected)
+            throw new Error('Could not stage the Fortinet IPsec credential.');
+        }
+      }
       const saved = value.id
         ? await api.updateTunnel(
             {
@@ -14758,12 +14783,19 @@ function TunnelEditorDialog({
       });
       if (mounted.current) onOpenChange(false);
     } catch (saveError) {
-      setError(
+      const message =
         saveError instanceof Error
           ? userFacingTunnelError(saveError)
-          : 'Could not save VPN tunnel.',
-      );
+          : 'Could not save VPN tunnel.';
+      if (saveDraftId) {
+        for (const field of fortinetIPsecEditableFields) {
+          clearSecretInput(form.querySelector(`#tunnel-ipsec-${field}`));
+        }
+        setEntered({});
+        setError(`${message} Re-enter any new IPsec credentials before retrying.`);
+      } else setError(message);
     } finally {
+      if (saveDraftId) void api.discardFortinetIPsecCredentials(saveDraftId).catch(() => undefined);
       setBusy(false);
     }
   }
@@ -14808,6 +14840,7 @@ function TunnelEditorDialog({
             <div className="grid gap-2">
               <Label htmlFor="tunnel-kind">VPN type</Label>
               <Select
+                disabled={value.kind === 9 && busy}
                 onValueChange={(next) =>
                   setValue((current) => ({
                     ...current,
@@ -14905,8 +14938,7 @@ function TunnelEditorDialog({
             setAdvancedOpen={setAdvancedOpen}
             advancedOpen={advancedOpen}
             useWatchguardSso={useWatchguardSso}
-            credentialDraft={credentialDraft}
-            enterFortinetIPsecCredential={enterFortinetIPsecCredential}
+            setEntered={setEntered}
           />
         </form>
         {error ? (
@@ -15054,8 +15086,7 @@ function FortinetIpsecSections({
   value,
   rows,
   busy,
-  credentialDraft,
-  enterFortinetIPsecCredential,
+  setEntered,
   setSetting,
   tunnels,
   setAdvancedOpen,
@@ -15071,26 +15102,39 @@ function FortinetIpsecSections({
     },
   ) => React.JSX.Element[];
   busy: boolean;
-  credentialDraft: FortinetIPsecCredentialDraft | null;
-  enterFortinetIPsecCredential: (field: FortinetIPsecEditorField) => Promise<void>;
+  setEntered: SetFortinetIPsecPresence;
   setSetting: (key: string, next: unknown) => void;
   tunnels: WormholeWorkspaceTunnel[];
   setAdvancedOpen: Dispatch<SetStateAction<boolean>>;
   advancedOpen: boolean;
 }) {
+  function credentialField(field: FortinetIPsecEditorField) {
+    if (!fortinetIPsecFieldVisible(field, value.settings)) return null;
+    return (
+      <FortinetIPsecCredentialField
+        field={field}
+        stored={value.settings[`Has${field}`] === true}
+        disabled={busy}
+        setEntered={setEntered}
+      />
+    );
+  }
   return value.kind === 9 ? (
     <>
       <TunnelSection title="Gateway">{rows('Gateway')}</TunnelSection>
       <TunnelSection title="Authentication">
         {rows('Authentication', {
-          hidden: (field) => !fortinetIPsecFieldVisible(field.key, value.settings),
+          disabled: () => busy,
+          hidden: (field) =>
+            field.key === 'Username' || !fortinetIPsecFieldVisible(field.key, value.settings),
         })}
-        <FortinetIPsecCredentialFields
-          disabled={busy}
-          draft={credentialDraft}
-          onEnter={(field) => void enterFortinetIPsecCredential(field)}
-          settings={value.settings}
-        />
+        {credentialField('PreSharedKey')}
+        {fortinetIPsecFieldVisible('Username', value.settings) &&
+          rows('Authentication', {
+            disabled: () => busy,
+            hidden: (field) => field.key !== 'Username',
+          })}
+        {credentialField('Password')}
         {value.settings.AuthMethod === 1 ? (
           <>
             <p className="text-[11px] text-muted-foreground md:col-span-2">
@@ -15173,8 +15217,7 @@ function TunnelProviderSections({
   setAdvancedOpen,
   advancedOpen,
   useWatchguardSso,
-  credentialDraft,
-  enterFortinetIPsecCredential,
+  setEntered,
 }: {
   value: TunnelEditorValue;
   tree: TreeNode[];
@@ -15196,8 +15239,7 @@ function TunnelProviderSections({
   setAdvancedOpen: Dispatch<SetStateAction<boolean>>;
   advancedOpen: boolean;
   useWatchguardSso: boolean;
-  credentialDraft: FortinetIPsecCredentialDraft | null;
-  enterFortinetIPsecCredential: (field: FortinetIPsecEditorField) => Promise<void>;
+  setEntered: SetFortinetIPsecPresence;
 }) {
   return (
     <div className="grid gap-5 py-1">
@@ -15329,8 +15371,7 @@ function TunnelProviderSections({
         value={value}
         rows={rows}
         busy={busy}
-        credentialDraft={credentialDraft}
-        enterFortinetIPsecCredential={enterFortinetIPsecCredential}
+        setEntered={setEntered}
         setSetting={setSetting}
         tunnels={tunnels}
         setAdvancedOpen={setAdvancedOpen}
