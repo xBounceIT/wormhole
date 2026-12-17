@@ -21,6 +21,11 @@ type Guest = {
 
 type FileIdentity = { path: string; canonical: string; signature: string };
 type Entry = { info: BrowserDownload; file?: FileIdentity };
+type GuestState = {
+  owner: Guest;
+  entries: Entry[];
+  active?: { item: DownloadItem; id: string };
+};
 type FileActions = Pick<typeof Electron.shell, 'showItemInFolder' | 'trashItem'>;
 
 // The renderer only gets info. Bind each command to the actual, single-link
@@ -77,17 +82,46 @@ function allowed(item: DownloadItem, contents: WebContents, guest: Guest): boole
   });
 }
 
+function configurePicker(item: DownloadItem, owner: Guest, name: string) {
+  // Customize Chromium's own picker. A separate dialog here can run a nested
+  // GTK event loop and race the default picker. Never supply a save path.
+  const { directory, locale } = owner.dialog();
+  const italian = /^it(?:-|$)/i.test(locale);
+  const title = italian ? 'Salva file con nome' : 'Save file as';
+  item.setSaveDialogOptions({
+    title,
+    defaultPath: path.join(directory, name),
+    properties: ['showOverwriteConfirmation', 'dontAddToRecent', 'createDirectory'],
+  });
+  // The GTK fallback may ignore showOverwriteConfirmation. Chromium can buffer
+  // a whole file while paused, so confirmation must precede its final rename.
+  const confirm = owner.confirmSave;
+  if (!confirm) return;
+  item.pause();
+  return (target: string) =>
+    confirm({
+      type: 'question',
+      title,
+      message: italian
+        ? 'Salvare il file e sostituirlo se esiste già?'
+        : 'Save the file and replace it if it already exists?',
+      detail: target,
+      buttons: italian ? ['Annulla', 'Salva'] : ['Cancel', 'Save'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }) === 1;
+}
+
 /** One fail-closed handler per partition, even if an extension or a late request outlives its tab. */
 export class WebBrowserDownloads {
   private readonly sessions = new WeakSet<Session>();
-  private readonly guests = new WeakMap<WebContents, Guest>();
-  private readonly active = new WeakMap<WebContents, { item: DownloadItem; id: string }>();
+  private readonly guests = new WeakMap<WebContents, GuestState>();
   private choosing?: string;
-  private readonly history = new WeakMap<WebContents, Entry[]>();
 
   private publish(contents: WebContents): void {
-    const entries = this.history.get(contents);
-    if (entries) this.guests.get(contents)?.update(entries.map((entry) => entry.info));
+    const guest = this.guests.get(contents);
+    if (guest) guest.owner.update(guest.entries.map((entry) => entry.info));
   }
 
   async act(
@@ -96,11 +130,13 @@ export class WebBrowserDownloads {
     operation: 'cancel-download' | 'reveal-download' | 'trash-download',
     shell: FileActions,
   ): Promise<boolean> {
-    const entries = this.history.get(contents);
-    const entry = entries?.find((item) => item.info.id === id);
-    if (!entries || !entry) return false;
+    const guest = this.guests.get(contents);
+    if (!guest) return false;
+    const { entries, active } = guest;
+    const entry = entries.find((item) => item.info.id === id);
+    if (!entry) return false;
     if (operation === 'cancel-download') {
-      if (entry.info.status !== 'saving' || this.active.get(contents)?.id !== id) return false;
+      if (entry.info.status !== 'saving' || active?.id !== id) return false;
       this.cancel(contents, id);
       return true;
     }
@@ -137,20 +173,19 @@ export class WebBrowserDownloads {
   }
 
   register(contents: WebContents, guest: Guest): void {
-    this.guests.set(contents, guest);
-    this.history.set(contents, []);
+    this.guests.set(contents, { owner: guest, entries: [] });
     contents.once('destroyed', () => this.remove(contents));
     const { session } = contents;
     if (this.sessions.has(session)) return;
     this.sessions.add(session);
     session.on('will-download', (event, item, source) => {
-      const owner = this.guests.get(source);
-      if (event.defaultPrevented || !owner || this.choosing || this.active.has(source)) {
+      const guestState = this.guests.get(source);
+      if (event.defaultPrevented || !guestState || this.choosing || guestState.active) {
         event.preventDefault();
         return;
       }
       const id = randomUUID();
-      const entries = this.history.get(source)!;
+      const { entries, owner } = guestState;
       const entry: Entry = { info: { id, name: 'download', status: 'saving' } };
       let resolveDialog: (() => void) | undefined;
       const closeDialog = () => {
@@ -163,21 +198,8 @@ export class WebBrowserDownloads {
           event.preventDefault();
           return;
         }
-        // Customize Chromium's own modal picker. A separate blocking dialog can
-        // run a nested GTK event loop and race the default picker. Never set a path.
-        const { directory, locale } = owner.dialog();
-        const italian = /^it(?:-|$)/i.test(locale);
-        const title = italian ? 'Salva file con nome' : 'Save file as';
         entry.info.name = browserDownloadName(item.getFilename());
-        item.setSaveDialogOptions({
-          title,
-          defaultPath: path.join(directory, entry.info.name),
-          properties: ['showOverwriteConfirmation', 'dontAddToRecent', 'createDirectory'],
-        });
-        // On Linux the GTK fallback can ignore showOverwriteConfirmation.
-        // Pause the stream while choosing. Chromium may already have buffered
-        // the whole file, so a final replacement must be confirmed synchronously.
-        if (owner.confirmSave) item.pause();
+        const confirm = configurePicker(item, owner, entry.info.name);
         this.choosing = id;
         owner.trackDialog(
           new Promise<void>((resolve) => {
@@ -194,42 +216,21 @@ export class WebBrowserDownloads {
             setImmediate(() => this.cancel(source, id));
             return;
           }
-          if (selected || interrupted || !item.getSavePath()) return;
+          if (selected || interrupted) return;
+          const target = item.getSavePath();
+          if (!target) return;
           selected = true;
-          if (!owner.canStart()) {
-            this.cancel(source, id);
-            return;
-          }
-          // The first update with a target precedes Chromium's final rename.
-          // Keep the path in main. Only the native dialog may display it.
           try {
-            const confirm = owner.confirmSave;
-            const accepted =
-              !confirm ||
-              confirm({
-                type: 'question',
-                title,
-                message: italian
-                  ? 'Salvare il file e sostituirlo se esiste già?'
-                  : 'Save the file and replace it if it already exists?',
-                detail: item.getSavePath(),
-                buttons: italian ? ['Annulla', 'Salva'] : ['Cancel', 'Save'],
-                defaultId: 0,
-                cancelId: 0,
-                noLink: true,
-              }) === 1;
-            if (!accepted || !owner.canStart()) this.cancel(source, id);
-            else if (confirm) {
-              setImmediate(() => {
-                if (
-                  this.active.get(source)?.id === id &&
-                  !interrupted &&
-                  item.isPaused() &&
-                  item.getState() === 'progressing'
-                )
-                  item.resume();
-              });
-            }
+            // Only native UI sees the destination. A synchronous confirmation
+            // can process lock or tunnel events before it returns.
+            if (!owner.canStart()) return this.cancel(source, id);
+            if (!confirm) return;
+            if (!confirm(target) || !owner.canStart()) return this.cancel(source, id);
+            setImmediate(() => {
+              if (this.guests.get(source)?.active?.id !== id || interrupted) return;
+              if (!owner.canStart()) return this.cancel(source, id);
+              if (item.isPaused() && item.getState() === 'progressing') item.resume();
+            });
           } catch {
             interrupted = true;
             this.cancel(source, id);
@@ -239,8 +240,8 @@ export class WebBrowserDownloads {
         });
         item.once('done', (_event, state) => {
           closeDialog();
-          this.active.delete(source);
-          if (this.guests.get(source) !== owner) return;
+          guestState.active = undefined;
+          if (this.guests.get(source) !== guestState) return;
           const status = interrupted || state === 'interrupted' ? 'failed' : state;
           if (status === 'completed') {
             const target = item.getSavePath();
@@ -258,31 +259,28 @@ export class WebBrowserDownloads {
           } else entry.info = { ...entry.info, status };
           this.publish(source);
         });
-        this.active.set(source, { item, id });
-        entries.unshift(entry);
-        entries.splice(20);
-        this.publish(source);
+        guestState.active = { item, id };
       } catch {
-        this.active.delete(source);
+        guestState.active = undefined;
         closeDialog();
         event.preventDefault();
         entry.info = { ...entry.info, status: 'failed' };
-        if (!entries.includes(entry)) entries.unshift(entry);
-        entries.splice(20);
-        this.publish(source);
       }
+      entries.unshift(entry);
+      entries.splice(20);
+      this.publish(source);
     });
   }
 
   cancel(contents: WebContents, id?: string): void {
-    const transfer = this.active.get(contents);
+    const transfer = this.guests.get(contents)?.active;
     if (transfer && (!id || id === transfer.id)) transfer.item.cancel();
   }
 
   // A locked workspace or a switch to an isolated certificate guest retires
   // every file capability, even if Chromium keeps the original guest alive.
   clear(contents: WebContents): void {
-    const entries = this.history.get(contents);
+    const entries = this.guests.get(contents)?.entries;
     if (entries?.length) {
       entries.length = 0;
       this.publish(contents);
@@ -291,8 +289,8 @@ export class WebBrowserDownloads {
   }
 
   remove(contents: WebContents): void {
+    const active = this.guests.get(contents)?.active;
     this.guests.delete(contents);
-    this.history.delete(contents);
-    this.cancel(contents);
+    active?.item.cancel();
   }
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"time"
 )
 
 func main() {
@@ -85,6 +86,7 @@ func serveDownloads(w http.ResponseWriter, r *http.Request) {
 			<a id="blob" download="generated.txt">Generated</a>
 			<a id="data" download="inline.txt" href="data:text/plain,inline">Data</a>
 			<a id="slow" href="slow">Slow</a>
+			<a id="stream" href="stream">Stream</a>
 			<a id="error" href="error">Error</a>
 			<script>document.getElementById('blob').href = URL.createObjectURL(new Blob(['generated'], {type: 'text/plain'}))</script>`)
 		return
@@ -102,12 +104,31 @@ func serveDownloads(w http.ResponseWriter, r *http.Request) {
 	if name != "bytes.bin" {
 		w.Header().Set("Content-Disposition", `attachment; filename="backup.bin"`)
 	}
-	if name == "slow" || name == "error" {
+	if name == "slow" || name == "stream" || name == "error" {
 		w.Header().Set("Content-Length", "1048576")
-		w.Write(make([]byte, 65536))
-		w.(http.Flusher).Flush()
-		if name == "slow" {
-			<-r.Context().Done()
+		// Keep the response moving after Chromium opens the picker. An initial
+		// buffered chunk alone may leave getReceivedBytes() at zero.
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		chunk := make([]byte, 65536)
+		for i := byte(0); i < 16; i++ {
+			chunk[0] = i
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			if name == "error" {
+				return
+			}
+			if name == "slow" && i == 14 {
+				<-r.Context().Done()
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-tick.C:
+			}
 		}
 		return
 	}

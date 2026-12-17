@@ -830,6 +830,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           assert.equal(forwarded.vpn.status, 'disconnected');
           assert.equal(manager.surfaces.has('direct'), true);
           manager.close('forwarder');
+          assert.equal(directDownloads, 0, 'No delayed direct retries after tunnel loss');
           await waitFor(async () => (await forwarderSession.resolveProxy(origin + '/help')) === 'SOCKS5 127.0.0.1:0', 'Retired forwarder proxy');
         } finally {
           manager.closeForWindow(owner);

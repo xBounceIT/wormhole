@@ -226,6 +226,34 @@ test('confirmation defaults to cancel, keeps paths native, and resumes only a li
   assert.ok(!JSON.stringify(updates).includes('/chosen/'));
 });
 
+test('a revoked transfer cannot resume between native confirmation and the next event loop turn', async () => {
+  const { start, guest, lock, updates } = setup();
+  guest.confirmSave = () => 1;
+  const transfer = start();
+  transfer.select();
+  lock();
+  await setImmediate();
+  assert.equal(transfer.item.isPaused(), true);
+  assert.equal(updates.at(-1)?.status, 'cancelled');
+});
+
+test('detaching a guest prevents resume even if Chromium has not sent the final cancellation event', async () => {
+  const { start, guest, source, downloads } = setup();
+  guest.confirmSave = () => 1;
+  let cancelled = false;
+  const transfer = start({
+    cancel: () => {
+      cancelled = true;
+    },
+  });
+  transfer.select();
+  downloads.remove(source);
+  await setImmediate();
+  assert.ok(cancelled);
+  assert.equal(transfer.item.isPaused(), true);
+  transfer.item.emit('done', {}, 'cancelled');
+});
+
 test('locking while the picker is open cancels before any confirmation', async () => {
   const { start, guest, dialogs, updates, lock } = setup();
   let asked = false;

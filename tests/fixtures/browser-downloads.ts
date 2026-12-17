@@ -69,6 +69,7 @@ export async function exerciseDownloads({
       });
       // Emulate the OS answer *after* Wormhole has configured the picker.
       // Production code must never set a destination on the user's behalf.
+      let inProgress: Electron.DownloadItem | undefined;
       contents.session.on('will-download', (event, item) => {
         if (event.defaultPrevented) return;
         const options = item.getSaveDialogOptions();
@@ -76,8 +77,12 @@ export async function exerciseDownloads({
         assert.ok(options.title);
         assert.ok(!options.title?.includes('https:'));
         prompts.push(basename(options.defaultPath!));
-        if (destination) item.setSavePath(destination);
-        else item.cancel();
+        if (!destination) return item.cancel();
+        item.setSavePath(destination);
+        inProgress = item;
+        item.once('done', () => {
+          inProgress = undefined;
+        });
       });
       const click = async (id: string, gesture = true) => {
         await contents.executeJavaScript(
@@ -104,6 +109,17 @@ export async function exerciseDownloads({
             { cause: error },
           );
         });
+        if (status === 'saving') {
+          // Disconnect, cancel or close only after Chromium has actually received
+          // bytes over the tunnel, not just after the picker became visible.
+          await waitFor(
+            () =>
+              inProgress?.getSavePath() === destination &&
+              !inProgress.isPaused() &&
+              inProgress.getReceivedBytes() > 0,
+            'Active transfer for ' + file,
+          );
+        }
         assert.equal(contents.getURL(), address, 'Downloads leave the page in place');
       };
       return { contents, click, save };
@@ -141,6 +157,10 @@ export async function exerciseDownloads({
   assert.equal(readFileSync(join(directory, 'generated.txt'), 'utf8'), 'generated');
   await one.save('data', 'inline.txt');
   assert.equal(readFileSync(join(directory, 'inline.txt'), 'utf8'), 'inline');
+  await one.save('stream', 'stream.bin');
+  const expected = Buffer.alloc(1048576);
+  for (let index = 0; index < 16; index++) expected[index * 65536] = index;
+  assert.deepEqual(readFileSync(join(directory, 'stream.bin')), expected);
   await one.save('error', 'broken.bin', 'failed');
   await one.save('attachment', 'retry.bin');
   assert.deepEqual(readFileSync(join(directory, 'retry.bin')), bytes('one'));
@@ -162,6 +182,7 @@ export async function exerciseDownloads({
     'inline.txt',
     'renamed.bin',
     'retry.bin',
+    'stream.bin',
   ]);
   await one.save('slow', 'cancel.bin', 'saving');
   assert.equal(
@@ -176,6 +197,12 @@ export async function exerciseDownloads({
   await one.command('new-tab');
   await one.command('navigate', { url: one.address });
   const sibling = await one.page();
+  assert.equal(await one.command('trash-download', notice), false, 'Inactive tab');
+  assert.equal(
+    await one.command('reveal-download', { ...notice, tabId: one.state().id }),
+    false,
+    'Other tab',
+  );
   await sibling.save('slow', 'close.bin', 'saving');
   await one.command('close-tab', { tabId: one.state().id });
   await waitFor(() => sibling.contents.isDestroyed(), 'Sibling closed');
