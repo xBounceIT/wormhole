@@ -354,13 +354,6 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
         const manager = new WebSurfaceManager();
         try {
           await owner.loadURL('data:text/html,<title>Browser owner</title>');
-          const { exerciseDownloads } = require(${JSON.stringify(fileURLToPath(new URL('./fixtures/browser-downloads.ts', import.meta.url)))});
-          await exerciseDownloads({
-            manager, owner, waitFor, fixtureRoot, downloadPort, disconnect: () => exitSocks(),
-          });
-          assert.deepEqual(shellOpens, [], 'Browser downloads never launch files or external handlers');
-          assert.ok(tunneledDownloads >= 2);
-          assert.equal(directDownloads, 0);
           const tlsAddress = 'https://appliance.test:' + tlsPort + '/';
           const certificateErrors = new Set();
           app.on('certificate-error', (_event, contents, url, error) => {
@@ -395,6 +388,9 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
               exitSocks();
               await waitFor(() => tlsBrowser.vpn.status === 'disconnected');
               await waitFor(() => contents.isDestroyed(), 'VPN disconnect retires the approved guest');
+              // Revoking an exception also starts a blank navigation in the strict guests.
+              // Let those navigations settle before exercising a fresh TLS request.
+              await waitFor(() => tlsBrowser.tabs.all().every(view => !view.webContents.isLoadingMainFrame()), 'Strict guests settle after disconnect');
               assert.ok(tlsBrowser.tabs.snapshot('vpn').tabs.every(tab => !tab.certificateException && !tab.certificateWarning));
               assert.equal(await manager.command(owner, { sessionId, operation: 'reconnect-vpn' }), true);
               await manager.command(owner, { sessionId, operation: 'navigate', url: tlsAddress });
@@ -418,6 +414,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             manager.close(sessionId);
           }
           assert.ok(proxied.includes('appliance.test'));
+          const { exerciseDownloads } = require(${JSON.stringify(fileURLToPath(new URL('./fixtures/browser-downloads.ts', import.meta.url)))});
+          await exerciseDownloads({
+            manager, owner, waitFor, fixtureRoot, downloadPort, disconnect: () => exitSocks(),
+          });
+          assert.deepEqual(shellOpens, [], 'Browser downloads never launch files or external handlers');
+          assert.ok(tunneledDownloads >= 2);
+          assert.equal(directDownloads, 0);
           for (const route of ['direct', 'vpn']) {
             const sessionId = 'unsaved-' + route;
             const address = 'http://' + (route === 'vpn' ? 'gateway.internal' : '127.0.0.1') + ':' + targetPort;
