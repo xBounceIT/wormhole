@@ -545,6 +545,28 @@
     @apply bg-background font-sans text-foreground antialiased;
   }
 
+  /* Keep the same Geist outlines and weights as Windows. Avoid pixel snapping
+     small labels on Linux and let macOS choose its native smoothing. */
+  :root[data-platform='linux'] body {
+    text-rendering: geometricPrecision;
+  }
+
+  /* Chromium resets text rendering on form controls, including tree buttons. */
+  :root[data-platform='linux'] :where(button, input, select, textarea) {
+    text-rendering: inherit;
+  }
+
+  :root[data-platform='darwin'] body {
+    -webkit-font-smoothing: auto;
+  }
+
+  /* Preserve the SSH and serial terminals and other monospace content. */
+  :root:is([data-platform='linux'], [data-platform='darwin'])
+    :where(.xterm, .terminal-scrollbar, .font-mono, code, pre, samp, kbd:not(.font-sans)) {
+    text-rendering: auto;
+    -webkit-font-smoothing: antialiased;
+  }
+
   button:not(:disabled),
   [role='button']:not(:disabled) {
     @apply cursor-pointer;

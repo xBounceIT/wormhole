@@ -318,12 +318,38 @@ window.runSidebarTests = async (handleOnly = false) => {
 
   // Keep interaction regressions fast; exercise actual motion separately below.
   await React.act(async () => window.sidebarReducedMotion(true));
+  const originalSmoothing = getComputedStyle(document.body).getPropertyValue(
+    '-webkit-font-smoothing',
+  );
   // Exercise the real titlebar with each platform, including browser-preview fallback.
   for (const platform of ['darwin', 'win32', 'linux', undefined]) {
+    if (platform) document.documentElement.dataset.platform = platform;
+    else delete document.documentElement.dataset.platform;
+    for (const className of ['font-mono', 'xterm', 'terminal-scrollbar']) {
+      const probe = document.createElement(className === 'font-mono' ? 'textarea' : 'div');
+      probe.className = className;
+      document.body.append(probe);
+      const style = getComputedStyle(probe);
+      assert.equal(style.textRendering, 'auto');
+      assert.equal(style.getPropertyValue('-webkit-font-smoothing'), originalSmoothing);
+      probe.remove();
+    }
     for (const pinned of [true, false]) {
       await mount(pinned, 320, { platform });
       const header = query('header');
       const title = query('header span');
+      const rendering = platform === 'linux' ? 'geometricprecision' : 'auto';
+      const smoothing = platform === 'darwin' ? 'auto' : originalSmoothing;
+      for (const label of [
+        title,
+        query('nav button'),
+        query('input[aria-label="Search connections"]'),
+      ]) {
+        const style = getComputedStyle(label);
+        assert.match(style.fontFamily, /^"?Geist Variable"?/);
+        assert.equal(style.textRendering, rendering);
+        assert.equal(style.getPropertyValue('-webkit-font-smoothing'), smoothing);
+      }
       const content = pin().parentElement!;
       const nativeTitlebarHeight = platform === 'darwin' ? 28 : 0;
       const headerBounds = header.getBoundingClientRect();
