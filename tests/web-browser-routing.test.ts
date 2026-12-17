@@ -128,6 +128,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
         openPath: () => shellOpens.push('path'),
         openExternal: () => shellOpens.push('external'),
         showItemInFolder: () => shellOpens.push('folder'),
+        trashItem: async () => shellOpens.push('trash'),
       };
       const confirmBrowserDownload = (_owner, options) => {
         assert.equal(options.defaultId, 0);

@@ -241,3 +241,22 @@ test('deferred popup dismissal cannot close a popup owned by a replacement sessi
   assert.equal(closed, false, 'a stale command must not dismiss the new session popup');
   assert.equal(harness.factor(), 1);
 });
+
+test('absolute toolbar zoom is bounded, aligned to tens, scoped to the current tab and resettable', async () => {
+  const h = commandHarness();
+  const command = { operation: 'set-zoom' as const, sessionId: 'session', tabId: 'page' };
+  for (const zoomPercent of [0, 45, 51, 301, NaN, '100', undefined])
+    assert.equal(isWebBrowserCommand({ ...command, zoomPercent }), false);
+  for (const zoomPercent of [50, 130, 300, 100]) {
+    const request = { ...command, zoomPercent };
+    assert.ok(isWebBrowserCommand(request));
+    assert.equal(await h.manager.command(h.owner, request), true);
+    assert.equal(h.factor(), zoomPercent / 100);
+  }
+  assert.equal(
+    await h.manager.command(h.owner, { ...command, zoomPercent: 150, tabId: 'stale' }),
+    false,
+  );
+  assert.equal(h.factor(), 1);
+  assert.deepEqual(h.operations, []);
+});

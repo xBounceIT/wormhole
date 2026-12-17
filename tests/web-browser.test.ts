@@ -16,6 +16,9 @@ test('connection browser tabs, navigation, VPN status and recovery work in Chrom
   const source = readFileSync(new URL('../src/components/WebSurface.tsx', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from ['"][^'"]+['"];\r?\n/gm, '')
     .replace(/^export /gm, '');
+  const tools = readFileSync(new URL('../src/components/BrowserTools.tsx', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"];\r?\n/gm, '')
+    .replace(/^export /gm, '');
   const scroll = readFileSync(
     new URL('../src/horizontal-scroll.ts', import.meta.url),
     'utf8',
@@ -32,7 +35,7 @@ test('connection browser tabs, navigation, VPN status and recovery work in Chrom
     .replace('<WebSurface ', '<DeferredWebSurface ');
   assert.ok(deferredSession.includes('function BrowserSessionSurface('));
   const transformed = await transformWithOxc(
-    `${scroll}\n${transition}\n${source}\n${deferredSession}`,
+    `${scroll}\n${transition}\n${tools}\n${source}\n${deferredSession}`,
     'web-browser.tsx',
     {
       jsx: { runtime: 'classic' },
@@ -67,7 +70,8 @@ test('connection browser tabs, navigation, VPN status and recovery work in Chrom
     const assert = require('node:assert/strict');
     // data: fixtures lack the secure origin used by the app's file:/localhost renderer.
     crypto.randomUUID = require('node:crypto').randomUUID;
-    const { AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookmarkPlus, ShieldAlert, Download, Globe, KeyRound, LoaderCircle, LockKeyhole, Plus, RefreshCcw, Shield, ShieldCheck, X } = require(${JSON.stringify(require.resolve('lucide-react'))});
+    const {Popover}=require(${JSON.stringify(require.resolve('radix-ui'))});
+    const { FileText, FolderOpen, Minus, Trash2, ZoomIn, AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookmarkPlus, ShieldAlert, Download, Globe, KeyRound, LoaderCircle, LockKeyhole, Plus, RefreshCcw, Shield, ShieldCheck, X } = require(${JSON.stringify(require.resolve('lucide-react'))});
     const bitwardenIcon = ${JSON.stringify(`data:image/png;base64,${readFileSync(new URL('../Assets/Bitwarden/bitwarden-icon.png', import.meta.url)).toString('base64')}`)};
     const Button = ({ size, variant, ...props }) => React.createElement('button', props);
     const TextTooltip = ({ text, children }) => React.cloneElement(children, { 'data-test-tooltip': text });

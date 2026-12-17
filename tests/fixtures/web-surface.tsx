@@ -69,6 +69,20 @@ export async function runWebSurfaceTests() {
     id: 'session',
     protocol: 'https' as const,
     host: 'appliance.local',
+    webBrowser: {
+      activeTabId: 'native-tab',
+      route: 'direct' as const,
+      tabs: [
+        {
+          id: 'native-tab',
+          title: 'Demo',
+          url: 'https://appliance.local',
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false,
+        },
+      ],
+    },
     status: 'connected' as const,
   };
   const render = async (props = {}) => {
@@ -94,9 +108,22 @@ export async function runWebSurfaceTests() {
     await Promise.all(pending.splice(0));
   };
 
+  const italian = /^it(?:-|$)/i.test(navigator.language);
+  const zoom = italian ? 'Zoom pagina' : 'Page zoom';
+  const increase = italian ? 'Aumenta zoom' : 'Zoom in';
+  const decrease = italian ? 'Riduci zoom' : 'Zoom out';
+  const close = italian ? 'Chiudi' : 'Close';
+  const downloads = italian ? 'Download' : 'Downloads';
   await render();
-  assert.equal(button('Decrease text size').disabled, false);
-  assert.equal(button('Increase text size').disabled, false);
+  assert.equal(button(zoom).disabled, false);
+  assert.equal(button(downloads).disabled, false);
+  assert.equal(button('Decrease text size'), null);
+  await click(zoom);
+  const slider = document.querySelector<HTMLInputElement>('input[type="range"]')!;
+  assert.equal(document.activeElement, slider);
+  assert.equal(slider.step, '10');
+  assert.equal(slider.min, '50');
+  assert.equal(slider.max, '300');
   const pageCanvas = document.querySelector<HTMLElement>('[aria-label="Web browser canvas"]');
   assert.ok(pageCanvas);
   assert.equal(
@@ -105,21 +132,78 @@ export async function runWebSurfaceTests() {
     'the browser page content keeps square corners',
   );
   assert.equal(getComputedStyle(pageCanvas).borderBottomRightRadius, '0px');
-  await click('Decrease text size');
+  await click(decrease);
   assert.equal((await readWebZoom()).pageFactor, 0.9);
-  await click('Increase text size');
+  await click(increase);
   assert.equal((await readWebZoom()).pageFactor, 1);
-  await click('Increase text size');
+  await click(increase);
   assert.deepEqual(await readWebZoom(), {
     pageFactor: 1.1,
     workspaceFactor: 1,
     navigationCount: 0,
   });
-  assert.deepEqual(commands, [
-    { sessionId: 'session', operation: 'zoom-out' },
-    { sessionId: 'session', operation: 'zoom-in' },
-    { sessionId: 'session', operation: 'zoom-in' },
-  ]);
+  assert.deepEqual(
+    commands,
+    [90, 100, 110].map((zoomPercent) => ({
+      sessionId: 'session',
+      operation: 'set-zoom',
+      tabId: 'native-tab',
+      zoomPercent,
+    })),
+  );
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '170');
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await Promise.all(pending.splice(0));
+  assert.equal((await readWebZoom()).pageFactor, 1.7);
+  const reset = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) => button.textContent === (italian ? 'Ripristina' : 'Reset'),
+  )!;
+  await act(async () => reset.click());
+  await Promise.all(pending.splice(0));
+  assert.equal((await readWebZoom()).pageFactor, 1);
+  await click(increase);
+  await click(close);
+  // A long history must scroll inside the browser pane, even with unbroken names.
+  const host = document.getElementById('root')!;
+  const original = host.style.cssText;
+  host.style.cssText = 'width: 280px; height: 260px';
+  const entries = Array.from({ length: 20 }, (_, index) => ({
+    id: String(index),
+    name: 'x'.repeat(150) + index + '.txt',
+    status: 'completed',
+  }));
+  await render({
+    session: {
+      ...session,
+      webBrowser: {
+        ...session.webBrowser,
+        tabs: [{ ...session.webBrowser.tabs[0], downloads: entries }],
+      },
+    },
+  });
+  await click(downloads);
+  await act(async () => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  const popup = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const pane = host.querySelector('.connection-browser')!.getBoundingClientRect();
+  const bounds = popup.getBoundingClientRect();
+  assert.ok(bounds.width > 0 && bounds.height > 0);
+  assert.ok(bounds.left >= pane.left && bounds.right <= pane.right);
+  assert.ok(bounds.top >= pane.top && bounds.bottom <= pane.bottom);
+  const list = popup.querySelector('ul')!;
+  assert.equal(list.children.length, 20);
+  assert.ok(list.scrollHeight > list.clientHeight && list.clientHeight > 0);
+  assert.equal(list.scrollWidth, list.clientWidth);
+  assert.ok(popup.contains(document.activeElement));
+  await click(close);
+  assert.equal(document.activeElement, button(downloads));
+  host.style.cssText = original;
+  const commandCount = commands.length;
 
   for (const props of [
     { isActive: false },
@@ -129,18 +213,18 @@ export async function runWebSurfaceTests() {
     })),
   ]) {
     await render(props);
-    assert.equal(button('Decrease text size').disabled, true);
-    assert.equal(button('Increase text size').disabled, true);
-    await click('Decrease text size');
-    await click('Increase text size');
+    assert.equal(button(zoom).disabled, true);
+    assert.equal(button(downloads).disabled, true);
+    await click(zoom);
+    await click(downloads);
   }
-  assert.equal(commands.length, 3, 'disabled controls must not send zoom commands');
+  assert.equal(commands.length, commandCount, 'disabled controls must not send zoom commands');
 
   // A failed or closed session has no live page, so the toolbar must stay out of the way.
   for (const status of ['failed', 'closed'] as const) {
     await render({ session: { ...session, status, error: 'VPN tunnel failed' } });
     assert.equal(button('Reload'), null, `${status}: no navigation toolbar`);
-    assert.equal(button('Decrease text size'), null, `${status}: no zoom controls`);
+    assert.equal(button(zoom), null, `${status}: no zoom controls`);
     assert.equal(document.querySelector('.browser-tab-rail'), null, `${status}: no tab rail`);
     assert.equal(document.querySelector('header'), null, `${status}: no address header`);
     const canvas = document.querySelector('[aria-label="Web browser canvas"]');
@@ -159,8 +243,8 @@ export async function runWebSurfaceTests() {
       .querySelector('[data-connection-transition="exit"]')
       ?.dispatchEvent(new Event('animationend', { bubbles: true }));
   });
-  assert.equal(button('Decrease text size'), null);
-  assert.equal(button('Increase text size'), null);
+  assert.equal(button(zoom), null);
+  assert.equal(button(downloads), null);
   assert.ok(button('Reload'), 'existing HTTP navigation remains available');
 
   await render({
@@ -175,8 +259,11 @@ export async function runWebSurfaceTests() {
   await click('Close Bitwarden');
   assert.equal(popupCommands.at(-1), 'close');
   assert.equal((await readWebZoom()).pageFactor, 1.1, 'rerendering preserves page zoom');
+  await render();
   rejectCommand = true;
-  await click('Increase text size');
+  await click(zoom);
+  await click(increase);
+  await click(close);
   assert.match(document.querySelector('[role="alert"]').textContent, /Browser command unavailable/);
   assert.equal((await readWebZoom()).pageFactor, 1.1, 'failed commands preserve native zoom');
 

@@ -352,7 +352,7 @@ export type WebBrowserTabState = {
   canGoForward: boolean;
   error?: string;
   resourceUnavailable?: boolean;
-  download?: BrowserDownload;
+  downloads?: BrowserDownload[];
   certificateWarning?: BrowserCertificateWarning;
   certificateException?: boolean;
   favicon?: string;
@@ -360,6 +360,7 @@ export type WebBrowserTabState = {
 
 export type WebBrowserState = {
   activeTabId: string;
+  zoomPercent?: number;
   tabs: WebBrowserTabState[];
   route: 'direct' | 'vpn';
   tunnel?: { name: string; kind: string };
@@ -378,7 +379,10 @@ export type WebBrowserCommand = {
     | 'zoom-out'
     | 'new-tab'
     | 'close-tab'
-    | 'close-download'
+    | 'set-zoom'
+    | 'cancel-download'
+    | 'reveal-download'
+    | 'trash-download'
     | 'select-tab'
     | 'reconnect-vpn'
     | 'certificate-back'
@@ -387,6 +391,7 @@ export type WebBrowserCommand = {
   tabId?: string;
   warningId?: string;
   downloadId?: string;
+  zoomPercent?: number;
   url?: string;
 };
 
@@ -455,7 +460,7 @@ export class WebBrowserTabs<T> {
     const entry = this.entries.get(id);
     if (entry) {
       entry.surface = surface;
-      entry.state.download = undefined;
+      entry.state.downloads = undefined;
     }
   }
 
@@ -491,12 +496,31 @@ export function isWebBrowserCommand(value: unknown): value is WebBrowserCommand 
   if (typeof request.sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(request.sessionId)) {
     return false;
   }
-  if (request.operation === 'close-download') {
+  if (request.operation === 'set-zoom') {
     return (
       typeof request.tabId === 'string' &&
       /^[a-zA-Z0-9_-]{1,128}$/.test(request.tabId) &&
+      typeof request.zoomPercent === 'number' &&
+      request.zoomPercent >= 50 &&
+      request.zoomPercent <= 300 &&
+      request.zoomPercent % 10 === 0
+    );
+  }
+  if (
+    request.operation === 'cancel-download' ||
+    request.operation === 'reveal-download' ||
+    request.operation === 'trash-download'
+  ) {
+    return (
+      typeof request.tabId === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(request.tabId) &&
+      Object.keys(request).every((key) =>
+        ['sessionId', 'operation', 'tabId', 'downloadId'].includes(key),
+      ) &&
       typeof request.downloadId === 'string' &&
-      /^[a-f0-9-]{36}$/.test(request.downloadId)
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+        request.downloadId,
+      )
     );
   }
   if (request.operation === 'select-tab' || request.operation === 'close-tab') {

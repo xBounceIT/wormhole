@@ -87,16 +87,17 @@ export async function exerciseDownloads({
       };
       const save = async (id: string, file?: string, status = 'completed') => {
         destination = file ? join(directory, file) : undefined;
-        const previous = state().download?.id;
+        const previous = state().downloads?.[0]?.id;
         await click(id);
         await waitFor(
-          () => state().download?.id !== previous && state().download?.status === status,
+          () =>
+            state().downloads?.[0]?.id !== previous && state().downloads?.[0]?.status === status,
           id + ' ' + status,
         ).catch((error) => {
           throw new Error(
             id +
               ' final state ' +
-              state().download?.status +
+              state().downloads?.[0]?.status +
               ' after ' +
               prompts.length +
               ' prompts',
@@ -143,13 +144,17 @@ export async function exerciseDownloads({
   await one.save('error', 'broken.bin', 'failed');
   await one.save('attachment', 'retry.bin');
   assert.deepEqual(readFileSync(join(directory, 'retry.bin')), bytes('one'));
-  const notice = { tabId: one.state().id, downloadId: one.state().download.id };
+  const notice = { tabId: one.state().id, downloadId: one.state().downloads[0].id };
   assert.equal(
-    await one.command('close-download', { ...notice, downloadId: crypto.randomUUID() }),
+    await one.command('cancel-download', { ...notice, downloadId: crypto.randomUUID() }),
     false,
   );
-  assert.equal(await one.command('close-download', notice), true);
-  assert.equal(one.state().download, undefined);
+  assert.equal(await one.command('cancel-download', notice), false);
+  assert.equal(one.state().downloads[0].name, 'retry.bin');
+  assert.ok(
+    one.state().downloads.some((entry: { name: string }) => entry.name === 'generated.txt'),
+  );
+  assert.ok(!JSON.stringify(one.state().downloads).includes(directory));
   const complete = readdirSync(directory).sort();
   assert.deepEqual(complete, [
     'bytes.bin',
@@ -160,13 +165,13 @@ export async function exerciseDownloads({
   ]);
   await one.save('slow', 'cancel.bin', 'saving');
   assert.equal(
-    await one.command('close-download', {
+    await one.command('cancel-download', {
       tabId: one.state().id,
-      downloadId: one.state().download.id,
+      downloadId: one.state().downloads[0].id,
     }),
     true,
   );
-  await waitFor(() => one.state().download.status === 'cancelled', 'Cancel active download');
+  await waitFor(() => one.state().downloads[0].status === 'cancelled', 'Cancel active download');
   const firstTabId = one.state().id;
   await one.command('new-tab');
   await one.command('navigate', { url: one.address });
@@ -175,11 +180,22 @@ export async function exerciseDownloads({
   await one.command('close-tab', { tabId: one.state().id });
   await waitFor(() => sibling.contents.isDestroyed(), 'Sibling closed');
   assert.equal(one.state().id, firstTabId);
-  assert.equal(one.state().download.status, 'cancelled');
+  assert.equal(one.state().downloads[0].status, 'cancelled');
 
   const two = await open('two');
   assert.notEqual(one.contents.session, two.contents.session);
   await two.save('attachment', 'second.bin');
+  assert.equal(await two.command('trash-download', { ...notice, tabId: two.state().id }), false);
+  assert.equal(await two.command('reveal-download', { ...notice, tabId: two.state().id }), false);
+  // A real completed record becomes unusable after its file is changed on disk.
+  const previous = join(directory, 'retry.bin');
+  writeFileSync(previous, 'replacement');
+  assert.equal(await one.command('trash-download', notice), false);
+  assert.equal(
+    one.state().downloads.find((entry: { id: string }) => entry.id === notice.downloadId)?.status,
+    'unavailable',
+  );
+  assert.equal(readFileSync(previous, 'utf8'), 'replacement');
   await one.save('attachment', 'first.bin');
   assert.deepEqual(readFileSync(join(directory, 'second.bin')), bytes('two'));
   assert.deepEqual(readFileSync(join(directory, 'first.bin')), bytes('one'));

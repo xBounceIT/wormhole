@@ -14,7 +14,6 @@ import {
   ArrowLeft,
   ArrowRight,
   BookmarkPlus,
-  Download,
   Globe,
   LoaderCircle,
   LockKeyhole,
@@ -29,6 +28,7 @@ import { Button } from '@/components/ui/button';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { keepHorizontalItemVisible } from '@/horizontal-scroll';
 import { BrowserActionsContext } from '../browser-bookmarks';
+import { BrowserTools, type BrowserTool } from './BrowserTools';
 import { BrowserBookmarkBar } from './BrowserBookmarks';
 import {
   BrowserConnectionLoading,
@@ -51,9 +51,15 @@ type WebSessionSurface = BrowserLoadingSession & {
 };
 
 type BrowserTab = WormholeWebBrowserState['tabs'][number];
-type BrowserCommand = (
+export type BrowserCommand = (
   operation: Parameters<NonNullable<Window['wormhole']>['commandWebSession']>[0]['operation'],
-  details?: { tabId?: string; warningId?: string; downloadId?: string; url?: string },
+  details?: {
+    tabId?: string;
+    warningId?: string;
+    downloadId?: string;
+    zoomPercent?: number;
+    url?: string;
+  },
 ) => void;
 
 type WebSurfaceProps = {
@@ -136,6 +142,8 @@ function WebSurfaceContent({
   connectionCovered,
   onReconnect,
 }: WebSurfaceProps & { connectionCovered: boolean }) {
+  const boundary = useRef<HTMLElement>(null);
+  const [tool, setTool] = useState<BrowserTool>();
   const tabListRef = useRef<HTMLDivElement>(null);
   const bitwardenButtonRef = useRef<HTMLButtonElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
@@ -168,16 +176,26 @@ function WebSurfaceContent({
   const [address, setAddress] = useState(initialAddress);
   const [commandError, setCommandError] = useState('');
   const pageKey = `${session.id}:${tab?.id ?? ''}`;
+  const toolsOpen = ready && !!tool;
+  // The native guest paints above the renderer. Keep its last frame behind the popup.
   const { surfaceRef, preview } = useWebSurfaceBounds({
     sessionId: session.id,
     pageKey,
     available,
-    visible,
-    showPreview,
+    visible: visible && !toolsOpen,
+    showPreview: showPreview || (visible && toolsOpen && captureWhenOccluded),
     captureWhenOccluded,
   });
 
   const [navigation, setNavigation] = useState({ pageKey, currentAddress });
+  if (
+    tool &&
+    (!ready ||
+      navigation.pageKey !== pageKey ||
+      bitwardenOpen ||
+      (tool === 'zoom' && (!visible || vpnInterrupted)))
+  )
+    setTool(undefined);
   if (navigation.pageKey !== pageKey || navigation.currentAddress !== currentAddress) {
     setNavigation({ pageKey, currentAddress });
     setAddress(initialAddress);
@@ -260,6 +278,7 @@ function WebSurfaceContent({
 
   return (
     <section
+      ref={boundary}
       aria-label="Connection browser"
       className="connection-browser @container relative flex h-full min-h-0 flex-col overflow-hidden bg-[var(--browser-toolbar)]"
       onKeyDown={(event) => {
@@ -296,6 +315,9 @@ function WebSurfaceContent({
             <BrowserVpnStatus session={session} tab={tab} ready={ready} command={command} />
           </div>
           <BrowserNavigationToolbar
+            boundary={boundary}
+            tool={tool}
+            setTool={setTool}
             ready={ready}
             tab={tab}
             session={session}
@@ -325,14 +347,6 @@ function WebSurfaceContent({
               }}
             />
           ) : null}
-          {tab?.download ? (
-            <BrowserDownloadNotice
-              download={tab.download}
-              onClose={() =>
-                command('close-download', { tabId: tab.id, downloadId: tab.download?.id })
-              }
-            />
-          ) : null}
           {commandError ? (
             <p
               className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive"
@@ -360,55 +374,6 @@ function WebSurfaceContent({
         onReconnect={onReconnect}
       />
     </section>
-  );
-}
-
-function BrowserDownloadNotice({
-  download,
-  onClose,
-}: {
-  download: NonNullable<BrowserTab['download']>;
-  onClose: () => void;
-}) {
-  const italian = /^it(?:-|$)/i.test(navigator.language);
-  const messages = italian
-    ? {
-        saving: 'Download in corso…',
-        completed: 'Download completato',
-        cancelled: 'Download annullato',
-        failed: 'Download non riuscito. Riprova dalla pagina.',
-      }
-    : {
-        saving: 'Downloading…',
-        completed: 'Download complete',
-        cancelled: 'Download cancelled',
-        failed: 'Download failed. Try again from the page.',
-      };
-  const failed = download.status === 'failed';
-  return (
-    <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border bg-background px-3 text-xs">
-      {failed ? (
-        <AlertCircle className="size-4 text-destructive" />
-      ) : (
-        <Download className="size-4" />
-      )}
-      <span role={failed ? 'alert' : 'status'} className="flex-1">
-        {messages[download.status]}
-      </span>
-      {download.status === 'saving' ? (
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          {italian ? 'Annulla' : 'Cancel'}
-        </Button>
-      ) : (
-        <ToolbarButton
-          disabled={false}
-          label={italian ? 'Chiudi avviso' : 'Dismiss download'}
-          onClick={onClose}
-        >
-          <X />
-        </ToolbarButton>
-      )}
-    </div>
   );
 }
 
@@ -471,6 +436,9 @@ function BrowserCanvas({
 }
 
 function BrowserNavigationToolbar({
+  boundary,
+  tool,
+  setTool,
   ready,
   tab,
   session,
@@ -489,6 +457,9 @@ function BrowserNavigationToolbar({
   bitwardenOpen,
   toggleBitwarden,
 }: {
+  boundary: RefObject<HTMLElement | null>;
+  tool: BrowserTool | undefined;
+  setTool: (tool?: BrowserTool) => void;
   ready: boolean;
   tab: BrowserTab | undefined;
   session: WebSessionSurface;
@@ -539,26 +510,16 @@ function BrowserNavigationToolbar({
         </ToolbarButton>
       ) : null}
       {session.protocol === 'https' ? (
-        <div className="flex shrink-0 items-center gap-0.5">
-          <ToolbarButton
-            disabled={!visible}
-            label="Decrease text size"
-            onClick={() => command('zoom-out')}
-          >
-            <span aria-hidden="true" className="text-xs font-semibold">
-              A−
-            </span>
-          </ToolbarButton>
-          <ToolbarButton
-            disabled={!visible}
-            label="Increase text size"
-            onClick={() => command('zoom-in')}
-          >
-            <span aria-hidden="true" className="text-xs font-semibold">
-              A+
-            </span>
-          </ToolbarButton>
-        </div>
+        <BrowserTools
+          open={tool}
+          setOpen={setTool}
+          boundary={boundary}
+          ready={ready && !!tab}
+          canZoom={visible && !!tab && !vpnInterrupted}
+          zoomPercent={session.webBrowser?.zoomPercent ?? 100}
+          tab={tab}
+          command={command}
+        />
       ) : null}
       {showBitwarden ? (
         <ToolbarButton
