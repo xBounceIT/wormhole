@@ -232,7 +232,7 @@ type tunnelRow struct {
 func operationNeedsWorkspaceInitialization(operation string) bool {
 	switch operation {
 	case "mcp-status", "logs-info", "open-log-file", "open-logs-folder",
-		"settings-set-log-level", "settings-set-log-retention", "visual-changelog-claim",
+		"settings-set-log-level", "settings-set-log-retention", "visual-changelog-claim", "tunnel-import", "tunnel-preview",
 		"browser-bookmark-icons-read", "browser-bookmark-icon-save":
 		return false
 	default:
@@ -564,6 +564,22 @@ func runBackendCLI(args []string, input io.Reader, output io.Writer, errorOutput
 			err = updateWorkspaceNode(*databasePath, request)
 			if err == nil {
 				result = map[string]bool{"updated": true}
+			}
+		}
+	case "tunnel-export", "tunnel-import", "tunnel-preview":
+		var request tunnelTransferRequest
+		err = decodeInput(&request)
+		if err == nil {
+			if *operation == "tunnel-export" {
+				result, err = exportTunnels(*databasePath, request)
+			} else {
+				result, err = importTunnels(*databasePath, request, *operation == "tunnel-preview")
+				switch err {
+				case errInvalidTunnelFile:
+					result, err = map[string]string{"error": "invalid"}, nil
+				case errTunnelPassword:
+					result, err = map[string]string{"error": "password"}, nil
+				}
 			}
 		}
 	case "tunnel-create":

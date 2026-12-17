@@ -42,6 +42,7 @@ import './index.css';
 import { authenticationIdleSeconds } from './auth-idle';
 import { McpApprovalDialog } from './components/McpApprovalDialog';
 import { TerminalLinkDialog } from './components/TerminalLinkDialog';
+import { TunnelTransfer } from './components/TunnelTransfer';
 import { TunnelProviderIcon } from './components/TunnelProviderIcon';
 import { UpdateNotification } from './components/UpdateNotification';
 import { VisualChangelog } from './components/VisualChangelog';
@@ -7456,6 +7457,7 @@ function App({ initialAuthState, initialWorkspace, initialSettings }: WormholeAp
                 updateCredential={updateCredential}
                 tree={tree}
                 credentialOptions={credentialOptions}
+                refreshWorkspace={refreshWorkspace}
                 setTunnels={setTunnels}
                 tunnels={tunnels}
                 currentPage={currentPage}
@@ -8586,6 +8588,7 @@ function WorkspaceUtilityPages({
   updateCredential,
   tree,
   credentialOptions,
+  refreshWorkspace,
   setTunnels,
   tunnels,
   currentPage,
@@ -8599,6 +8602,7 @@ function WorkspaceUtilityPages({
   updateCredential: (id: string, draft: CredentialWriteRequest) => Promise<void>;
   tree: TreeNode[];
   credentialOptions: CredentialOptionGroups;
+  refreshWorkspace: () => Promise<void>;
   setTunnels: Dispatch<SetStateAction<WormholeWorkspaceTunnel[]>>;
   tunnels: WormholeWorkspaceTunnel[];
   currentPage: (typeof navItems)[number];
@@ -8622,6 +8626,7 @@ function WorkspaceUtilityPages({
             (credential) =>
               credential.provider === 'Local' && credentialCanUseProtocol(credential.kind, 'ssh'),
           )}
+          onImported={() => refreshWorkspace()}
           onTunnelsLoaded={setTunnels}
           onTunnelCreated={(tunnel) =>
             setTunnels((current) =>
@@ -15412,6 +15417,7 @@ export function TunnelsPage({
   credentials,
   tunnels,
   onTunnelsLoaded,
+  onImported,
   onTunnelCreated,
   onTunnelUpdated,
   onTunnelDeleted,
@@ -15420,6 +15426,7 @@ export function TunnelsPage({
   isAuthorized: boolean;
   credentials: CredentialRecord[];
   tunnels: WormholeWorkspaceTunnel[];
+  onImported: () => Promise<void>;
   onTunnelsLoaded: (tunnels: WormholeWorkspaceTunnel[]) => void;
   onTunnelCreated: (tunnel: WormholeWorkspaceTunnel) => void;
   onTunnelUpdated: (tunnel: WormholeWorkspaceTunnel) => void;
@@ -15726,7 +15733,24 @@ export function TunnelsPage({
       className="flex h-full min-h-0 flex-col overflow-hidden px-6 pt-5"
       data-tunnels-page=""
     >
-      <h2 className="shrink-0 text-xl font-semibold tracking-tight">VPN tunnels</h2>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl font-semibold tracking-tight">VPN tunnels</h2>
+        {isAuthorized && (
+          <TunnelTransfer
+            tunnels={tunnels}
+            onImported={async () => {
+              const attempt = ++summaryLoadAttemptRef.current;
+              setSearchText('');
+              setProviderFilter(null);
+              await onImported();
+              // The workspace snapshot omits endpoints. Reload the protected summaries
+              // just as when opening this page, unless another edit has taken precedence.
+              const loaded = await window.wormhole?.listTunnels();
+              if (loaded && attempt === summaryLoadAttemptRef.current) onTunnelsLoaded(loaded);
+            }}
+          />
+        )}
+      </div>
 
       <div className="mt-4 flex shrink-0 flex-wrap items-center gap-2">
         <SearchField

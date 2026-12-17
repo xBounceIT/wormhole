@@ -895,6 +895,10 @@ func readBackupPassword(database *sql.DB, id string) (string, bool, error) {
 }
 
 func sealBackupPayload(plaintext []byte, password string) (backupEncryptedPayload, error) {
+	return sealBackupPayloadWithAAD(plaintext, password, nil)
+}
+
+func sealBackupPayloadWithAAD(plaintext []byte, password string, aad []byte) (backupEncryptedPayload, error) {
 	salt := make([]byte, backupSaltLength)
 	nonce := make([]byte, backupNonceLength)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -913,7 +917,7 @@ func sealBackupPayload(plaintext []byte, password string) (backupEncryptedPayloa
 	if err != nil {
 		return backupEncryptedPayload{}, errors.New("Could not initialize backup encryption")
 	}
-	sealed := gcm.Seal(nil, nonce, plaintext, nil)
+	sealed := gcm.Seal(nil, nonce, plaintext, aad)
 	ciphertext := sealed[:len(sealed)-backupTagLength]
 	tag := sealed[len(sealed)-backupTagLength:]
 	return backupEncryptedPayload{
@@ -947,6 +951,11 @@ func unsealBackupPayload(sealed backupEncryptedPayload, password string) ([]byte
 	if len(nonce) != backupNonceLength || len(tag) < 12 || len(tag) > 16 || len(salt) == 0 || len(ciphertext) == 0 {
 		return nil, errors.New("Encrypted backup envelope has malformed nonce, tag, salt, or ciphertext lengths.")
 	}
+	return decryptBackupPayload(password, iterations, salt, nonce, ciphertext, tag, nil)
+}
+
+// Callers validate their format's envelope and work factor before deriving a key.
+func decryptBackupPayload(password string, iterations int, salt, nonce, ciphertext, tag, aad []byte) ([]byte, error) {
 	key := deriveBackupKey(password, salt, iterations)
 	defer clearBytes(key)
 	block, err := aes.NewCipher(key)
@@ -960,7 +969,7 @@ func unsealBackupPayload(sealed backupEncryptedPayload, password string) ([]byte
 	combined := make([]byte, 0, len(ciphertext)+len(tag))
 	combined = append(combined, ciphertext...)
 	combined = append(combined, tag...)
-	plaintext, err := gcm.Open(nil, nonce, combined, nil)
+	plaintext, err := gcm.Open(nil, nonce, combined, aad)
 	clearBytes(combined)
 	if err != nil {
 		return nil, errBackupBadPassword
