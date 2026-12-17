@@ -320,10 +320,33 @@ window.runSidebarTests = async (handleOnly = false) => {
   await React.act(async () => window.sidebarReducedMotion(true));
   // Exercise the real titlebar with each platform, including browser-preview fallback.
   for (const platform of ['darwin', 'win32', 'linux', undefined]) {
+    if (platform) document.documentElement.dataset.platform = platform;
+    else delete document.documentElement.dataset.platform;
     for (const pinned of [true, false]) {
       await mount(pinned, 320, { platform });
       const header = query('header');
       const title = query('header span');
+      const rendering = platform === 'linux' ? 'geometricprecision' : 'auto';
+      const smoothing = platform === 'darwin' ? 'auto' : 'antialiased';
+      for (const label of [
+        title,
+        query('nav button'),
+        query('input[aria-label="Search connections"]'),
+      ]) {
+        const style = getComputedStyle(label);
+        assert.match(style.fontFamily, /^"?Geist Variable"?/);
+        assert.equal(style.textRendering, rendering);
+        assert.equal(style.getPropertyValue('-webkit-font-smoothing'), smoothing);
+      }
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      for (const className of ['font-mono', 'xterm']) {
+        probe.className = className;
+        const style = getComputedStyle(probe);
+        assert.equal(style.textRendering, 'auto');
+        assert.equal(style.getPropertyValue('-webkit-font-smoothing'), 'antialiased');
+      }
+      probe.remove();
       const content = pin().parentElement!;
       const nativeTitlebarHeight = platform === 'darwin' ? 28 : 0;
       const headerBounds = header.getBoundingClientRect();

@@ -7,6 +7,11 @@ window.addEventListener('unhandledrejection', () =>
   window.wormhole?.reportRendererFailure('unhandled-rejection'),
 );
 
+const platform = window.wormhole?.platform;
+if (platform === 'linux' || platform === 'darwin') {
+  document.documentElement.dataset.platform = platform;
+}
+
 // Resolve the stored/system theme before React renders so the very first painted
 // frame already has the correct background. Deferring this to a post-mount effect
 // leaves a light-theme frame visible until the `.dark` class lands — the startup
