@@ -1,3 +1,4 @@
+import { WebBrowserDownloads } from './web-browser-downloads.js';
 import { SharedSshRoutes } from './ssh-shared-route.js';
 import { assertRdpSurfaceOwner, isRdpInput } from './rdp-framebuffer.js';
 import { confirmRdpCertificate } from './rdp-certificate.js';
@@ -2936,6 +2937,15 @@ function showCoordinatedMessageBox(
   return mcpApprovalWindowCoordinator.runNativeDialog(() => dialog.showMessageBox(owner, options));
 }
 
+// Chromium owns the native picker. Its coordinator lease spans both the
+// picker and this Linux confirmation, which must finish before the final rename.
+function confirmBrowserDownload(
+  owner: BrowserWindow,
+  options: Electron.MessageBoxSyncOptions,
+): number {
+  return dialog.showMessageBoxSync(owner, options);
+}
+
 function enqueueTunnelBrowserAuth(backend: NativeBackendProcess, event: TunnelBrowserEvent): void {
   const signal = backend.browserPrompts.begin(event.sessionId, event.promptId);
   if (!signal) return;
@@ -5010,6 +5020,7 @@ async function loadBitwardenExtensionWhenReady(
 const treeTooltips = new TreeTooltipManager((options) => new BrowserWindow(options));
 
 class WebSurfaceManager {
+  private readonly downloads = new WebBrowserDownloads();
   private readonly bookmarkIcons = new BrowserBookmarkIcons(
     () => runBackend('browser-bookmark-icons-read'),
     (entry) => runBackend('browser-bookmark-icon-save', entry),
@@ -5627,6 +5638,24 @@ class WebSurfaceManager {
     if (!authSession.isAccessAllowed) return false;
     const record = this.surfaces.get(request.sessionId);
     if (!record || record.owner !== owner || record.disposed) return false;
+    if (
+      request.operation === 'cancel-download' ||
+      request.operation === 'reveal-download' ||
+      request.operation === 'trash-download'
+    ) {
+      if (
+        request.tabId !== record.tabs.activeId ||
+        authLockRequested ||
+        isQuitting ||
+        record.owner.isDestroyed()
+      )
+        return false;
+      const contents = record.view.webContents;
+      if (!contents || contents.isDestroyed() || record.tabs.get(request.tabId) !== record.view)
+        return false;
+      return this.downloads.act(contents, request.downloadId!, request.operation, shell);
+    }
+    if (request.operation === 'set-zoom' && request.tabId !== record.tabs.activeId) return false;
     if (request.operation === 'reconnect-vpn') return this.reconnectTunnel(record);
     const sourceTabId = record.tabs.activeId;
     if (this.bitwardenPopups.has(request.sessionId)) {
@@ -5674,7 +5703,9 @@ class WebSurfaceManager {
     }
     if (
       warning &&
-      ['back', 'forward', 'reload', 'stop', 'zoom-in', 'zoom-out'].includes(request.operation)
+      ['back', 'forward', 'reload', 'stop', 'zoom-in', 'zoom-out', 'set-zoom'].includes(
+        request.operation,
+      )
     ) {
       if (request.operation === 'back' || request.operation === 'reload') {
         this.resumeBrowserNavigation(
@@ -5725,6 +5756,8 @@ class WebSurfaceManager {
       }
     } else if (request.operation === 'stop') {
       contents.stop();
+    } else if (request.operation === 'set-zoom') {
+      adjustWebZoom(contents, request.zoomPercent!);
     } else if (request.operation === 'zoom-in' || request.operation === 'zoom-out') {
       adjustWebZoom(contents, request.operation);
     } else {
@@ -5903,6 +5936,7 @@ class WebSurfaceManager {
 
   private destroyBrowserTab(record: WebSurfaceRecord, view: WebContentsView): void {
     const certificate = this.certificateTabs.get(view);
+    this.downloads.remove(view.webContents);
     this.certificateTabs.delete(view);
     if (certificate?.isolated) {
       certificate.isolated.retire();
@@ -7373,6 +7407,7 @@ class WebSurfaceManager {
     if (!vpn || vpn.status === 'disconnected') return;
     const wasActive = vpn.status === 'active';
     vpn.status = 'disconnected';
+    for (const view of record.tabs.all()) this.downloads.cancel(view.webContents);
     if (record.nodeId) this.notifyBookmarkIcons(record.owner);
     this.revokeBrowserCertificates(record);
     if (wasActive) {
@@ -7468,6 +7503,7 @@ class WebSurfaceManager {
     }
     for (const record of this.surfaces.values()) {
       if (!record.disposed) {
+        for (const view of record.tabs.all()) this.downloads.clear(view.webContents);
         this.revokeBrowserCertificates(record);
         record.preview = undefined;
         if (record.bounds)
@@ -7805,6 +7841,33 @@ class WebSurfaceManager {
       record.tabs.get(tabId) === view &&
       !contents.isDestroyed();
     this.observeBrowserRequests(view, record, tabId, !!certificate.isolated);
+    this.downloads.register(contents, {
+      canStart: () =>
+        isLiveGuest() &&
+        record.tabs.activeId === tabId &&
+        !record.owner.isDestroyed() &&
+        view.getVisible() &&
+        !certificate.pending &&
+        (!certificate.isolated || certificate.isolated.enabled) &&
+        (!record.vpn || record.vpn.status === 'active') &&
+        !mcpApprovalWindowCoordinator.hasPendingApprovals,
+      restrictedOrigin:
+        certificate.isolated?.origin ??
+        (record.navigation.originalUrl ? new URL(record.navigation.navigateUrl).origin : undefined),
+      dialog: () => ({ directory: app.getPath('downloads'), locale: app.getLocale() }),
+      confirmSave:
+        process.platform === 'linux'
+          ? (options) => confirmBrowserDownload(record.owner, options)
+          : undefined,
+      trackDialog: (pending) => {
+        void mcpApprovalWindowCoordinator.runNativeDialog(() => pending);
+      },
+      update: (downloads) => {
+        if (record.disposed || record.tabs.get(tabId) !== view) return;
+        record.tabs.update(tabId, { downloads });
+        if (isLiveGuest()) this.sendEvent(sessionId, record, 'navigation');
+      },
+    });
     let faviconRequest: AbortController | undefined;
     let faviconSources: string | undefined;
     let canLoadDocumentIcon = false;
@@ -8304,6 +8367,7 @@ class WebSurfaceManager {
       },
     );
     contents.on('render-process-gone', (_event, { reason, exitCode }) => {
+      this.downloads.cancel(contents);
       if (record.disposed || this.surfaces.get(sessionId) !== record) return;
       recordDiagnostic('ERR', 'Browser renderer exited', { reason, exitCode });
       update({
@@ -8381,6 +8445,7 @@ class WebSurfaceManager {
         failure.url,
       )?.logicalUrl ?? failure.url;
     const warning = { id: randomUUID(), origin: new URL(logical).origin, code: failure.code };
+    this.downloads.cancel(view.webContents);
     certificate.pending = {
       ...warning,
       url: failure.url,
@@ -8596,6 +8661,7 @@ class WebSurfaceManager {
     view.setVisible(false);
     try {
       record.owner.contentView.addChildView(view);
+      this.downloads.clear(strictView.webContents);
       record.tabs.replaceSurface(tabId, view);
       this.configureWebContents(record.sessionId, record, tabId, view);
     } catch (error) {
@@ -8661,12 +8727,17 @@ class WebSurfaceManager {
   }
 
   private browserState(record: WebSurfaceRecord): WebBrowserState {
+    const contents = record.tabs.get()?.webContents;
     return {
       ...record.tabs.snapshot(
         record.route,
         record.navigation.originalUrl ? new URL(record.navigation.originalUrl).origin : undefined,
         record.tunnel,
       ),
+      zoomPercent:
+        contents && !contents.isDestroyed()
+          ? Math.round(contents.getZoomFactor() * 100)
+          : undefined,
       vpnStatus: record.vpn?.status,
     };
   }
@@ -11866,7 +11937,12 @@ function registerIpcHandlers(
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     if (!ownerWindow || ownerWindow.isDestroyed()) return;
     if (
-      (request.operation === 'certificate-back' || request.operation === 'certificate-continue') &&
+      (request.operation === 'certificate-back' ||
+        request.operation === 'certificate-continue' ||
+        request.operation === 'cancel-download' ||
+        request.operation === 'reveal-download' ||
+        request.operation === 'trash-download' ||
+        request.operation === 'set-zoom') &&
       event.senderFrame !== ownerWindow.webContents.mainFrame
     )
       return;

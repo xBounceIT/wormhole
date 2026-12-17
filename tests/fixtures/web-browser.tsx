@@ -142,7 +142,62 @@ async function runWebBrowserTests() {
       );
     }
   };
+  const downloadId = crypto.randomUUID();
+  const withDownload = (status: string) =>
+    render({
+      webBrowser: {
+        ...session.webBrowser,
+        tabs: [
+          { ...first, downloads: [{ id: downloadId, name: 'backup.bin', status }] },
+          second,
+          third,
+        ],
+      },
+    });
+  const italian = /^it(?:-|$)/i.test(navigator.language);
+  const downloadButton = italian ? 'Download' : 'Downloads';
+  const closeTools = italian ? 'Chiudi' : 'Close';
   await render();
+  await click(downloadButton);
+  assert.match(
+    document.querySelector('[role="dialog"]')!.textContent!,
+    /No downloads|Nessun download/,
+  );
+  await withDownload('saving');
+  await click((italian ? 'Annulla download' : 'Cancel download') + ' backup.bin');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'cancel-download',
+    tabId: 'one',
+    downloadId,
+  });
+  await withDownload('failed');
+  assert.match(
+    document.querySelector('[role="alert"]')!.textContent!,
+    /Download (failed|non riuscito)/,
+  );
+  await withDownload('completed');
+  await click((italian ? 'Mostra nella cartella' : 'Show in folder') + ' backup.bin');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'reveal-download',
+    tabId: 'one',
+    downloadId,
+  });
+  await click((italian ? 'Sposta nel cestino' : 'Move to trash') + ' backup.bin');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'trash-download',
+    tabId: 'one',
+    downloadId,
+  });
+  await withDownload('cancelled');
+  assert.match(document.body.textContent!, /Cancelled|Annullato/);
+  for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  assert.equal(nativeVisible, false, 'A toolbar popup covers its native guest');
+  assert.ok(acknowledgements.at(-1)?.decoded);
+  await click(closeTools);
+  await render({ webBrowser: { ...session.webBrowser, tabs: [first, second, third] } });
   assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
   assertNewTabPosition();
   const icon = document.querySelector<HTMLImageElement>('[role="tab"] img')!;
@@ -345,6 +400,8 @@ async function runWebBrowserTests() {
   await render({}, { isActive: true });
   await frames();
   assert.equal(nativeVisible, true);
+  // Only count frames painted by the slow-decode scenario below.
+  acknowledgements.length = 0;
   const pendingDecodes: (() => void)[] = [];
   let delayDecode = true;
   HTMLImageElement.prototype.decode = function () {
@@ -478,10 +535,12 @@ async function runWebBrowserTests() {
   );
   assert.equal(commands.at(-1).tabId, 'two');
   const section = document.querySelector('section')!;
-  await click('Decrease text size');
-  assert.equal(commands.at(-1).operation, 'zoom-out');
-  await click('Increase text size');
-  assert.equal(commands.at(-1).operation, 'zoom-in');
+  await click(italian ? 'Zoom pagina' : 'Page zoom');
+  await click(italian ? 'Riduci zoom' : 'Zoom out');
+  assert.equal(commands.at(-1).zoomPercent, 90);
+  await click(italian ? 'Aumenta zoom' : 'Zoom in');
+  assert.equal(commands.at(-1).zoomPercent, 100);
+  await click(closeTools);
   for (const value of ['t', 'w', 'l', 'Tab'])
     assert.equal((await key(section, value, { ctrlKey: true })).defaultPrevented, true);
   await key(section, 'Tab', { ctrlKey: true, shiftKey: true });
