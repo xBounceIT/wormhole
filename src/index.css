@@ -560,9 +560,9 @@
     -webkit-font-smoothing: auto;
   }
 
-  /* Keep the terminal and monospace content on their original rendering path. */
+  /* Preserve the SSH and serial terminals and other monospace content. */
   :root:is([data-platform='linux'], [data-platform='darwin'])
-    :where(.xterm, .font-mono, code, pre, samp, kbd:not(.font-sans)) {
+    :where(.xterm, .terminal-scrollbar, .font-mono, code, pre, samp, kbd:not(.font-sans)) {
     text-rendering: auto;
     -webkit-font-smoothing: antialiased;
   }
