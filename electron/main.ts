@@ -9890,12 +9890,15 @@ function bitwardenPopupShell(event: Electron.IpcMainInvokeEvent) {
 
 function fortinetIPsecEditorOwner(event: Electron.IpcMainInvokeEvent): BrowserWindow {
   const owner = BrowserWindow.fromWebContents(event.sender);
+  const frame = event.senderFrame;
   if (
     !owner ||
     owner.isDestroyed() ||
     !windowCloseCoordinators.has(owner) ||
-    !event.senderFrame ||
-    event.senderFrame !== event.sender.mainFrame
+    owner.webContents !== event.sender ||
+    !frame ||
+    frame !== event.sender.mainFrame ||
+    !isTrustedRendererNavigation(frame.url, productionRendererPath)
   )
     throw new Error('Fortinet IPsec editor is unavailable.');
   return owner;
@@ -11161,12 +11164,11 @@ function registerIpcHandlers(
         throw new Error('Fortinet IPsec credential request is invalid.');
       if (!validFortinetIPsecCredential(value))
         throw new Error('The Fortinet IPsec credential is invalid.');
-      const owner = fortinetIPsecEditorOwner(event);
       const epoch = authSession.authorizationEpoch;
       await requireWorkspaceAuth();
       requireAuthorizationEpoch(epoch);
-      if (authLockRequested || owner.isDestroyed() || event.senderFrame !== event.sender.mainFrame)
-        throw new Error('Fortinet IPsec editor is unavailable.');
+      fortinetIPsecEditorOwner(event);
+      if (authLockRequested) throw new Error('Fortinet IPsec editor is unavailable.');
       return fortinetIPsecDrafts.enter(event.sender, draftId, epoch, key, (reference) => {
         const bytes = Buffer.from(value, 'utf8');
         try {
@@ -11178,8 +11180,8 @@ function registerIpcHandlers(
               ipsecSecret: bytes.toString('base64'),
             })
             .then((response) => {
-              if (!response.ok)
-                throw new Error(response.error || 'Could not stage the Fortinet IPsec credential.');
+              // The service processes a secret here. Never echo its diagnostics over IPC.
+              if (!response.ok) throw new Error('Could not stage the Fortinet IPsec credential.');
             });
         } finally {
           bytes.fill(0);

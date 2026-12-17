@@ -31,8 +31,6 @@ export function isFortinetIPsecEditableSecret(
   return value === 'PreSharedKey' || value === 'Password';
 }
 
-export class FortinetIPsecEntryCancelled extends Error {}
-
 type CredentialDraft = {
   id: string;
   epoch: number;
@@ -53,7 +51,7 @@ export class FortinetIPsecCredentialDrafts {
     id: string,
     epoch: number,
     key: FortinetIPsecEditableSecret,
-    stage: (reference: string, isCurrent: () => boolean) => Promise<void>,
+    stage: (reference: string) => Promise<void>,
   ): Promise<boolean> {
     const current = this.drafts.get(owner);
     if (current?.pending) throw new Error('A Fortinet IPsec credential is already being staged.');
@@ -64,20 +62,16 @@ export class FortinetIPsecCredentialDrafts {
     if (current && current !== draft) this.discard(owner);
     this.drafts.set(owner, draft);
     draft.pending = true;
-    const isCurrent = () => this.drafts.get(owner) === draft;
     const reference = randomUUID();
     let accepted = false;
     try {
-      await stage(reference, isCurrent);
-      if (!isCurrent()) return false;
+      await stage(reference);
+      if (this.drafts.get(owner) !== draft) return false;
       const previous = draft.references[key];
       draft.references[key] = reference;
       accepted = true;
       if (previous) this.discardReference(previous);
       return true;
-    } catch (error) {
-      if (error instanceof FortinetIPsecEntryCancelled) return false;
-      throw error;
     } finally {
       draft.pending = false;
       if (!accepted) this.discardReference(reference);
@@ -232,8 +226,7 @@ export function promptFortinetIPsecSecret(options: {
       if (error) reject(error);
       else resolve(value);
     };
-    const cancel = () =>
-      finish(new FortinetIPsecEntryCancelled('Fortinet IPsec credential entry was cancelled.'));
+    const cancel = () => finish(new Error('Fortinet IPsec credential entry was cancelled.'));
     const receive = (event: IpcMainEvent, message: unknown) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
         return;

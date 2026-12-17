@@ -14749,12 +14749,9 @@ function TunnelEditorDialog({
       // the active, nonempty fields so a cleared replacement cannot survive a failed save.
       if (value.kind === 9) {
         for (const field of fortinetIPsecEditableFields) {
-          if (!fortinetIPsecFieldVisible(field, value.settings)) continue;
+          if (!entered[field] || !fortinetIPsecFieldVisible(field, value.settings)) continue;
           const input = form.querySelector<HTMLInputElement>(`#tunnel-ipsec-${field}`);
-          if (!input?.value) {
-            if (entered[field]) throw new Error('The Fortinet IPsec credential expired.');
-            continue;
-          }
+          if (!input?.value) throw new Error('The Fortinet IPsec credential expired.');
           saveDraftId ??= newSessionToken();
           const staged = await api.stageFortinetIPsecCredential(
             saveDraftId,

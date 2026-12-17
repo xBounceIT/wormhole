@@ -395,6 +395,8 @@ test('VPN editors align paired controls and Forcepoint displays certificate conf
       await submit();
       assert.deepEqual(staged.slice(3), [{id: saved[2].draft, field: 'PreSharedKey'}]);
       await render('third');
+      // DOM content alone must not authorize replacing a stored credential.
+      psk().value = newSessionToken();
       await submit();
       assert.equal(saved[3].draft, undefined);
       assert.equal(staged.length, 4);
