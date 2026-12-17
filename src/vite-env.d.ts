@@ -228,6 +228,17 @@ interface WormholeWorkspaceCredential {
   isVirtualBitwarden?: boolean;
 }
 
+interface WormholeTunnelPreview extends WormholeTunnelTransferResult {
+  preview: { name: string; kind: string; skip: boolean; relink: boolean }[];
+}
+
+interface WormholeTunnelTransferResult {
+  count: number;
+  skipped: number;
+  credentials: number;
+  relink: number;
+}
+
 interface WormholeWorkspaceTunnel {
   id: string;
   name: string;
@@ -1080,6 +1091,15 @@ interface Window {
       },
       draftId?: string,
     ): Promise<WormholeTunnelDetails>;
+    exportTunnels(ids: string[], password: string): Promise<WormholeTunnelTransferResult | null>;
+    selectTunnelsForImport(): Promise<string | null>;
+    clearTunnelImportSelection(): void;
+    previewTunnels(
+      password: string,
+    ): Promise<WormholeTunnelPreview | { error: 'invalid' | 'password' }>;
+    importTunnels(
+      password: string,
+    ): Promise<WormholeTunnelTransferResult | { error: 'invalid' | 'password' }>;
     listTunnels(): Promise<WormholeWorkspaceTunnel[]>;
     readTunnel(id: string): Promise<WormholeTunnelDetails>;
     updateTunnel(

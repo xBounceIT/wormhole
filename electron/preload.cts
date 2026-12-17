@@ -312,6 +312,12 @@ const wormholeBridge = {
     ipcRenderer.invoke('tunnel:discard-ipsec-credentials', draftId),
   createTunnel: (request: TunnelWriteRequest, draftId?: string) =>
     ipcRenderer.invoke('tunnel:create', request, draftId),
+  exportTunnels: (ids: string[], password: string) =>
+    ipcRenderer.invoke('tunnel:export', { ids, password }),
+  selectTunnelsForImport: () => ipcRenderer.invoke('tunnel:select-import'),
+  clearTunnelImportSelection: () => ipcRenderer.send('tunnel:clear-import'),
+  previewTunnels: (password: string) => ipcRenderer.invoke('tunnel:preview', { password }),
+  importTunnels: (password: string) => ipcRenderer.invoke('tunnel:import', { password }),
   listTunnels: () => ipcRenderer.invoke('tunnel:list'),
   readTunnel: (id: string) => ipcRenderer.invoke('tunnel:read', { id }),
   updateTunnel: (request: TunnelWriteRequest & { id: string }, draftId?: string) =>

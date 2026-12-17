@@ -38,6 +38,7 @@ function Harness({ initial }: { initial: Tunnel[] }) {
         onTunnelUpdated={(record) =>
           setRecords((current) => current.map((item) => (item.id === record.id ? record : item)))
         }
+        onImported={async () => {}}
         onTunnelsLoaded={setRecords}
         tree={[]}
         tunnels={records}
@@ -506,6 +507,97 @@ export async function run(columns: number, paneWidth = window.innerWidth) {
   await openProviderMenu();
   assert.equal(provider('Cisco Secure Client 0'), undefined);
   await selectProvider('All providers 14');
+
+  const transferTrigger = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Import / Export',
+  )!;
+  const openTransfer = async (label: string) => {
+    await act(async () => {
+      transferTrigger.focus();
+      transferTrigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+    });
+    const menu = providerMenu()!;
+    menu.style.animation = 'none';
+    await click(
+      [...menu.querySelectorAll<HTMLElement>('[role=menuitem]')].find(
+        (item) => item.textContent === label,
+      )!,
+    );
+    await act(nextTask);
+    assertDialog(label);
+    return document.querySelector<HTMLElement>('[role=dialog][data-state=open]')!;
+  };
+  const submitTransfer = () =>
+    document.querySelector<HTMLButtonElement>('[role=dialog] button[type=submit]')!;
+  const fill = (selector: string, value: string) =>
+    act(async () => {
+      const input = document.querySelector<HTMLInputElement>(selector)!;
+      assert.equal(input.type, 'password');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const receipt = { count: 2, skipped: 0, credentials: 0, relink: 0 };
+  const exported: string[][] = [];
+  let imports = 0;
+  let cleared = false;
+  const importedTunnel = {
+    id: '16',
+    name: 'Turin',
+    kind: 'Fortinet',
+    endpoint: 'turin.example.test:443',
+  };
+  const passphrase = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  Object.assign(window.wormhole!, {
+    exportTunnels: async (ids: string[], password: string) => {
+      if (password === passphrase) exported.push(ids);
+      return receipt;
+    },
+    selectTunnelsForImport: async () => 'demo.wormhole-tunnels',
+    clearTunnelImportSelection: () => {
+      cleared = true;
+    },
+    previewTunnels: async () => ({
+      ...receipt,
+      count: 1,
+      skipped: 1,
+      preview: [
+        { ...importedTunnel, skip: false, relink: false },
+        { ...tunnels[0], skip: true, relink: false },
+      ],
+    }),
+    importTunnels: async (password: string) => {
+      if (password === passphrase) imports++;
+      return { ...receipt, count: 1, skipped: 1 };
+    },
+    listTunnels: async () => [...tunnels.filter((t) => t.id !== '5'), importedTunnel],
+  });
+  const exportDialog = await openTransfer('Export tunnels');
+  const choices = exportDialog.querySelectorAll<HTMLElement>('[role=checkbox]');
+  await click(choices[1]!);
+  await click(choices[2]!);
+  await fill('#transfer-password', passphrase);
+  await fill('#transfer-confirm', 'mismatch');
+  assert.equal(submitTransfer().disabled, true);
+  await fill('#transfer-confirm', passphrase);
+  await click(submitTransfer());
+  assert.deepEqual(exported, [['1', '2']]);
+  assert.equal(exportDialog.querySelector('input[type=password]'), null);
+  await closeDialog(transferTrigger);
+
+  const importDialog = await openTransfer('Import tunnels');
+  await fill('#transfer-password', passphrase);
+  await click(submitTransfer());
+  assert.equal(imports, 0);
+  assert.match(importDialog.textContent!, /Turin.*Add.*Amsterdam.*Skip/);
+  await click(submitTransfer());
+  assert.equal(imports, 1);
+  assert.ok(names().includes('Turin'));
+  assert.ok(pane.textContent!.includes(importedTunnel.endpoint));
+  await closeDialog(transferTrigger);
+  assert.ok(cleared);
+
   const providers = [
     [
       2,

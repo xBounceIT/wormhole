@@ -511,6 +511,9 @@ test('idle lock cancels an earlier Hello before draining security mutations and 
     const blockedStart = new Promise<void>((resolve) => {
       releaseHelloStart = resolve;
     });
+    const tunnelImportSelections = new WeakMap([
+      [sender, { file: 'demo.wormhole-tunnels', plan: 'preview' }],
+    ]);
     const privateKeySelections = new WeakMap([[sender, { id: 'selected-key' }]]);
     const certificateSelections = new WeakMap([[sender, { id: 'selected-certificate' }]]);
     const context = runInNewContext(
@@ -573,6 +576,7 @@ test('idle lock cancels an earlier Hello before draining security mutations and 
           );
         },
         cancelAllUserOperations: () => {},
+        tunnelImportSelections,
         backupImportSelections: new WeakMap(),
         sshPrivateKeySelections: privateKeySelections,
         sshCertificateSelections: certificateSelections,
@@ -622,6 +626,7 @@ test('idle lock cancels an earlier Hello before draining security mutations and 
     await queuedSettings;
     await locked;
     assert.deepEqual(webSurfaceActions, ['cancelTunnelReconnects', 'hideAll']);
+    assert.equal(tunnelImportSelections.has(sender), false);
     assert.equal(privateKeySelections.has(sender), false);
     assert.equal(certificateSelections.has(sender), false);
     assert.equal(session.isAccessAllowed, false);

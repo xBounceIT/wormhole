@@ -158,6 +158,11 @@ import { drainSshBackendSessionIds } from './ssh-backend-lifecycle.js';
 import { sshOpenCredentialFields } from './ssh-open-credentials.js';
 import { settleTunnelCleanup, TunnelLeaseRegistry } from './tunnel-lease-registry.js';
 import { assertTunnelRouteUnchanged } from './tunnel-route-snapshot.js';
+import {
+  parseTunnelPreview,
+  parseTunnelTransferRequest,
+  parseTunnelTransferResult,
+} from './tunnel-transfer.js';
 import { TunnelFailureRegistry, tunnelClosedMessage } from './tunnel-failure.js';
 import {
   isTunnelIdentifier,
@@ -433,6 +438,9 @@ type BackendOperation =
   | 'workspace-node-update'
   | 'workspace-node-notes'
   | 'tunnel-create'
+  | 'tunnel-export'
+  | 'tunnel-import'
+  | 'tunnel-preview'
   | 'tunnel-list'
   | 'tunnel-read'
   | 'tunnel-update'
@@ -1028,6 +1036,7 @@ const authSession = new AuthSession();
 let authOperationQueue: Promise<void> = Promise.resolve();
 let currentAuthState: AuthStateResponse | undefined;
 let authRefreshInFlight: Promise<AuthStateResponse> | undefined;
+const tunnelImportSelections = new WeakMap<Electron.WebContents, { file: string; plan?: string }>();
 const backupImportSelections = new WeakMap<Electron.WebContents, string>();
 type SshPrivateKeySelection = {
   id: string;
@@ -11268,6 +11277,88 @@ function registerIpcHandlers(
     fortinetIPsecDrafts.discard(event.sender, draftId);
   });
 
+  const tunnelFileFilters = [{ name: 'Wormhole VPN', extensions: ['wormhole-tunnels'] }];
+  const italian = app.getLocale().toLowerCase().startsWith('it');
+  ipcMain.handle('tunnel:export', (event, value: unknown) => {
+    const request = parseTunnelTransferRequest(value, true);
+    return runAuthorizedOperation(async (epoch) => {
+      const selection = await showCoordinatedSaveDialog(
+        BrowserWindow.fromWebContents(event.sender),
+        {
+          title: italian ? 'Esporta tunnel VPN' : 'Export VPN tunnels',
+          defaultPath: path.join(app.getPath('documents'), 'Wormhole.wormhole-tunnels'),
+          filters: tunnelFileFilters,
+        },
+      );
+      if (selection.canceled || !selection.filePath) return null;
+      requireAuthorizationEpoch(epoch);
+      return parseTunnelTransferResult(
+        await runBackend(
+          'tunnel-export',
+          { ...request, path: selection.filePath },
+          backupTimeoutMs,
+        ),
+      );
+    });
+  });
+  ipcMain.handle('tunnel:select-import', (event) => {
+    tunnelImportSelections.delete(event.sender);
+    return runAuthorizedOperation(
+      async () => {
+        const selection = await showCoordinatedOpenDialog(
+          BrowserWindow.fromWebContents(event.sender),
+          {
+            title: italian ? 'Importa tunnel VPN' : 'Import VPN tunnels',
+            properties: ['openFile'],
+            filters: tunnelFileFilters,
+          },
+        );
+        return selection.canceled || selection.filePaths.length !== 1
+          ? null
+          : selection.filePaths[0];
+      },
+      undefined,
+      (file) => {
+        if (!file) return null;
+        tunnelImportSelections.set(event.sender, { file });
+        return path.basename(file);
+      },
+    );
+  });
+  ipcMain.on('tunnel:clear-import', (event) => {
+    tunnelImportSelections.delete(event.sender);
+  });
+  ipcMain.handle('tunnel:preview', (event, value: unknown) => {
+    const request = parseTunnelTransferRequest(value, false);
+    return runAuthorizedOperation(async () => {
+      const selection = tunnelImportSelections.get(event.sender);
+      if (!selection) throw new Error('Choose a tunnel file before previewing.');
+      selection.plan = undefined;
+      const result = parseTunnelPreview(
+        await runBackend('tunnel-preview', { ...request, path: selection.file }, backupTimeoutMs),
+      );
+      if (result.error !== undefined) return result;
+      const { plan, ...response } = result;
+      selection.plan = plan;
+      return response;
+    });
+  });
+  ipcMain.handle('tunnel:import', (event, value: unknown) => {
+    const request = parseTunnelTransferRequest(value, false);
+    return runAuthorizedOperation(async () => {
+      const selection = tunnelImportSelections.get(event.sender);
+      if (!selection?.plan) throw new Error('Review the tunnel file before importing.');
+      const { file, plan } = selection;
+      selection.plan = undefined;
+      const result = parseTunnelTransferResult(
+        await runBackend('tunnel-import', { ...request, path: file, plan }, backupTimeoutMs),
+      );
+      if (!result.error && tunnelImportSelections.get(event.sender) === selection)
+        tunnelImportSelections.delete(event.sender);
+      return result;
+    });
+  });
+
   ipcMain.handle('tunnel:create', async (event, value: unknown, draftId: unknown) => {
     return saveTunnelWithNativeSecret('tunnel-create', event, value, draftId);
   });
@@ -11620,6 +11711,7 @@ function registerIpcHandlers(
       // verification start after the cancellation at the beginning of this request.
       activeHelloVerification?.abort();
       cancelAllUserOperations();
+      tunnelImportSelections.delete(event.sender);
       backupImportSelections.delete(event.sender);
       sshPrivateKeySelections.delete(event.sender);
       sshCertificateSelections.delete(event.sender);
@@ -13250,6 +13342,7 @@ function createWindow() {
       // native unlock survive into the new context before it proves possession of the secret.
       authSession.lock();
       clearFortinetIPsecDrafts();
+      tunnelImportSelections.delete(window.webContents);
       backupImportSelections.delete(window.webContents);
       sshPrivateKeySelections.delete(window.webContents);
       sshCertificateSelections.delete(window.webContents);

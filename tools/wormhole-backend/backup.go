@@ -895,6 +895,10 @@ func readBackupPassword(database *sql.DB, id string) (string, bool, error) {
 }
 
 func sealBackupPayload(plaintext []byte, password string) (backupEncryptedPayload, error) {
+	return sealBackupPayloadWithAAD(plaintext, password, nil)
+}
+
+func sealBackupPayloadWithAAD(plaintext []byte, password string, aad []byte) (backupEncryptedPayload, error) {
 	salt := make([]byte, backupSaltLength)
 	nonce := make([]byte, backupNonceLength)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -913,7 +917,7 @@ func sealBackupPayload(plaintext []byte, password string) (backupEncryptedPayloa
 	if err != nil {
 		return backupEncryptedPayload{}, errors.New("Could not initialize backup encryption")
 	}
-	sealed := gcm.Seal(nil, nonce, plaintext, nil)
+	sealed := gcm.Seal(nil, nonce, plaintext, aad)
 	ciphertext := sealed[:len(sealed)-backupTagLength]
 	tag := sealed[len(sealed)-backupTagLength:]
 	return backupEncryptedPayload{
@@ -927,6 +931,10 @@ func sealBackupPayload(plaintext []byte, password string) (backupEncryptedPayloa
 }
 
 func unsealBackupPayload(sealed backupEncryptedPayload, password string) ([]byte, error) {
+	return unsealBackupPayloadWithAAD(sealed, password, nil)
+}
+
+func unsealBackupPayloadWithAAD(sealed backupEncryptedPayload, password string, aad []byte) ([]byte, error) {
 	if !strings.EqualFold(sealed.KDF, backupKDFPBKDF2SHA256) {
 		return nil, errors.New("Encrypted backup uses an unsupported key derivation function.")
 	}
@@ -960,7 +968,7 @@ func unsealBackupPayload(sealed backupEncryptedPayload, password string) ([]byte
 	combined := make([]byte, 0, len(ciphertext)+len(tag))
 	combined = append(combined, ciphertext...)
 	combined = append(combined, tag...)
-	plaintext, err := gcm.Open(nil, nonce, combined, nil)
+	plaintext, err := gcm.Open(nil, nonce, combined, aad)
 	clearBytes(combined)
 	if err != nil {
 		return nil, errBackupBadPassword
