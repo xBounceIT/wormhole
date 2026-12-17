@@ -1,3 +1,4 @@
+import type { BrowserDownload } from './web-browser-downloads.js';
 import type { ClientRequest, WebContents } from 'electron';
 import type { BrowserCertificateWarning } from './web-browser-certificate.js';
 
@@ -351,6 +352,7 @@ export type WebBrowserTabState = {
   canGoForward: boolean;
   error?: string;
   resourceUnavailable?: boolean;
+  download?: BrowserDownload;
   certificateWarning?: BrowserCertificateWarning;
   certificateException?: boolean;
   favicon?: string;
@@ -376,6 +378,7 @@ export type WebBrowserCommand = {
     | 'zoom-out'
     | 'new-tab'
     | 'close-tab'
+    | 'close-download'
     | 'select-tab'
     | 'reconnect-vpn'
     | 'certificate-back'
@@ -383,6 +386,7 @@ export type WebBrowserCommand = {
     | 'navigate';
   tabId?: string;
   warningId?: string;
+  downloadId?: string;
   url?: string;
 };
 
@@ -449,7 +453,10 @@ export class WebBrowserTabs<T> {
 
   replaceSurface(id: string, surface: T): void {
     const entry = this.entries.get(id);
-    if (entry) entry.surface = surface;
+    if (entry) {
+      entry.surface = surface;
+      entry.state.download = undefined;
+    }
   }
 
   remove(id: string): T | undefined {
@@ -483,6 +490,14 @@ export function isWebBrowserCommand(value: unknown): value is WebBrowserCommand 
   const request = value as Record<string, unknown>;
   if (typeof request.sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(request.sessionId)) {
     return false;
+  }
+  if (request.operation === 'close-download') {
+    return (
+      typeof request.tabId === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(request.tabId) &&
+      typeof request.downloadId === 'string' &&
+      /^[a-f0-9-]{36}$/.test(request.downloadId)
+    );
   }
   if (request.operation === 'select-tab' || request.operation === 'close-tab') {
     return typeof request.tabId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(request.tabId);

@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookmarkPlus,
+  Download,
   Globe,
   LoaderCircle,
   LockKeyhole,
@@ -52,7 +53,7 @@ type WebSessionSurface = BrowserLoadingSession & {
 type BrowserTab = WormholeWebBrowserState['tabs'][number];
 type BrowserCommand = (
   operation: Parameters<NonNullable<Window['wormhole']>['commandWebSession']>[0]['operation'],
-  details?: { tabId?: string; warningId?: string; url?: string },
+  details?: { tabId?: string; warningId?: string; downloadId?: string; url?: string },
 ) => void;
 
 type WebSurfaceProps = {
@@ -324,6 +325,14 @@ function WebSurfaceContent({
               }}
             />
           ) : null}
+          {tab?.download ? (
+            <BrowserDownloadNotice
+              download={tab.download}
+              onClose={() =>
+                command('close-download', { tabId: tab.id, downloadId: tab.download?.id })
+              }
+            />
+          ) : null}
           {commandError ? (
             <p
               className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive"
@@ -351,6 +360,55 @@ function WebSurfaceContent({
         onReconnect={onReconnect}
       />
     </section>
+  );
+}
+
+function BrowserDownloadNotice({
+  download,
+  onClose,
+}: {
+  download: NonNullable<BrowserTab['download']>;
+  onClose: () => void;
+}) {
+  const italian = /^it(?:-|$)/i.test(navigator.language);
+  const messages = italian
+    ? {
+        saving: 'Download in corso…',
+        completed: 'Download completato',
+        cancelled: 'Download annullato',
+        failed: 'Download non riuscito. Riprova dalla pagina.',
+      }
+    : {
+        saving: 'Downloading…',
+        completed: 'Download complete',
+        cancelled: 'Download cancelled',
+        failed: 'Download failed. Try again from the page.',
+      };
+  const failed = download.status === 'failed';
+  return (
+    <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border bg-background px-3 text-xs">
+      {failed ? (
+        <AlertCircle className="size-4 text-destructive" />
+      ) : (
+        <Download className="size-4" />
+      )}
+      <span role={failed ? 'alert' : 'status'} className="flex-1">
+        {messages[download.status]}
+      </span>
+      {download.status === 'saving' ? (
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          {italian ? 'Annulla' : 'Cancel'}
+        </Button>
+      ) : (
+        <ToolbarButton
+          disabled={false}
+          label={italian ? 'Chiudi avviso' : 'Dismiss download'}
+          onClick={onClose}
+        >
+          <X />
+        </ToolbarButton>
+      )}
+    </div>
   );
 }
 

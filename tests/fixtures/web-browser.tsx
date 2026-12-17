@@ -142,7 +142,35 @@ async function runWebBrowserTests() {
       );
     }
   };
-  await render();
+  const downloadId = crypto.randomUUID();
+  const withDownload = (status: string) =>
+    render({
+      webBrowser: {
+        ...session.webBrowser,
+        tabs: [{ ...first, download: { id: downloadId, status } }, second, third],
+      },
+    });
+  const italian = /^it(?:-|$)/i.test(navigator.language);
+  await withDownload('saving');
+  await textClick(italian ? 'Annulla' : 'Cancel');
+  assert.deepEqual(commands.pop(), {
+    sessionId: 'browser',
+    operation: 'close-download',
+    tabId: 'one',
+    downloadId,
+  });
+  await withDownload('failed');
+  assert.match(
+    document.querySelector('[role="alert"]')!.textContent!,
+    /Download (failed|non riuscito)/,
+  );
+  await withDownload('completed');
+  assert.match(document.body.textContent!, /Download (complete|completato)/);
+  await click(italian ? 'Chiudi avviso' : 'Dismiss download');
+  assert.equal(commands.pop().downloadId, downloadId);
+  await withDownload('cancelled');
+  assert.match(document.body.textContent!, /Download (cancelled|annullato)/);
+  await render({ webBrowser: { ...session.webBrowser, tabs: [first, second, third] } });
   assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
   assertNewTabPosition();
   const icon = document.querySelector<HTMLImageElement>('[role="tab"] img')!;

@@ -1,3 +1,4 @@
+import { WebBrowserDownloads } from '../electron/web-browser-downloads.ts';
 import assert from 'node:assert/strict';
 import {
   BrowserBookmarkIcons,
@@ -175,6 +176,7 @@ function browserHarness({
   const fromPartition = (partition: string) => {
     if (!sessions.has(partition))
       sessions.set(partition, {
+        on: () => {},
         setProxy: async (proxy: unknown) => {
           await proxySet;
           sessions.get(partition)!.proxy = proxy;
@@ -360,6 +362,8 @@ function browserHarness({
     bindTunnelForwarder: async () => ({ host: '127.0.0.1', port: 53001 }),
   };
   const sandbox = {
+    process: { platform: process.platform },
+    WebBrowserDownloads,
     BrowserBookmarkIcons,
     bookmarkIconKey,
     bookmarkIconPng,

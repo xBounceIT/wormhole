@@ -114,7 +114,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       const isAuthorizationEpochCurrent = epoch => authSession.isAccessAllowed && epoch === authSession.authorizationEpoch;
       const webMaxUrlLength = 4096;
       const isQuitting = false;
-      const mcpApprovalWindowCoordinator = { hasPendingApprovals: false };
+      const mcpApprovalWindowCoordinator = { hasPendingApprovals: false, runNativeDialog: open => open() };
       // Keep real Chromium beforeunload/navigation, but select the native box response deterministically.
       const unloadChoices = [], unloadPrompts = [];
       const dialog = { showMessageBoxSync: (owner, options) => {
@@ -123,9 +123,21 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
       } };
 
       const authLockRequested = false;
+      const shellOpens = [];
+      const shell = {
+        openPath: () => shellOpens.push('path'),
+        openExternal: () => shellOpens.push('external'),
+        showItemInFolder: () => shellOpens.push('folder'),
+      };
+      const confirmBrowserDownload = (_owner, options) => {
+        assert.equal(options.defaultId, 0);
+        assert.equal(options.cancelId, 0);
+        return fixturePath.basename(options.detail) === 'preserve.bin' ? 0 : 1;
+      };
       const validateWebTarget = value => value;
       const describeWebNavigationError = () => 'Navigation failed';
       const describeWebLoadFailure = () => 'Page unavailable';
+      const { WebBrowserDownloads } = require(${JSON.stringify(fileURLToPath(new URL('../electron/web-browser-downloads.ts', import.meta.url)))});
       const { BrowserBookmarkIcons, bookmarkIconKey, bookmarkIconPng, bookmarkIconSrc } = require(${JSON.stringify(fileURLToPath(new URL('../electron/browser-bookmark-icons.ts', import.meta.url)))});
       const fixtureFs = require('node:fs');
       const fixturePath = require('node:path');
@@ -266,6 +278,11 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
         await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
         const targetPort = server.address().port;
         const tlsPort = ${tlsPort};
+        // A direct connection to the download origin reaches this counter, never the TLS fixture.
+        let directDownloads = 0, tunneledDownloads = 0;
+        const downloadProbe = net.createServer(socket => { directDownloads++; socket.destroy(); });
+        await new Promise(resolve => downloadProbe.listen(0, '127.0.0.1', resolve));
+        const downloadPort = downloadProbe.address().port;
         const createSocksProxy = () => net.createServer(client => {
           sockets.add(client);
           client.on('error', () => {});
@@ -290,7 +307,9 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             const port = buffer.readUInt16BE(packetLength - 2);
             // Serve the same certificate on a second port of the test appliance.
             const otherTlsOrigin = host === 'appliance.test' && port === 443;
-            if (port !== targetPort && port !== tlsPort && !otherTlsOrigin) {
+            const download = host === '127.0.0.1' && port === downloadPort;
+            if (download) tunneledDownloads++;
+            if (port !== targetPort && port !== tlsPort && !otherTlsOrigin && !download) {
               // Chromium may make unrelated background requests. Never route those to a fixture.
               client.off('data', receive);
               client.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
@@ -305,7 +324,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
             const leftover = buffer.subarray(packetLength);
             client.pause();
             client.off('data', receive);
-            const upstream = net.connect(otherTlsOrigin ? tlsPort : port, '127.0.0.1', () => {
+            const upstream = net.connect(otherTlsOrigin || download ? tlsPort : port, '127.0.0.1', () => {
               client.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
               if (leftover.length) upstream.write(leftover);
               client.pipe(upstream); upstream.pipe(client); client.resume();
@@ -334,6 +353,13 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
         const manager = new WebSurfaceManager();
         try {
           await owner.loadURL('data:text/html,<title>Browser owner</title>');
+          const { exerciseDownloads } = require(${JSON.stringify(fileURLToPath(new URL('./fixtures/browser-downloads.ts', import.meta.url)))});
+          await exerciseDownloads({
+            manager, owner, waitFor, fixtureRoot, downloadPort, disconnect: () => exitSocks(),
+          });
+          assert.deepEqual(shellOpens, [], 'Browser downloads never launch files or external handlers');
+          assert.ok(tunneledDownloads >= 2);
+          assert.equal(directDownloads, 0);
           const tlsAddress = 'https://appliance.test:' + tlsPort + '/';
           const certificateErrors = new Set();
           app.on('certificate-error', (_event, contents, url, error) => {
@@ -810,6 +836,7 @@ test('real Chromium sibling tabs retain their proxy and never fall back to a dir
           for (const socket of sockets) socket.destroy();
           for (const probe of datagrams) probe.socket.close();
           proxy.close();
+          downloadProbe.close();
           replacementForwarder?.close();
           server.closeAllConnections(); server.close();
         }
