@@ -389,9 +389,10 @@ function TransferDialog({
             }}
           >
             {exporting && (
-              <div className="grid min-w-0 gap-2">
+              <div className="grid min-w-0 gap-2 [&_label]:px-3">
                 <SearchField
                   ref={searchInput}
+                  className="[&>svg]:size-4"
                   type="search"
                   aria-label={labels.search}
                   placeholder={labels.search}
@@ -406,7 +407,7 @@ function TransferDialog({
                   }}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <Label className="gap-2 text-xs">
+                  <Label className="cursor-pointer text-xs">
                     <Checkbox
                       disabled={busy || !visible.length || exceedsLimit}
                       checked={visible.length > 0 && visibleSelected === visible.length}
@@ -414,13 +415,13 @@ function TransferDialog({
                     />
                     {query ? `${labels.selectResults} (${visible.length})` : labels.select}
                   </Label>
-                  <span className="text-muted-foreground tabular-nums" aria-live="polite">
+                  <span className="pr-3 text-muted-foreground tabular-nums" aria-live="polite">
                     {selected.length} / {tunnels.length} {labels.selected}
                     {hiddenSelected > 0 && ` · ${labels.hidden(hiddenSelected)}`}
                   </span>
                 </div>
                 {exceedsLimit && <p className="text-xs text-muted-foreground">{labels.limit}</p>}
-                <div className="h-[min(26vh,13rem)] min-w-0 divide-y overflow-y-auto rounded-lg border">
+                <div className="h-[min(26vh,13rem)] min-w-0 divide-y overflow-y-auto rounded-lg inset-ring inset-ring-border">
                   {!visible.length && (
                     <p
                       aria-live="polite"
@@ -432,7 +433,7 @@ function TransferDialog({
                   {visible.map((t) => (
                     <Label
                       key={t.id}
-                      className="flex min-w-0 cursor-pointer gap-2 px-3 py-2 text-xs hover:bg-muted/50"
+                      className="min-w-0 cursor-pointer py-2 text-xs hover:bg-muted/50"
                     >
                       <Checkbox
                         checked={selection.has(t.id)}

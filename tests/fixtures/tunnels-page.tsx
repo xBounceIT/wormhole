@@ -576,6 +576,23 @@ export async function run(columns: number, paneWidth = window.innerWidth) {
   const exportDialog = await openTransfer('Export tunnels');
   const filter = exportDialog.querySelector<HTMLInputElement>('input[type=search]')!;
   const choices = () => exportDialog.querySelectorAll<HTMLButtonElement>('[role=checkbox]');
+  const assertCheckboxAlignment = () => {
+    const lens = exportDialog
+      .querySelector('[data-slot=search-field] > svg')!
+      .getBoundingClientRect();
+    for (const checkbox of choices()) {
+      const box = checkbox.getBoundingClientRect();
+      const label = checkbox.closest('label')!.getBoundingClientRect();
+      assert.ok(
+        Math.abs(box.x + box.width / 2 - (lens.x + lens.width / 2)) <= 0.5,
+        'Both bulk and row checkboxes must line up with the search icon',
+      );
+      assert.ok(
+        Math.abs(box.y + box.height / 2 - (label.y + label.height / 2)) <= 0.5,
+        'Each checkbox must be vertically centered in its label',
+      );
+    }
+  };
   const selectionCount = () => exportDialog.querySelector('[aria-live=polite]')!.textContent;
   const filterBy = (value: string) =>
     act(async () => {
@@ -586,7 +603,9 @@ export async function run(columns: number, paneWidth = window.innerWidth) {
       filter.dispatchEvent(new Event('input', { bubbles: true }));
     });
   assert.equal(document.activeElement, filter);
+  assertCheckboxAlignment();
   await filterBy('  aMsTeR  ');
+  assertCheckboxAlignment();
   assert.equal(choices().length, 2);
   await click(choices()[1]!);
   await filterBy('AZURE vpn');
