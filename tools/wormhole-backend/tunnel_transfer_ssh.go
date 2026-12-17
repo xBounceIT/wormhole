@@ -21,13 +21,9 @@ type tunnelSSHCredential struct {
 }
 
 func readTunnelSSHCredential(db *sql.DB, path, id string) (*tunnelSSHCredential, error) {
-	release, err := acquireRecoveredCredentialPrivateKeyLock(path)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
 	c := &tunnelSSHCredential{}
 	var kind int
+	var err error
 	if err := db.QueryRow(`SELECT Name, coalesce(Username,''), Kind, coalesce(SshCertificate,'')
  FROM CredentialProfiles WHERE lower(Id)=? AND SecretProvider=0 AND Protocol=0 AND Kind IN (0,1)`, id).Scan(&c.Name, &c.Username, &kind, &c.Certificate); err != nil {
 		return nil, err
@@ -79,6 +75,7 @@ func (c *tunnelSSHCredential) prepare(db *sql.DB) error {
 	}
 	return err
 }
+
 func (c *tunnelSSHCredential) rollback(db *sql.DB) {
 	if c.secretWrite != nil {
 		c.secretWrite.rollback(db)

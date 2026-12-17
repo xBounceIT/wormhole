@@ -931,10 +931,6 @@ func sealBackupPayloadWithAAD(plaintext []byte, password string, aad []byte) (ba
 }
 
 func unsealBackupPayload(sealed backupEncryptedPayload, password string) ([]byte, error) {
-	return unsealBackupPayloadWithAAD(sealed, password, nil)
-}
-
-func unsealBackupPayloadWithAAD(sealed backupEncryptedPayload, password string, aad []byte) ([]byte, error) {
 	if !strings.EqualFold(sealed.KDF, backupKDFPBKDF2SHA256) {
 		return nil, errors.New("Encrypted backup uses an unsupported key derivation function.")
 	}
@@ -955,6 +951,11 @@ func unsealBackupPayloadWithAAD(sealed backupEncryptedPayload, password string, 
 	if len(nonce) != backupNonceLength || len(tag) < 12 || len(tag) > 16 || len(salt) == 0 || len(ciphertext) == 0 {
 		return nil, errors.New("Encrypted backup envelope has malformed nonce, tag, salt, or ciphertext lengths.")
 	}
+	return decryptBackupPayload(password, iterations, salt, nonce, ciphertext, tag, nil)
+}
+
+// Callers validate their format's envelope and work factor before deriving a key.
+func decryptBackupPayload(password string, iterations int, salt, nonce, ciphertext, tag, aad []byte) ([]byte, error) {
 	key := deriveBackupKey(password, salt, iterations)
 	defer clearBytes(key)
 	block, err := aes.NewCipher(key)

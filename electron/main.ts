@@ -11331,15 +11331,19 @@ function registerIpcHandlers(
   ipcMain.handle('tunnel:preview', (event, value: unknown) => {
     const request = parseTunnelTransferRequest(value, false);
     return runAuthorizedOperation(async () => {
-      const selection = tunnelImportSelections.get(event.sender);
-      if (!selection) throw new Error('Choose a tunnel file before previewing.');
-      selection.plan = undefined;
+      const file = tunnelImportSelections.get(event.sender)?.file;
+      if (!file) throw new Error('Choose a tunnel file before previewing.');
+      // Supersede any earlier preview, even when it is still decrypting the same file.
+      const pending = { file };
+      tunnelImportSelections.set(event.sender, pending);
       const result = parseTunnelPreview(
-        await runBackend('tunnel-preview', { ...request, path: selection.file }, backupTimeoutMs),
+        await runBackend('tunnel-preview', { ...request, path: file }, backupTimeoutMs),
       );
+      if (tunnelImportSelections.get(event.sender) !== pending)
+        throw new Error('The tunnel selection changed.');
       if (result.error !== undefined) return result;
       const { plan, ...response } = result;
-      selection.plan = plan;
+      tunnelImportSelections.set(event.sender, { file, plan });
       return response;
     });
   });

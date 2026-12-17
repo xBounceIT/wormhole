@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // This format is deliberately distinct from a workspace backup. Authenticate its
@@ -82,8 +84,11 @@ func (b *tunnelBundle) clear() {
 }
 
 func (r tunnelTransferRequest) valid() bool {
-	return validateBackupRequest(backupRequest{Path: r.Path, Password: r.Password}, true) == nil &&
-		strings.TrimSpace(r.Password) != "" && utf8.RuneCountInString(r.Password) >= 8 && utf8.RuneCountInString(r.Password) <= 128
+	if validateBackupRequest(backupRequest{Path: r.Path, Password: r.Password}, true) != nil || strings.TrimSpace(r.Password) == "" {
+		return false
+	}
+	length := utf8.RuneCountInString(norm.NFC.String(r.Password))
+	return length >= 8 && length <= 128
 }
 
 func exportTunnels(databasePath string, request tunnelTransferRequest) (tunnelTransferResult, error) {
@@ -96,7 +101,7 @@ func exportTunnels(databasePath string, request tunnelTransferRequest) (tunnelTr
 	}
 	bundle := tunnelBundle{Credentials: make(map[string]*tunnelSSHCredential)}
 	defer bundle.clear()
-	if err := bundle.collect(databasePath, request.IDs); err != nil || !bundle.valid() {
+	if err := bundle.collect(databasePath, request.IDs); err != nil {
 		return result, errTunnelExport
 	}
 	plaintext, err := json.Marshal(bundle)
@@ -151,21 +156,28 @@ func (b *tunnelBundle) collect(databasePath string, ids []string) error {
 		if err != nil || total > maxTransferPlaintext {
 			return errTunnelExport
 		}
-		if t.Kind != 8 || tunnelSettingString(t.Settings, "Mode") != "manual" {
-			continue
-		}
-		credentialID := normalizeTunnelID(tunnelSettingString(t.Settings, "CredentialId"))
-		if credentialID == "" {
-			return errTunnelExport
-		}
-		if _, ok := b.Credentials[credentialID]; ok {
-			continue
-		}
+	}
+	used := b.validateTunnels()
+	if used == nil {
+		return errTunnelExport
+	}
+	if len(used) == 0 {
+		return nil
+	}
+	releaseKeys, err := acquireRecoveredCredentialPrivateKeyLock(databasePath)
+	if err != nil {
+		return err
+	}
+	defer releaseKeys()
+	for credentialID := range used {
 		credential, err := readTunnelSSHCredential(db, databasePath, credentialID)
 		if err != nil {
 			return err
 		}
 		b.Credentials[credentialID] = credential
+		if !credential.valid() {
+			return errTunnelExport
+		}
 		total += len(credential.Key) + len(credential.Secret) + len(credential.Certificate)
 		if total > maxTransferPlaintext {
 			return errTunnelExport
@@ -185,6 +197,17 @@ func decodeTunnelJSON(data []byte, target any) bool {
 	return err == nil && bytes.Equal(canonical, data)
 }
 
+func decodeTunnelField(value string, limit int) []byte {
+	if len(value) > base64.StdEncoding.EncodedLen(limit) || strings.ContainsAny(value, "\r\n") {
+		return nil
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || len(decoded) > limit {
+		return nil
+	}
+	return decoded
+}
+
 func openTunnelBundle(r tunnelTransferRequest, b *tunnelBundle) error {
 	encoded, err := readBackupFile(r.Path)
 	defer clearBytes(encoded)
@@ -194,20 +217,17 @@ func openTunnelBundle(r tunnelTransferRequest, b *tunnelBundle) error {
 	}
 	b.digest = sha256.Sum256(encoded)
 	p := doc.Payload
-	if p.KDF != backupKDFPBKDF2SHA256 || p.Iterations != backupPBKDF2Iterations ||
-		len(p.CiphertextB64) > base64.StdEncoding.EncodedLen(maxTransferPlaintext) || p.CiphertextB64 == "" {
+	if p.KDF != backupKDFPBKDF2SHA256 || p.Iterations != backupPBKDF2Iterations {
 		return errInvalidTunnelFile
 	}
-	for _, part := range []struct {
-		value string
-		size  int
-	}{{p.SaltB64, backupSaltLength}, {p.NonceB64, backupNonceLength}, {p.TagB64, backupTagLength}, {p.CiphertextB64, 0}} {
-		decoded, err := base64.StdEncoding.Strict().DecodeString(part.value)
-		if err != nil || strings.ContainsAny(part.value, "\r\n") || (part.size > 0 && len(decoded) != part.size) || len(decoded) > maxTransferPlaintext {
-			return errInvalidTunnelFile
-		}
+	salt := decodeTunnelField(p.SaltB64, backupSaltLength)
+	nonce := decodeTunnelField(p.NonceB64, backupNonceLength)
+	tag := decodeTunnelField(p.TagB64, backupTagLength)
+	ciphertext := decodeTunnelField(p.CiphertextB64, maxTransferPlaintext)
+	if len(salt) != backupSaltLength || len(nonce) != backupNonceLength || len(tag) != backupTagLength || len(ciphertext) == 0 {
+		return errInvalidTunnelFile
 	}
-	plaintext, err := unsealBackupPayloadWithAAD(p, r.Password, []byte(tunnelTransferAAD))
+	plaintext, err := decryptBackupPayload(r.Password, p.Iterations, salt, nonce, ciphertext, tag, []byte(tunnelTransferAAD))
 	defer clearBytes(plaintext)
 	if err != nil {
 		return errTunnelPassword
@@ -322,13 +342,13 @@ func (b *tunnelBundle) plan(existing map[string]bool) tunnelTransferResult {
 			result.Count++
 			switch t.Kind {
 			case 8:
-				if tunnelSettingString(t.Settings, "Mode") == "manual" {
-					credentials[normalizeTunnelID(tunnelSettingString(t.Settings, "CredentialId"))] = true
+				if id := t.sshCredentialID(); id != "" {
+					credentials[id] = true
 				} else {
 					item.Relink = true
 				}
 			case 9:
-				fallback := normalizeTunnelID(tunnelSettingString(t.Settings, "FallbackTunnelId"))
+				fallback := t.fallbackID()
 				item.Relink = fallback != "" && !included[fallback]
 			}
 			if item.Relink {
@@ -351,8 +371,7 @@ func (b *tunnelBundle) restore(db *sql.DB, path string, preview []tunnelTransfer
 			continue
 		}
 		ids[t.ID] = newTunnelID()
-		if t.Kind == 8 && tunnelSettingString(t.Settings, "Mode") == "manual" {
-			id := normalizeTunnelID(tunnelSettingString(t.Settings, "CredentialId"))
+		if id := t.sshCredentialID(); id != "" {
 			credentials[id] = b.Credentials[id]
 		}
 	}
@@ -400,8 +419,8 @@ func (b *tunnelBundle) restore(db *sql.DB, path string, preview []tunnelTransfer
 			continue
 		}
 		if t.Kind == 8 {
-			if tunnelSettingString(t.Settings, "Mode") == "manual" {
-				c := credentials[normalizeTunnelID(tunnelSettingString(t.Settings, "CredentialId"))]
+			if credentialID := t.sshCredentialID(); credentialID != "" {
+				c := credentials[credentialID]
 				t.Settings["CredentialId"], _ = json.Marshal(c.id)
 				delete(t.Settings, "HostKeySha256") // Trust is established locally.
 			} else {
@@ -411,7 +430,7 @@ func (b *tunnelBundle) restore(db *sql.DB, path string, preview []tunnelTransfer
 			}
 		}
 		if t.Kind == 9 {
-			if old := normalizeTunnelID(tunnelSettingString(t.Settings, "FallbackTunnelId")); old != "" {
+			if old := t.fallbackID(); old != "" {
 				if mapped := ids[old]; mapped != "" {
 					t.Settings["FallbackTunnelId"], _ = json.Marshal(mapped)
 				} else {

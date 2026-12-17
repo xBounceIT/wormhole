@@ -152,6 +152,16 @@ func TestTunnelTransferAllProvidersAndRouteIsolation(t *testing.T) {
 	}
 }
 
+func TestTunnelTransferPasswordLengthUsesBackupNormalization(t *testing.T) {
+	r := tunnelTransferRequest{Path: filepath.Join(t.TempDir(), "test.wormhole-tunnels")}
+	for _, n := range []int{7, 8, 128, 129} {
+		r.Password = strings.Repeat("e\u0301", n)
+		if r.valid() != (n >= 8 && n <= 128) {
+			t.Fatalf("incorrect bound after normalization for %d characters", n)
+		}
+	}
+}
+
 func TestTunnelTransferRejectsInvalidFilesBeforeWrites(t *testing.T) {
 	snapshot, ssl := fallbackFixture(t)
 	r := transferFile(t, snapshot.databasePath, ssl, snapshot.id)
@@ -174,6 +184,7 @@ func TestTunnelTransferRejectsInvalidFilesBeforeWrites(t *testing.T) {
 		func(d *tunnelDocument) { d.Payload.KDF = "other" },
 		func(d *tunnelDocument) { d.Payload.SaltB64 = "YQ==" },
 		func(d *tunnelDocument) { d.Payload.NonceB64 = "!" },
+		func(d *tunnelDocument) { d.Payload.CiphertextB64 += "\n" },
 		func(d *tunnelDocument) { d.Payload.TagB64 = d.Payload.TagB64[:16] },
 		func(d *tunnelDocument) { d.Payload.CiphertextB64 = "AAAA" + d.Payload.CiphertextB64[4:] },
 	} {
@@ -255,6 +266,18 @@ func TestTunnelTransferSSHAndAtomicRollback(t *testing.T) {
 	for i, id := range []string{cred.ID, cred.ID, keyID} {
 		ids = append(ids, createTransferTunnel(t, source, fmt.Sprintf("Jump %d", i), 8, `{"Mode":"manual","Host":"jump.example.test","Port":22,"Username":"ops","CredentialId":"`+id+`"}`))
 	}
+	// A missing final selection must abort before reading the first jump's password.
+	originalRead := backupUnprotectStoredSecret
+	t.Cleanup(func() { backupUnprotectStoredSecret = originalRead })
+	backupUnprotectStoredSecret = func(string, string, string, ...string) ([]byte, error) {
+		t.Fatal("vault accessed before validating the whole selection")
+		return nil, os.ErrPermission
+	}
+	invalid := tunnelTransferRequest{Path: filepath.Join(t.TempDir(), "invalid.wormhole-tunnels"), Password: "invalid-selection", IDs: []string{ids[0], newTunnelID()}}
+	if _, err := exportTunnels(source, invalid); !errors.Is(err, errTunnelExport) {
+		t.Fatal("accepted missing tunnel")
+	}
+	backupUnprotectStoredSecret = originalRead
 	r := transferFile(t, source, ids...)
 	plan, err := importTunnels(target, r, true)
 	if err != nil || plan.Credentials != 2 {

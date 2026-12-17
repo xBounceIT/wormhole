@@ -5,20 +5,17 @@ const limit = 256;
 export function parseTunnelTransferRequest(value: unknown, exporting: boolean) {
   if (!value || typeof value !== 'object') throw new Error('Invalid tunnel transfer.');
   const { password, ids } = value as { password?: unknown; ids?: unknown };
-  if (
-    typeof password !== 'string' ||
-    password.length > 256 ||
-    !password.trim() ||
-    [...password].length < 8 ||
-    [...password].length > 128
-  )
+  if (typeof password !== 'string' || password.length > 1024 || !password.trim())
+    throw new Error('Invalid master password.');
+  const length = [...password.normalize('NFC')].length;
+  if (length < 8 || length > 128 || /[\uD800-\uDFFF]/u.test(password))
     throw new Error('Invalid master password.');
   if (!exporting) return { password };
   if (
     !Array.isArray(ids) ||
     !ids.length ||
     ids.length > limit ||
-    !ids.every(isTunnelIdentifier) ||
+    ![...ids].every(isTunnelIdentifier) ||
     new Set(ids.map((id) => id.toLowerCase())).size !== ids.length
   )
     throw new Error('Invalid tunnel selection.');
@@ -57,7 +54,7 @@ export function parseTunnelPreview(value: unknown) {
     preview.length !== result.count + result.skipped
   )
     throw new Error('Invalid tunnel preview.');
-  const items = preview.map((entry: unknown) => {
+  const items = Array.from(preview, (entry: unknown) => {
     if (!entry || typeof entry !== 'object') throw new Error('Invalid tunnel preview item.');
     const { name, kind, skip, relink } = entry as Record<string, unknown>;
     if (
@@ -68,10 +65,16 @@ export function parseTunnelPreview(value: unknown) {
       !kind ||
       kind.length > 64 ||
       typeof skip !== 'boolean' ||
-      typeof relink !== 'boolean'
+      typeof relink !== 'boolean' ||
+      (skip && relink)
     )
       throw new Error('Invalid tunnel preview item.');
     return { name, kind, skip, relink };
   });
+  if (
+    items.filter((item) => item.skip).length !== result.skipped ||
+    items.filter((item) => item.relink).length !== result.relink
+  )
+    throw new Error('Invalid tunnel preview totals.');
   return { ...result, plan, preview: items };
 }

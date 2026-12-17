@@ -248,7 +248,7 @@ function TransferDialog({
     const values = new FormData(form);
     const password = String(values.get('password') ?? '');
     const confirmation = String(values.get('confirmation') ?? '');
-    const length = [...password].length;
+    const length = [...password.normalize('NFC')].length;
     const mismatch =
       exporting && confirmation && !backupExportPasswordIsValid(password, confirmation, true);
     setPasswordState(
@@ -459,6 +459,7 @@ function TransferDialog({
               <PasswordInput
                 id="transfer-password"
                 name="password"
+                maxLength={1024}
                 autoComplete={exporting ? 'new-password' : 'current-password'}
                 autoFocus={!exporting}
                 disabled={busy}
@@ -474,6 +475,7 @@ function TransferDialog({
                 <PasswordInput
                   id="transfer-confirm"
                   name="confirmation"
+                  maxLength={1024}
                   autoComplete="new-password"
                   disabled={busy}
                   required

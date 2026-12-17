@@ -22,9 +22,35 @@ var transferFields = [...]string{
 	"Host Port Username Password ServerCertSha256Pin Mtu TrustServerCertificate",
 }
 
+func (t portableTunnel) sshCredentialID() string {
+	if t.Kind != 8 || tunnelSettingString(t.Settings, "Mode") != "manual" {
+		return ""
+	}
+	return normalizeTunnelID(tunnelSettingString(t.Settings, "CredentialId"))
+}
+
+func (t portableTunnel) fallbackID() string {
+	return normalizeTunnelID(tunnelSettingString(t.Settings, "FallbackTunnelId"))
+}
+
 func (b *tunnelBundle) valid() bool {
-	if len(b.Tunnels) == 0 || len(b.Tunnels) > maxTransferTunnels || b.Credentials == nil || len(b.Credentials) > len(b.Tunnels) {
+	used := b.validateTunnels()
+	if used == nil || b.Credentials == nil || len(used) != len(b.Credentials) {
 		return false
+	}
+	for id := range used {
+		if c := b.Credentials[id]; c == nil || !c.valid() {
+			return false
+		}
+	}
+	return true
+}
+
+// Establish the complete set of direct dependencies before reading any vault entry.
+// An empty set is valid, nil means the tunnel data is invalid.
+func (b *tunnelBundle) validateTunnels() map[string]bool {
+	if len(b.Tunnels) == 0 || len(b.Tunnels) > maxTransferTunnels {
+		return nil
 	}
 	names := map[string]bool{}
 	kinds := map[string]int64{}
@@ -34,32 +60,23 @@ func (b *tunnelBundle) valid() bool {
 		if _, found := kinds[t.ID]; found || t.ID == "" || normalizeTunnelID(t.ID) != t.ID || names[name] ||
 			name == "" || strings.TrimSpace(name) != name || utf8.RuneCountInString(t.Name) > 128 || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
 			!t.validSettings() {
-			return false
+			return nil
 		}
 		kinds[t.ID] = t.Kind
 		names[name] = true
-		if t.Kind == 8 && tunnelSettingString(t.Settings, "Mode") == "manual" {
-			id := normalizeTunnelID(tunnelSettingString(t.Settings, "CredentialId"))
-			if b.Credentials[id] == nil {
-				return false
-			}
+		if id := t.sshCredentialID(); id != "" {
 			used[id] = true
 		}
 	}
 	for _, t := range b.Tunnels {
 		if t.Kind == 9 {
-			id := normalizeTunnelID(tunnelSettingString(t.Settings, "FallbackTunnelId"))
+			id := t.fallbackID()
 			if kind, included := kinds[id]; included && kind != 2 {
-				return false
+				return nil
 			}
 		}
 	}
-	for id, c := range b.Credentials {
-		if !used[id] || !c.valid() {
-			return false
-		}
-	}
-	return true
+	return used
 }
 
 func (t portableTunnel) validSettings() bool {
